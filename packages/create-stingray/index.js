@@ -2,12 +2,15 @@
 /* npm create stingray@latest <dir> — scaffolds a Stingray project. Node built-ins only. */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Engine version range written into new projects. Bump it when stingray-cms ships a new minor. */
 const ENGINE_RANGE = "^0.1.0";
+const ENGINE = "stingray-cms";
+/** Editor-only types for extensions: hono matches the engine's own range. */
+const DEV_DEPENDENCIES = { "@types/node": "^22.18.0", hono: "^5.0.1" };
 
 const usage = `Usage: npm create stingray@latest <project-folder> [-- --no-install]
 
@@ -24,6 +27,10 @@ if (!target) {
 }
 
 const dir = resolve(target);
+if (existsSync(dir) && !statSync(dir).isDirectory()) {
+  console.error(`[create-stingray] ${dir} is a file: pick a new folder.`);
+  process.exit(1);
+}
 if (existsSync(dir) && readdirSync(dir).length > 0) {
   console.error(`[create-stingray] ${dir} is not empty: pick a new folder.`);
   process.exit(1);
@@ -39,14 +46,17 @@ for (const folder of ["migrations", "data"]) {
   writeFileSync(join(dir, folder, ".gitkeep"), "");
 }
 
-const name = basename(dir).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[._-]+/, "") || "stingray-app";
+let name = basename(dir).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[._-]+/, "") || "stingray-app";
+// A project named like its own dependency makes npm refuse to install it.
+if (name === ENGINE) name = `${ENGINE}-app`;
 const pkg = {
   name,
   version: "0.1.0",
   private: true,
   type: "module",
   scripts: { dev: "stingray dev", start: "stingray start" },
-  dependencies: { "stingray-cms": ENGINE_RANGE },
+  dependencies: { [ENGINE]: ENGINE_RANGE },
+  devDependencies: DEV_DEPENDENCIES,
 };
 writeFileSync(join(dir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
 
@@ -65,7 +75,7 @@ writeFileSync(
 
 if (install) {
   console.log("[create-stingray] installing dependencies…");
-  const r = spawnSync("npm", ["install"], { cwd: dir, stdio: "inherit", shell: true });
+  const r = spawnSync("npm install", { cwd: dir, stdio: "inherit", shell: true });
   if (r.status !== 0) {
     console.error("[create-stingray] npm install failed: run it yourself in the project folder.");
     process.exit(r.status ?? 1);

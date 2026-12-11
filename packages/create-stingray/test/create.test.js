@@ -66,3 +66,48 @@ test("gitignore keeps the whole data folder (db, backups, media) out of git", ()
   assert.deepEqual(tracked.filter((f) => f.startsWith("data/")), ["data/.gitkeep"]);
   assert.ok(!tracked.includes(".env"));
 });
+
+test("a folder named like the engine gets a package name that does not clash", () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "cs-")), "Stingray CMS");
+  assert.equal(run(dir, "--no-install").status, 0);
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  assert.notEqual(pkg.name, "stingray-cms");
+  assert.match(pkg.name, /^[a-z0-9][a-z0-9._-]*$/);
+});
+
+test("a target that is a file fails with a clear message", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "cs-")), "note.txt");
+  writeFileSync(file, "mine");
+  const r = run(file, "--no-install");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /is a file/);
+  assert.doesNotMatch(r.stderr, /at .*index\.js/);
+  assert.equal(readFileSync(file, "utf8"), "mine");
+});
+
+test("install runs without deprecation warnings", () => {
+  const base = mkdtempSync(join(tmpdir(), "cs-"));
+  // A fake npm that succeeds: the deprecation warning is printed asynchronously, only on the success path.
+  const fakeBin = join(base, "bin");
+  mkdirSync(fakeBin);
+  writeFileSync(join(fakeBin, "npm.cmd"), "@exit /b 0\r\n");
+  writeFileSync(join(fakeBin, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const r = spawnSync(process.execPath, [cli, join(base, "app")], {
+    encoding: "utf8",
+    env: { ...process.env, [pathKey]: fakeBin + (process.platform === "win32" ? ";" : ":") + process.env[pathKey] },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /DEP0190/);
+});
+
+test("template ships editor types for extensions", () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "cs-")), "app");
+  run(dir, "--no-install");
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  assert.ok(pkg.devDependencies["@types/node"]);
+  assert.ok(pkg.devDependencies.hono);
+  const ts = JSON.parse(readFileSync(join(dir, "tsconfig.json"), "utf8"));
+  assert.equal(ts.compilerOptions.noEmit, true);
+  assert.equal(ts.compilerOptions.erasableSyntaxOnly, true);
+});

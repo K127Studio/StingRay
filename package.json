@@ -6,6 +6,8 @@
   "bin": {
     "stingray": "bin/stingray.js"
   },
+  "main": "./dist/public.js",
+  "types": "./dist/public.d.ts",
   "exports": {
     ".": {
       "stingray-source": "./server/src/public.ts",
@@ -24,10 +26,10 @@
   },
   "scripts": {
     "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
-    "dev:api": "node --conditions=stingray-source --watch --env-file=.env --import tsx server/src/index.ts",
+    "dev:api": "node --conditions=stingray-source --watch --env-file-if-exists=.env --import tsx server/src/index.ts",
     "dev:web": "vite --config web/vite.config.ts",
     "build": "npm run build:web && npm run build:server",
-    "start": "node --conditions=stingray-source --env-file=.env --import tsx server/src/index.ts",
+    "start": "node --conditions=stingray-source --env-file-if-exists=.env --import tsx server/src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "logo": "tsx scripts/logo-png.ts",
     "build:web": "vite build --config web/vite.config.ts",

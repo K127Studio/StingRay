@@ -85,3 +85,57 @@ test("dev restarts when an extension changes, and stops cleanly", async () => {
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(await statusOf("/openapi.json"), 0, "server still running after dev exited");
 });
+
+/** Runs `stingray dev` in a fresh folder; returns helpers and a stop() that waits for exit. */
+function devIn(setup: (dir: string) => void = () => {}) {
+  const dir = mkdtempSync(join(tmpdir(), "stingray-dev-"));
+  setup(dir);
+  const port = String(40000 + Math.floor(Math.random() * 10000));
+  const env = { ...process.env, STINGRAY_PORT: port };
+  const child = spawn(process.execPath, [bin, "dev"], { cwd: dir, env });
+  const out = { log: "" };
+  child.stdout.on("data", (d) => (out.log += d));
+  child.stderr.on("data", (d) => (out.log += d));
+  const statusOf = (path: string, p = port) => fetch(`http://localhost:${p}${path}`).then((r) => r.status, () => 0);
+  const waitFor = async (path: string, p = port) => {
+    for (let i = 0; i < 80; i++) {
+      if ((await statusOf(path, p)) === 200) return 200;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return 0;
+  };
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((r) => child.once("exit", r));
+      child.kill("SIGTERM");
+      await exited;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { dir, port, out, waitFor, stop };
+}
+
+test("dev picks up an extensions folder created after start", async () => {
+  const d = devIn();
+  try {
+    assert.equal(await d.waitFor("/openapi.json"), 200, d.out.log);
+    mkdirSync(join(d.dir, "extensions", "endpoints"), { recursive: true });
+    writeFileSync(join(d.dir, "extensions", "endpoints", "late.mjs"), 'export default (r) => r.get("/late", (c) => c.json({ late: 1 }));\n');
+    assert.equal(await d.waitFor("/custom/late"), 200, d.out.log);
+  } finally {
+    await d.stop();
+  }
+});
+
+test("dev restarts when .env changes", async () => {
+  const d = devIn((dir) => writeFileSync(join(dir, ".env"), "PUBLIC_URL=http://a.test\n"));
+  try {
+    assert.equal(await d.waitFor("/openapi.json"), 200, d.out.log);
+    writeFileSync(join(d.dir, ".env"), "PUBLIC_URL=http://b.test\n");
+    for (let i = 0; i < 40 && !/\.env changed/.test(d.out.log); i++) await new Promise((r) => setTimeout(r, 250));
+    assert.match(d.out.log, /\.env changed: restarting/);
+    assert.equal(await d.waitFor("/openapi.json"), 200, d.out.log);
+  } finally {
+    await d.stop();
+  }
+});

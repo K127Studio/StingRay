@@ -56,7 +56,9 @@ const hooks: HookModule[] = [
 export default hooks;
 ```
 
-`stingray-cms` exports `HttpError`, `SYSTEM_CTX`, `defineHooks` and the types `HookModule`, `HookEvent`, `ModelDef`, `RequestContext`, `AppEnv` and `StingrayServices`. Node's type stripping does not support `enum` or constructor parameter properties in extension files.
+`stingray-cms` exports `HttpError`, `SYSTEM_CTX`, `defineHooks` and the types `HookModule`, `HookEvent`, `ModelDef`, `RequestContext`, `AppEnv` and `StingrayServices`. Node's type stripping does not support `enum` or constructor parameter properties in extension files; the project's `tsconfig.json` (`erasableSyntaxOnly`) flags them in the editor and with `npx tsc`.
+
+On Node 22, Node prints an `ExperimentalWarning` about type stripping at every start. It is harmless; to hide it, start with `NODE_OPTIONS=--disable-warning=ExperimentalWarning`.
 
 ## Developing Stingray itself
 
