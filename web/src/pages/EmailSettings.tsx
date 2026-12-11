@@ -1,0 +1,132 @@
+import { useEffect, useState } from "react";
+import { Badge, Button, Input, Select, Switch } from "@dem-ui/core/base";
+import { Save, Send } from "lucide-react";
+import { api } from "../lib/api";
+import { Panel, useAction, useAsync } from "../lib/ui";
+
+export interface SecretState {
+  stored: boolean;
+  unreadable: boolean;
+  fromEnv: boolean;
+}
+export type SecretInput = { action: "keep" } | { action: "replace"; value: string } | { action: "clear" };
+
+/** A secret field: never shows the stored value; typing replaces it, "Remove" clears it on save. */
+export function SecretField({ label, state, value, onChange, env, description }: { label: string; state?: SecretState; value: SecretInput; onChange: (v: SecretInput) => void; env?: string; description?: string }) {
+  const typed = value.action === "replace" ? value.value : "";
+  const placeholder =
+    value.action === "clear" ? "Will be removed on save" : state?.unreadable ? "Stored but unreadable: enter it again" : state?.stored ? "Saved · type to replace" : state?.fromEnv ? `Using ${env} from the environment` : "";
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Input label={label} type="password" autoComplete="new-password" value={typed} placeholder={placeholder} onChange={(v) => onChange(v ? { action: "replace", value: v } : { action: "keep" })} description={description} />
+      {state?.stored && value.action !== "clear" && (
+        <button type="button" className="self-start text-xs text-danger hover:underline" onClick={() => onChange({ action: "clear" })}>
+          Remove saved {label.toLowerCase()}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface Field {
+  key: string;
+  label: string;
+  placeholder?: string;
+  hint?: string;
+  secret?: boolean;
+  env?: string;
+  options?: { value: string; label: string }[];
+  optional?: boolean;
+}
+interface Method {
+  id: string;
+  label: string;
+  summary: string;
+  fields: Field[];
+}
+
+export function EmailSettings() {
+  const { data, reload } = useAsync(() => api.get("/system/email"), []);
+  const [cfg, setCfg] = useState<any>(null);
+  const [secrets, setSecrets] = useState<Record<string, Record<string, SecretInput>>>({});
+  const [to, setTo] = useState("");
+  const act = useAction();
+  useEffect(() => {
+    if (data) {
+      setCfg(structuredClone(data.config));
+      setSecrets({});
+    }
+  }, [data]);
+  if (!cfg) return <div className="text-foreground-muted">Loading…</div>;
+  const methods: Method[] = data.methods;
+  const senderFields: Field[] = data.senderFields;
+  const method = methods.find((m) => m.id === cfg.method)!;
+
+  const setField = (k: string, v: string) => setCfg((c: any) => ({ ...c, methods: { ...c.methods, [c.method]: { ...c.methods[c.method], [k]: v } } }));
+  const setSecret = (k: string, v: SecretInput) => setSecrets((s) => ({ ...s, [cfg.method]: { ...s[cfg.method], [k]: v } }));
+  const save = async () => {
+    const res = await act(() => api.put("/system/email", { enabled: cfg.enabled, method: cfg.method, sender: cfg.sender, methods: cfg.methods, secrets }), "Email settings saved");
+    if (res) reload();
+  };
+  const test = () => act(() => api.post("/system/email/test", { to: to || undefined }), `Test email sent${to ? ` to ${to}` : ""}`);
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Panel
+        title="Outgoing email"
+        subtitle="Used for password resets, two-factor codes and test emails. Secrets are stored encrypted and never shown again."
+        actions={<Button size="sm" icon={<Save className="h-4 w-4" />} onClick={save}>Save</Button>}
+      >
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Switch checked={!!cfg.enabled} onChange={(v) => setCfg({ ...cfg, enabled: v })} label="Send email" description={cfg.enabled ? "On: Stingray sends mail with the method below" : "Off: nothing is sent"} />
+            {cfg.problems?.length ? (
+              <Badge variant="warning" size="sm">{cfg.problems[0]}</Badge>
+            ) : (
+              <Badge variant="success" size="sm">Ready to send</Badge>
+            )}
+          </div>
+          <Select label="Sending method" value={cfg.method} options={methods.map((m) => ({ value: m.id, label: m.label }))} onChange={(v) => setCfg({ ...cfg, method: v })} />
+          <div className="text-sm text-foreground-muted">{method.summary}</div>
+          <div className="grid items-start gap-4 md:grid-cols-2">
+            {method.fields.map((f) =>
+              f.secret ? (
+                <SecretField key={f.key} label={f.label} env={f.env} description={f.hint} state={cfg.secrets[cfg.method]?.[f.key]} value={secrets[cfg.method]?.[f.key] ?? { action: "keep" }} onChange={(v) => setSecret(f.key, v)} />
+              ) : f.options ? (
+                <Select key={f.key} label={f.label} value={cfg.methods[cfg.method][f.key] ?? ""} options={f.options} onChange={(v) => setField(f.key, v)} />
+              ) : (
+                <Input key={f.key} label={f.label + (f.optional ? " (optional)" : "")} value={cfg.methods[cfg.method][f.key] ?? ""} placeholder={f.placeholder} description={f.hint} onChange={(v) => setField(f.key, v)} />
+              ),
+            )}
+          </div>
+          {cfg.method === "google" && (
+            <div className="rounded-lg border border-border bg-foreground/[0.03] p-3 text-xs leading-relaxed text-foreground-muted">
+              Google Cloud console → APIs &amp; Services: enable the Gmail API, create an OAuth client (Web), then get a refresh token for the scope{" "}
+              <code className="text-foreground">https://www.googleapis.com/auth/gmail.send</code> (for example with the OAuth 2.0 Playground, using your own client). No account password is stored.
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel title="Sender" subtitle="Shared by every method">
+        <div className="grid items-start gap-4 md:grid-cols-3">
+          {senderFields.map((f) => (
+            <Input key={f.key} label={f.label + (f.optional ? " (optional)" : "")} value={cfg.sender[f.key] ?? ""} placeholder={f.placeholder} onChange={(v) => setCfg({ ...cfg, sender: { ...cfg.sender, [f.key]: v } })} />
+          ))}
+        </div>
+      </Panel>
+
+      <Panel title="Send a test" subtitle="Save first: the test uses the saved settings">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1">
+            <Input label="Recipient" value={to} placeholder="Your own address when empty" onChange={setTo} />
+          </div>
+          <Button variant="secondary" icon={<Send className="h-4 w-4" />} onClick={test}>
+            Send test email
+          </Button>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+

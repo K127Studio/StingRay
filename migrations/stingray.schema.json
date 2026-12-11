@@ -1,0 +1,317 @@
+{
+  "$schema": "https://stingray.dev/schema/v1.json",
+  "version": 1,
+  "exportedAt": "2026-12-11T13:44:39.404Z",
+  "env": "development",
+  "models": [
+    {
+      "name": "authors",
+      "table": "authors",
+      "primaryKey": "id",
+      "primaryKeyType": "INTEGER",
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "unique": true
+        }
+      ],
+      "relations": [
+        {
+          "name": "posts_list",
+          "type": "hasMany",
+          "target": "posts",
+          "foreignKey": "author_id"
+        }
+      ],
+      "timestamps": true,
+      "softDelete": false,
+      "revisions": true,
+      "realtime": true,
+      "cache": {
+        "enabled": false,
+        "ttl": 60
+      },
+      "i18n": {
+        "enabled": false,
+        "locales": [
+          "en",
+          "it"
+        ],
+        "defaultLocale": "en"
+      },
+      "introspected": false
+    },
+    {
+      "name": "legacy_customers",
+      "table": "legacy_customers",
+      "primaryKey": "cid",
+      "primaryKeyType": "INTEGER",
+      "fields": [
+        {
+          "name": "full_name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "vip",
+          "type": "boolean",
+          "required": false,
+          "default": 0
+        }
+      ],
+      "relations": [
+        {
+          "name": "legacy_orders",
+          "type": "hasMany",
+          "target": "legacy_orders",
+          "foreignKey": "customer_id"
+        }
+      ],
+      "timestamps": false,
+      "softDelete": false,
+      "revisions": true,
+      "realtime": true,
+      "cache": {
+        "enabled": false,
+        "ttl": 60
+      },
+      "i18n": {
+        "enabled": false,
+        "locales": [
+          "en",
+          "it"
+        ],
+        "defaultLocale": "en"
+      },
+      "introspected": true
+    },
+    {
+      "name": "legacy_orders",
+      "table": "legacy_orders",
+      "primaryKey": "oid",
+      "primaryKeyType": "INTEGER",
+      "fields": [
+        {
+          "name": "total",
+          "type": "float",
+          "required": false
+        }
+      ],
+      "relations": [
+        {
+          "name": "customer",
+          "type": "belongsTo",
+          "target": "legacy_customers",
+          "foreignKey": "customer_id",
+          "onDelete": "NO ACTION"
+        }
+      ],
+      "timestamps": false,
+      "softDelete": false,
+      "revisions": true,
+      "realtime": true,
+      "cache": {
+        "enabled": false,
+        "ttl": 60
+      },
+      "i18n": {
+        "enabled": false,
+        "locales": [
+          "en",
+          "it"
+        ],
+        "defaultLocale": "en"
+      },
+      "introspected": true
+    },
+    {
+      "name": "notes",
+      "table": "notes",
+      "primaryKey": "id",
+      "primaryKeyType": "INTEGER",
+      "fields": [
+        {
+          "name": "body",
+          "type": "text"
+        },
+        {
+          "name": "owner_id",
+          "type": "integer"
+        },
+        {
+          "name": "secret",
+          "type": "string"
+        }
+      ],
+      "relations": [],
+      "timestamps": true,
+      "softDelete": false,
+      "revisions": true,
+      "realtime": true,
+      "cache": {
+        "enabled": false,
+        "ttl": 60
+      },
+      "i18n": {
+        "enabled": false,
+        "locales": [
+          "en",
+          "it"
+        ],
+        "defaultLocale": "en"
+      },
+      "introspected": false
+    },
+    {
+      "name": "posts",
+      "table": "posts",
+      "primaryKey": "id",
+      "primaryKeyType": "INTEGER",
+      "fields": [
+        {
+          "name": "title",
+          "type": "string",
+          "required": true,
+          "translatable": true
+        },
+        {
+          "name": "slug",
+          "type": "string",
+          "unique": true
+        },
+        {
+          "name": "status",
+          "type": "enum",
+          "enumValues": [
+            "draft",
+            "published",
+            "archived"
+          ],
+          "default": "draft"
+        },
+        {
+          "name": "views",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "featured",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "name": "seo",
+          "type": "component",
+          "component": "seo"
+        },
+        {
+          "name": "title_length",
+          "type": "virtual",
+          "expression": "length(title)"
+        }
+      ],
+      "relations": [
+        {
+          "name": "author",
+          "type": "belongsTo",
+          "target": "authors",
+          "foreignKey": "author_id"
+        },
+        {
+          "name": "tags",
+          "type": "manyToMany",
+          "target": "tags",
+          "through": "posts_tags_links",
+          "foreignKey": "posts_id",
+          "otherKey": "tags_id"
+        }
+      ],
+      "timestamps": true,
+      "softDelete": true,
+      "revisions": true,
+      "realtime": true,
+      "cache": {
+        "enabled": true,
+        "ttl": 60
+      },
+      "i18n": {
+        "enabled": true,
+        "locales": [
+          "en",
+          "it"
+        ],
+        "defaultLocale": "en"
+      },
+      "introspected": false
+    },
+    {
+      "name": "tags",
+      "table": "tags",
+      "primaryKey": "id",
+      "primaryKeyType": "INTEGER",
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "unique": true
+        },
+        {
+          "name": "color",
+          "type": "string",
+          "required": true,
+          "default": "#888"
+        }
+      ],
+      "relations": [
+        {
+          "name": "posts",
+          "type": "manyToMany",
+          "target": "posts",
+          "through": "posts_tags_links",
+          "foreignKey": "tags_id",
+          "otherKey": "posts_id"
+        }
+      ],
+      "timestamps": true,
+      "softDelete": false,
+      "revisions": true,
+      "realtime": true,
+      "cache": {
+        "enabled": false,
+        "ttl": 60
+      },
+      "i18n": {
+        "enabled": false,
+        "locales": [
+          "en",
+          "it"
+        ],
+        "defaultLocale": "en"
+      },
+      "introspected": false
+    }
+  ],
+  "components": [
+    {
+      "name": "seo",
+      "fields": [
+        {
+          "name": "metaTitle",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "metaDescription",
+          "type": "text"
+        }
+      ]
+    }
+  ]
+}

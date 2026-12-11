@@ -1,0 +1,52 @@
+{
+  "name": "stingray",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Headless BaaS & API engine, database-first: REST POST-query, GraphQL, cache, hooks, webhooks, RBAC.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node --watch --env-file=.env --import tsx server/src/index.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "node --env-file=.env --import tsx server/src/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "logo": "tsx scripts/logo-png.ts"
+  },
+  "dependencies": {
+    "@dem-ui/core": "file:../../Projects/Dem UI/packages/core",
+    "@dem-ui/icons-lucide": "file:../../Projects/Dem UI/packages/icons-lucide",
+    "@dem-ui/theme-glass": "file:../../Projects/Dem UI/packages/theme-glass",
+    "@hono/node-server": "^2.1.11",
+    "dataloader": "^2.2.3",
+    "graphql": "^17.1.0",
+    "hono": "^5.0.1",
+    "mysql2": "^3.26.6",
+    "nodemailer": "^10.6.6",
+    "otpauth": "^9.6.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "lucide-react": "^1.90.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

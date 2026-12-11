@@ -1,0 +1,99 @@
+{
+  "id": 3,
+  "name": "20261211111607_create_tags",
+  "statements": [
+    "CREATE TABLE \"tags\" (\n  \"id\" INTEGER PRIMARY KEY AUTOINCREMENT,\n  \"label\" TEXT NOT NULL UNIQUE,\n  \"created_at\" TEXT,\n  \"updated_at\" TEXT\n)"
+  ],
+  "schema": {
+    "$schema": "https://stingray.dev/schema/v1.json",
+    "version": 1,
+    "exportedAt": "2026-12-11T11:16:07.254Z",
+    "env": "development",
+    "models": [
+      {
+        "name": "authors",
+        "table": "authors",
+        "primaryKey": "id",
+        "primaryKeyType": "INTEGER",
+        "fields": [
+          {
+            "name": "name",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "email",
+            "type": "string",
+            "unique": true
+          }
+        ],
+        "relations": [],
+        "timestamps": true,
+        "softDelete": false,
+        "revisions": true,
+        "realtime": true,
+        "cache": {
+          "enabled": false,
+          "ttl": 60
+        },
+        "i18n": {
+          "enabled": false,
+          "locales": [
+            "en",
+            "it"
+          ],
+          "defaultLocale": "en"
+        },
+        "introspected": false
+      },
+      {
+        "name": "tags",
+        "table": "tags",
+        "primaryKey": "id",
+        "primaryKeyType": "INTEGER",
+        "fields": [
+          {
+            "name": "label",
+            "type": "string",
+            "required": true,
+            "unique": true
+          }
+        ],
+        "relations": [],
+        "timestamps": true,
+        "softDelete": false,
+        "revisions": true,
+        "realtime": true,
+        "cache": {
+          "enabled": false,
+          "ttl": 60
+        },
+        "i18n": {
+          "enabled": false,
+          "locales": [
+            "en",
+            "it"
+          ],
+          "defaultLocale": "en"
+        },
+        "introspected": false
+      }
+    ],
+    "components": [
+      {
+        "name": "seo",
+        "fields": [
+          {
+            "name": "metaTitle",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "metaDescription",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  }
+}

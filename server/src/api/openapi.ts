@@ -1,0 +1,143 @@
+import { listComponents, listModels } from "../core/registry.js";
+import type { FieldDef, ModelDef } from "../core/types.js";
+import { config } from "../config.js";
+
+function fieldSchema(f: FieldDef): Record<string, unknown> {
+  const base = (() => {
+    switch (f.type) {
+      case "integer":
+      case "media":
+        return { type: "integer" };
+      case "float":
+        return { type: "number" };
+      case "boolean":
+        return { type: "boolean" };
+      case "datetime":
+        return { type: "string", format: "date-time" };
+      case "date":
+        return { type: "string", format: "date" };
+      case "uuid":
+        return { type: "string", format: "uuid" };
+      case "enum":
+        return { type: "string", enum: f.enumValues };
+      case "json":
+      case "virtual":
+        return {};
+      case "component":
+        return f.repeatable ? { type: "array", items: { $ref: `#/components/schemas/component_${f.component}` } } : { $ref: `#/components/schemas/component_${f.component}` };
+      default:
+        return { type: "string" };
+    }
+  })();
+  return { ...base, ...(f.description ? { description: f.description } : {}), ...(f.type === "virtual" ? { readOnly: true } : {}) };
+}
+
+function modelSchema(m: ModelDef, mode: "read" | "write") {
+  const props: Record<string, unknown> = {};
+  const required: string[] = [];
+  if (mode === "read") props[m.primaryKey] = { type: m.primaryKeyType === "TEXT" ? "string" : "integer" };
+  for (const f of m.fields) {
+    if (mode === "write" && f.type === "virtual") continue;
+    props[f.name] = fieldSchema(f);
+    if (f.required && mode === "write" && (f.default === undefined || f.default === "")) required.push(f.name);
+  }
+  for (const r of m.relations) {
+    if (r.type === "belongsTo") props[r.foreignKey!] = { type: "integer", description: `→ ${r.target}` };
+    if (r.type === "manyToMany" && mode === "write") props[r.name] = { type: "array", items: { type: "integer" }, description: `ids of ${r.target}` };
+    if (r.type === "morphTo") props[r.name] = mode === "write" ? { type: "object", properties: { type: { enum: r.morphTypes }, id: {} } } : {};
+    if (mode === "read" && r.type !== "morphTo") {
+      const ref = { $ref: `#/components/schemas/${r.target}` };
+      props[r.name] = { ...(r.type === "hasMany" || r.type === "manyToMany" ? { type: "array", items: ref } : ref), description: `Present only when requested in include` };
+    }
+  }
+  if (mode === "read" && m.timestamps) Object.assign(props, { created_at: { type: "string", format: "date-time" }, updated_at: { type: "string", format: "date-time" } });
+  if (mode === "write" && m.i18n.enabled) props._translations = { type: "object", additionalProperties: { type: "object" }, description: "Per-locale values of translatable fields" };
+  return { type: "object", properties: props, ...(required.length ? { required } : {}) };
+}
+
+const queryPayloadSchema = {
+  type: "object",
+  description: "Structured query: no URL parameters. Operators: _eq _neq _gt _gte _lt _lte _in _nin _contains _ncontains _startsWith _endsWith _like _null _between, combinators _and _or _not, relation filters (EXISTS) with optional _some/_none.",
+  properties: {
+    where: { type: "object", example: { status: { _eq: "published" }, _or: [{ views: { _gte: 100 } }, { featured: true }] } },
+    select: { type: "array", items: { type: "string" } },
+    orderBy: { oneOf: [{ type: "object" }, { type: "array", items: { type: "object" } }], example: [{ created_at: "desc" }] },
+    include: { type: "object", example: { author: true, tags: { select: ["name"] } } },
+    limit: { type: "integer", minimum: 1, description: "Defaults and ceiling cascade: model pagination → global settings (built-in 25 / 500). meta.pagination reports what was applied." },
+    offset: { type: "integer", description: "Not allowed on models whose pagination mode is 'cursor'" },
+    cursor: { type: ["string", "null"], description: "Pass null to start cursor pagination; then the returned nextCursor. Not allowed on models whose mode is 'offset'" },
+    count: { type: "boolean", description: "Request meta.total on models that count 'onRequest'" },
+    locale: { type: "string" },
+  },
+};
+
+export function buildOpenApi() {
+  const models = listModels();
+  const schemas: Record<string, unknown> = { QueryPayload: queryPayloadSchema, Error: { type: "object", properties: { error: { type: "string" }, details: {} } } };
+  for (const c of listComponents()) schemas[`component_${c.name}`] = { type: "object", properties: Object.fromEntries(c.fields.map((f) => [f.name, fieldSchema(f)])) };
+  const paths: Record<string, unknown> = {};
+  const err = { description: "Error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } };
+  const json = (schema: unknown) => ({ "application/json": { schema } });
+
+  for (const m of models) {
+    schemas[m.name] = modelSchema(m, "read");
+    schemas[`${m.name}_input`] = modelSchema(m, "write");
+    const ref = { $ref: `#/components/schemas/${m.name}` };
+    const inputRef = { $ref: `#/components/schemas/${m.name}_input` };
+    const idParam = [{ name: "id", in: "path", required: true, schema: { type: m.primaryKeyType === "TEXT" ? "string" : "integer" } }];
+    const tag = [m.name];
+    paths[`/api/${m.name}/query`] = {
+      post: {
+        tags: tag,
+        summary: `Query ${m.name}`,
+        operationId: `query_${m.name}`,
+        requestBody: { content: json({ $ref: "#/components/schemas/QueryPayload" }) },
+        responses: {
+          200: { description: "Rows and pagination", content: json({ type: "object", properties: { data: { type: "array", items: ref }, meta: { type: "object" } } }) },
+          400: err,
+          403: err,
+        },
+      },
+    };
+    paths[`/api/${m.name}`] = {
+      post: { tags: tag, summary: `Create ${m.name}`, operationId: `create_${m.name}`, requestBody: { required: true, content: json(inputRef) }, responses: { 201: { description: "Created", content: json({ type: "object", properties: { data: ref } }) }, 400: err } },
+    };
+    paths[`/api/${m.name}/{id}`] = {
+      get: { tags: tag, summary: `Get one ${m.name}`, operationId: `get_${m.name}`, parameters: idParam, responses: { 200: { description: "Record", content: json({ type: "object", properties: { data: ref } }) }, 404: err } },
+      patch: { tags: tag, summary: `Update ${m.name}`, operationId: `update_${m.name}`, parameters: idParam, requestBody: { required: true, content: json(inputRef) }, responses: { 200: { description: "Updated", content: json({ type: "object", properties: { data: ref } }) }, 404: err } },
+      delete: { tags: tag, summary: `Delete ${m.name}${m.softDelete ? " (soft)" : ""}`, operationId: `delete_${m.name}`, parameters: idParam, responses: { 200: { description: "Deleted" }, 404: err } },
+    };
+    paths[`/api/${m.name}/bulkCreate`] = { post: { tags: tag, summary: "Transactional bulk create", operationId: `bulkCreate_${m.name}`, requestBody: { content: json({ type: "object", properties: { items: { type: "array", items: inputRef } } }) }, responses: { 200: { description: "Created rows" } } } };
+    paths[`/api/${m.name}/bulkUpdate`] = { post: { tags: tag, summary: "Transactional bulk update", operationId: `bulkUpdate_${m.name}`, requestBody: { content: json({ type: "object", properties: { where: { type: "object" }, ids: { type: "array" }, data: inputRef, items: { type: "array" } } }) }, responses: { 200: { description: "Updated rows" } } } };
+    paths[`/api/${m.name}/bulkDelete`] = { post: { tags: tag, summary: "Transactional bulk delete", operationId: `bulkDelete_${m.name}`, requestBody: { content: json({ type: "object", properties: { where: { type: "object" }, ids: { type: "array" } } }) }, responses: { 200: { description: "Deleted count" } } } };
+  }
+
+  const authBody = json({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } }, required: ["email", "password"] });
+  Object.assign(paths, {
+    "/auth/register": { post: { tags: ["auth"], summary: "Register", requestBody: { content: authBody }, responses: { 201: { description: "Session" } } } },
+    "/auth/login": { post: { tags: ["auth"], summary: "Login", requestBody: { content: authBody }, responses: { 200: { description: "Session (access + refresh token)" } } } },
+    "/auth/refresh": { post: { tags: ["auth"], summary: "Rotate refresh token", requestBody: { content: json({ type: "object", properties: { refreshToken: { type: "string" } } }) }, responses: { 200: { description: "New session" } } } },
+    "/auth/logout": { post: { tags: ["auth"], summary: "Revoke the refresh token family", responses: { 200: { description: "OK" } } } },
+    "/auth/me": { get: { tags: ["auth"], summary: "Current user", responses: { 200: { description: "User" } } } },
+    "/auth/forgot-password": { post: { tags: ["auth"], summary: "Request a reset token", responses: { 200: { description: "OK" } } } },
+    "/auth/reset-password": { post: { tags: ["auth"], summary: "Reset with token", responses: { 200: { description: "OK" } } } },
+    "/graphql": { post: { tags: ["graphql"], summary: "GraphQL endpoint", requestBody: { content: json({ type: "object", properties: { query: { type: "string" }, variables: { type: "object" } } }) }, responses: { 200: { description: "GraphQL result" } } } },
+    "/realtime": { get: { tags: ["realtime"], summary: "Server-Sent Events stream of create/update/delete", parameters: [{ name: "models", in: "query", schema: { type: "string" }, description: "Comma-separated model names" }, { name: "access_token", in: "query", schema: { type: "string" } }], responses: { 200: { description: "text/event-stream" } } } },
+  });
+
+  return {
+    openapi: "3.1.0",
+    info: { title: "Stingray API", version: "1.0.0", description: `Generated from ${models.length} data model(s). Environment: ${config.env}.` },
+    servers: [{ url: config.publicUrl }],
+    security: [{ bearer: [] }, { apiKey: [] }],
+    tags: [...models.map((m) => ({ name: m.name, description: m.description })), { name: "auth" }, { name: "graphql" }, { name: "realtime" }],
+    paths,
+    components: {
+      schemas,
+      securitySchemes: {
+        bearer: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
+        apiKey: { type: "apiKey", in: "header", name: "X-API-Key" },
+      },
+    },
+  };
+}

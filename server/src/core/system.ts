@@ -1,0 +1,188 @@
+import { db, get, run, all, now } from "./db.js";
+
+/** Stingray's own tables. Everything prefixed `_sr_` is hidden from introspection and the data API. */
+export function bootstrapSystemTables() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS _sr_models (
+      name TEXT PRIMARY KEY,
+      table_name TEXT NOT NULL UNIQUE,
+      definition TEXT NOT NULL,
+      introspected INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS _sr_components (
+      name TEXT PRIMARY KEY,
+      definition TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS _sr_migrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      env TEXT NOT NULL,
+      sql TEXT NOT NULL,
+      schema TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS _sr_users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT,
+      role TEXT NOT NULL DEFAULT 'authenticated',
+      provider TEXT,
+      provider_id TEXT,
+      reset_token TEXT,
+      reset_expires TEXT,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      last_login_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS _sr_refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES _sr_users(id) ON DELETE CASCADE,
+      family TEXT NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS _sr_refresh_family ON _sr_refresh_tokens(family);
+    CREATE TABLE IF NOT EXISTS _sr_roles (
+      name TEXT PRIMARY KEY,
+      description TEXT,
+      permissions TEXT NOT NULL DEFAULT '{}',
+      rate_limit TEXT
+    );
+    CREATE TABLE IF NOT EXISTS _sr_api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      prefix TEXT NOT NULL,
+      key_hash TEXT NOT NULL UNIQUE,
+      scopes TEXT NOT NULL DEFAULT '{}',
+      ip_whitelist TEXT NOT NULL DEFAULT '[]',
+      rate_limit TEXT,
+      expires_at TEXT,
+      revoked INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS _sr_webhooks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      model TEXT NOT NULL,
+      events TEXT NOT NULL DEFAULT '["create","update","delete"]',
+      secret TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS _sr_webhook_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      webhook_id INTEGER NOT NULL REFERENCES _sr_webhooks(id) ON DELETE CASCADE,
+      event TEXT NOT NULL,
+      model TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at TEXT NOT NULL,
+      response_status INTEGER,
+      response_body TEXT,
+      duration_ms INTEGER,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS _sr_deliveries_queue ON _sr_webhook_deliveries(status, next_attempt_at);
+    CREATE TABLE IF NOT EXISTS _sr_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      model TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      snapshot TEXT,
+      user_id INTEGER,
+      actor TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS _sr_revisions_record ON _sr_revisions(model, record_id);
+    CREATE TABLE IF NOT EXISTS _sr_translations (
+      model TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      locale TEXT NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (model, record_id, locale)
+    );
+    CREATE TABLE IF NOT EXISTS _sr_media (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      filename TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      width INTEGER,
+      height INTEGER,
+      driver TEXT NOT NULL,
+      storage_key TEXT NOT NULL,
+      alt TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS _sr_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
+  // Two-factor auth (two_factor.ts): added to existing databases column by column.
+  const userCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_users)`).map((c) => c.name));
+  for (const [col, type] of [["two_factor_method", "TEXT"], ["totp_secret", "TEXT"], ["recovery_codes", "TEXT"], ["two_factor_enabled_at", "TEXT"]])
+    if (!userCols.has(col)) db.exec(`ALTER TABLE _sr_users ADD COLUMN ${col} ${type}`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS _sr_2fa_challenges (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES _sr_users(id) ON DELETE CASCADE,
+      purpose TEXT NOT NULL,
+      method TEXT,
+      code_hash TEXT,
+      pending_secret TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      sent_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+
+  const seedRole = (name: string, description: string, permissions: object) =>
+    run(`INSERT OR IGNORE INTO _sr_roles (name, description, permissions) VALUES (?, ?, ?)`, [name, description, permissions]);
+  seedRole("admin", "Full access to everything, including the management panel.", {});
+  seedRole("authenticated", "Any signed-in application user.", {});
+  seedRole("public", "Requests without a token or API key.", {});
+}
+
+const DEFAULT_SETTINGS: Record<string, unknown> = {
+  auth: { allowRegistration: true, defaultRole: "authenticated", oauthProviders: {} },
+  rateLimit: { enabled: true, default: { windowMs: 60_000, max: 300 }, endpoints: {} },
+  storage: { driver: "local", s3: { endpoint: "", region: "auto", bucket: "", accessKeyId: "", secretAccessKey: "", publicUrl: "" } },
+  cache: { driver: "memory" },
+  i18n: { locales: ["en", "it"], defaultLocale: "en" },
+};
+
+const settingsCache = new Map<string, unknown>();
+
+export function getSetting<T = any>(key: string): T {
+  if (settingsCache.has(key)) return settingsCache.get(key) as T;
+  const row = get<{ value: string }>(`SELECT value FROM _sr_settings WHERE key = ?`, [key]);
+  const value = row ? JSON.parse(row.value) : DEFAULT_SETTINGS[key];
+  settingsCache.set(key, value);
+  return value as T;
+}
+
+export function setSetting(key: string, value: unknown) {
+  run(`INSERT INTO _sr_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [key, value]);
+  settingsCache.set(key, value);
+}
+
+export function allSettings() {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(DEFAULT_SETTINGS)) out[key] = getSetting(key);
+  for (const row of all<{ key: string; value: string }>(`SELECT key, value FROM _sr_settings`)) out[row.key] = JSON.parse(row.value);
+  return out;
+}
+
+export { now };

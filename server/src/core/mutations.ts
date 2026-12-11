@@ -1,0 +1,485 @@
+import { randomUUID } from "node:crypto";
+import { all, get, q, run, tx, now } from "./db.js";
+import { cache } from "./cache.js";
+import { publish, type DataEvent } from "./events.js";
+import { runAfter, runBefore } from "./hooks.js";
+import { authorize, isAdmin, type Grant, type Where } from "./permissions.js";
+import { compileForBulk, decodeRow, matchesFilter, rawRecord } from "./query.js";
+import { getComponent, getModel, relationOf } from "./registry.js";
+import { HttpError, type FieldDef, type ModelDef, type RequestContext } from "./types.js";
+
+type Data = Record<string, any>;
+
+/* ----------------------------------------------------------------- validation */
+
+function validateValue(f: FieldDef, value: unknown, path: string): unknown {
+  if (value === null || value === undefined) return null;
+  const bad = (expected: string) => new HttpError(400, `Field "${path}" must be ${expected}`);
+  switch (f.type) {
+    case "string":
+    case "text":
+    case "uuid":
+      if (typeof value === "object") throw bad("a string");
+      return String(value);
+    case "enum":
+      if (!f.enumValues?.includes(String(value))) throw bad(`one of: ${f.enumValues?.join(", ")}`);
+      return String(value);
+    case "integer": {
+      const n = Number(value);
+      if (!Number.isInteger(n) || value === "" || typeof value === "boolean") throw bad("an integer");
+      return n;
+    }
+    case "float": {
+      const n = Number(value);
+      if (!Number.isFinite(n) || value === "" || typeof value === "boolean") throw bad("a number");
+      return n;
+    }
+    case "boolean":
+      if (typeof value === "boolean") return value;
+      if (value === 1 || value === "1" || value === "true") return true;
+      if (value === 0 || value === "0" || value === "false") return false;
+      throw bad("a boolean");
+    case "datetime": {
+      const d = new Date(value as string);
+      if (Number.isNaN(d.getTime())) throw bad("a date-time");
+      return d.toISOString();
+    }
+    case "date": {
+      const s = String(value);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw bad("a date (YYYY-MM-DD)");
+      return s;
+    }
+    case "json":
+      return typeof value === "string" ? safeJson(value, path) : value;
+    case "media": {
+      const n = Number(value);
+      if (!get(`SELECT 1 FROM _sr_media WHERE id = ?`, [n])) throw bad("an existing media id");
+      return n;
+    }
+    case "component": {
+      const component = getComponent(f.component!);
+      const check = (obj: unknown, p: string) => {
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new HttpError(400, `Field "${p}" must be an object`);
+        const out: Data = {};
+        for (const cf of component.fields) {
+          const v = (obj as Data)[cf.name];
+          if ((v === undefined || v === null || v === "") && cf.required) throw new HttpError(400, `Field "${p}.${cf.name}" is required`);
+          if (v !== undefined) out[cf.name] = validateValue(cf, v, `${p}.${cf.name}`);
+        }
+        return out;
+      };
+      const parsed = typeof value === "string" ? safeJson(value, path) : value;
+      if (f.repeatable) {
+        if (!Array.isArray(parsed)) throw bad("an array");
+        return parsed.map((item, i) => check(item, `${path}[${i}]`));
+      }
+      return check(parsed, path);
+    }
+    default:
+      return value;
+  }
+}
+
+function safeJson(value: string, path: string) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new HttpError(400, `Field "${path}" must be valid JSON`);
+  }
+}
+
+interface Prepared {
+  columns: Data;
+  links: Record<string, (string | number)[]>;
+  translations: Record<string, Data>;
+}
+
+function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" | "update", ctx: RequestContext): Prepared {
+  const columns: Data = {};
+  const links: Record<string, (string | number)[]> = {};
+  let translations: Record<string, Data> = {};
+
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+    if (key === "_translations") {
+      if (!model.i18n.enabled) throw new HttpError(400, `Model ${model.name} has no i18n`);
+      translations = value ?? {};
+      continue;
+    }
+    if (key === model.primaryKey && mode === "create" && model.primaryKeyType === "TEXT") {
+      columns[key] = String(value);
+      continue;
+    }
+    if (["created_at", "updated_at", "deleted_at", model.primaryKey].includes(key)) continue;
+    if (grant.readonly.includes(key) && !(grant.presets && key in grant.presets)) throw new HttpError(403, `Field "${key}" is read-only for your role`);
+    const field = model.fields.find((f) => f.name === key);
+    if (field) {
+      if (field.type === "virtual") throw new HttpError(400, `Field "${key}" is computed and cannot be written`);
+      columns[key] = validateValue(field, value, key);
+      continue;
+    }
+    const rel = relationOf(model, key);
+    if (rel?.type === "belongsTo") {
+      columns[rel.foreignKey!] = value && typeof value === "object" ? (value as Data).id : value;
+      continue;
+    }
+    if (rel?.type === "manyToMany") {
+      if (!Array.isArray(value)) throw new HttpError(400, `Relation "${key}" expects an array of ids`);
+      links[key] = value.map((v) => (v && typeof v === "object" ? v.id : v));
+      continue;
+    }
+    if (rel?.type === "morphTo") {
+      if (value === null) {
+        columns[`${rel.name}_type`] = null;
+        columns[`${rel.name}_id`] = null;
+      } else {
+        if (!value.type || value.id === undefined) throw new HttpError(400, `Relation "${key}" expects { type, id }`);
+        if (rel.morphTypes?.length && !rel.morphTypes.includes(value.type)) throw new HttpError(400, `Type "${value.type}" not allowed on "${key}"`);
+        columns[`${rel.name}_type`] = value.type;
+        columns[`${rel.name}_id`] = String(value.id);
+      }
+      continue;
+    }
+    const fkRel = model.relations.find((r) => r.type === "belongsTo" && r.foreignKey === key);
+    if (fkRel) {
+      columns[key] = value;
+      continue;
+    }
+    if (model.relations.find((r) => r.type === "morphTo" && (key === `${r.name}_type` || key === `${r.name}_id`))) {
+      columns[key] = value;
+      continue;
+    }
+    throw new HttpError(400, `Unknown field "${key}" on ${model.name}`);
+  }
+
+  for (const [k, v] of Object.entries(grant.presets ?? {})) columns[k] = v;
+
+  if (mode === "create") {
+    for (const f of model.fields) {
+      if (f.type === "virtual") continue;
+      if (columns[f.name] === undefined || columns[f.name] === null) {
+        if (f.default === "$now") columns[f.name] = now();
+        else if (f.default === "$uuid") columns[f.name] = randomUUID();
+        else if (f.default === "$user.id") columns[f.name] = ctx.user?.id ?? null;
+        else if (f.default !== undefined && f.default !== null && f.default !== "") columns[f.name] = undefined;
+        if (f.required && (columns[f.name] === undefined || columns[f.name] === null) && (f.default === undefined || f.default === null || f.default === "")) {
+          throw new HttpError(400, `Field "${f.name}" is required`);
+        }
+      }
+    }
+    for (const r of model.relations) {
+      if (r.type === "belongsTo" && r.required && (columns[r.foreignKey!] === undefined || columns[r.foreignKey!] === null)) {
+        throw new HttpError(400, `Relation "${r.name}" is required`);
+      }
+    }
+    if (model.timestamps) columns.created_at = columns.updated_at = now();
+    if (model.primaryKeyType === "TEXT" && !columns[model.primaryKey]) columns[model.primaryKey] = randomUUID();
+  } else {
+    for (const f of model.fields) if (f.required && f.name in columns && (columns[f.name] === null || columns[f.name] === "")) throw new HttpError(400, `Field "${f.name}" is required`);
+    if (model.timestamps) columns.updated_at = now();
+  }
+  for (const k of Object.keys(columns)) if (columns[k] === undefined) delete columns[k];
+  return { columns, links, translations };
+}
+
+/* ----------------------------------------------------------------- write helpers */
+
+function writeLinks(model: ModelDef, id: string | number, links: Prepared["links"]) {
+  for (const [name, ids] of Object.entries(links)) {
+    const rel = relationOf(model, name)!;
+    run(`DELETE FROM ${q(rel.through!)} WHERE ${q(rel.foreignKey!)} = ?`, [id]);
+    for (const other of new Set(ids)) run(`INSERT OR IGNORE INTO ${q(rel.through!)} (${q(rel.foreignKey!)}, ${q(rel.otherKey!)}) VALUES (?, ?)`, [id, other]);
+  }
+}
+
+function writeTranslations(model: ModelDef, id: string | number, translations: Prepared["translations"]) {
+  const translatable = new Set(model.fields.filter((f) => f.translatable).map((f) => f.name));
+  for (const [locale, values] of Object.entries(translations)) {
+    if (!/^[a-z]{2}(-[A-Z]{2})?$/.test(locale)) throw new HttpError(400, `Invalid locale: ${locale}`);
+    if (locale === model.i18n.defaultLocale) continue;
+    const prev = get<{ data: string }>(`SELECT data FROM _sr_translations WHERE model = ? AND record_id = ? AND locale = ?`, [model.name, String(id), locale]);
+    const merged = { ...(prev ? JSON.parse(prev.data) : {}) };
+    for (const [k, v] of Object.entries(values ?? {})) {
+      if (!translatable.has(k)) throw new HttpError(400, `Field "${k}" is not translatable`);
+      merged[k] = v;
+    }
+    run(
+      `INSERT INTO _sr_translations (model, record_id, locale, data) VALUES (?, ?, ?, ?) ON CONFLICT(model, record_id, locale) DO UPDATE SET data = excluded.data`,
+      [model.name, String(id), locale, merged],
+    );
+  }
+}
+
+function saveRevision(model: ModelDef, id: string | number, action: string, snapshot: Data | null, ctx: RequestContext) {
+  if (!model.revisions) return;
+  const actor = ctx.user?.email ?? (ctx.apiKey ? `api-key:${ctx.apiKey.name}` : ctx.kind);
+  run(`INSERT INTO _sr_revisions (model, record_id, action, snapshot, user_id, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+    model.name,
+    String(id),
+    action,
+    snapshot,
+    ctx.user?.id ?? null,
+    actor,
+    now(),
+  ]);
+}
+
+function redact(ctx: RequestContext, model: ModelDef, row: Data | null) {
+  if (!row) return row;
+  let hidden: string[] = [];
+  try {
+    hidden = authorize(ctx, model.name, "read").hidden;
+  } catch {
+    return { [model.primaryKey]: row[model.primaryKey] };
+  }
+  for (const h of hidden) delete row[h];
+  return row;
+}
+
+function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, id: string | number, record: Data | null, previous: Data | null) {
+  cache.invalidateModel(model.name);
+  publish({ model: model.name, event, id, record, previous, at: now() });
+  const hook = event === "create" ? "afterCreate" : event === "update" ? "afterUpdate" : "afterDelete";
+  runAfter(hook, { model, ctx, id, result: record, previous });
+}
+
+function translateSqlError(error: unknown): never {
+  const msg = (error as Error).message ?? String(error);
+  if (/UNIQUE constraint failed/i.test(msg)) throw new HttpError(409, msg.replace(/^.*UNIQUE/, "UNIQUE"));
+  if (/FOREIGN KEY constraint failed/i.test(msg)) throw new HttpError(409, "Foreign key constraint failed: referenced record missing or still in use");
+  if (/NOT NULL constraint failed/i.test(msg)) throw new HttpError(400, msg.replace(/^.*NOT NULL/, "NOT NULL"));
+  if (/CHECK constraint failed/i.test(msg)) throw new HttpError(400, msg.replace(/^.*CHECK/, "CHECK"));
+  throw error;
+}
+
+/* ----------------------------------------------------------------- operations */
+
+interface CreatePlan {
+  model: ModelDef;
+  prepared: Prepared;
+}
+
+async function planCreate(ctx: RequestContext, model: ModelDef, input: Data): Promise<CreatePlan> {
+  const grant = authorize(ctx, model.name, "create");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "Body must be an object");
+  const ev = await runBefore("beforeCreate", { model, ctx, data: { ...input } });
+  return { model, prepared: prepareData(model, ev.data ?? {}, grant, "create", ctx) };
+}
+
+function applyCreate(ctx: RequestContext, plan: CreatePlan) {
+  const { model, prepared } = plan;
+  const cols = Object.keys(prepared.columns);
+  try {
+    const res = cols.length
+      ? run(`INSERT INTO ${q(model.table)} (${cols.map(q).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => prepared.columns[c]))
+      : run(`INSERT INTO ${q(model.table)} DEFAULT VALUES`);
+    const id = model.primaryKeyType === "TEXT" ? prepared.columns[model.primaryKey] : Number(res.lastInsertRowid);
+    writeLinks(model, id, prepared.links);
+    writeTranslations(model, id, prepared.translations);
+    const record = rawRecord(model, id);
+    saveRevision(model, id, "create", record, ctx);
+    return { id, record };
+  } catch (error) {
+    translateSqlError(error);
+  }
+}
+
+export async function createRecord(ctx: RequestContext, modelName: string, input: Data) {
+  const model = getModel(modelName);
+  const plan = await planCreate(ctx, model, input);
+  const { id, record } = tx(() => applyCreate(ctx, plan));
+  finalize(ctx, model, "create", id, record, null);
+  return redact(ctx, model, structuredClone(record));
+}
+
+interface UpdatePlan {
+  model: ModelDef;
+  id: string | number;
+  previous: Data;
+  prepared: Prepared;
+}
+
+async function planUpdate(ctx: RequestContext, model: ModelDef, id: string | number, input: Data): Promise<UpdatePlan> {
+  const grant = authorize(ctx, model.name, "update");
+  const previous = rawRecord(model, id);
+  if (!previous || (model.softDelete && previous.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
+  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  const ev = await runBefore("beforeUpdate", { model, ctx, id, data: { ...input }, previous });
+  return { model, id, previous, prepared: prepareData(model, ev.data ?? {}, grant, "update", ctx) };
+}
+
+function applyUpdate(ctx: RequestContext, plan: UpdatePlan) {
+  const { model, id, prepared, previous } = plan;
+  const cols = Object.keys(prepared.columns);
+  try {
+    saveRevision(model, id, "update", previous, ctx);
+    if (cols.length) run(`UPDATE ${q(model.table)} SET ${cols.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...cols.map((c) => prepared.columns[c]), id]);
+    writeLinks(model, id, prepared.links);
+    writeTranslations(model, id, prepared.translations);
+    return rawRecord(model, id);
+  } catch (error) {
+    translateSqlError(error);
+  }
+}
+
+export async function updateRecord(ctx: RequestContext, modelName: string, id: string | number, input: Data) {
+  const model = getModel(modelName);
+  const plan = await planUpdate(ctx, model, id, input);
+  const record = tx(() => applyUpdate(ctx, plan));
+  finalize(ctx, model, "update", id, record, plan.previous);
+  return redact(ctx, model, structuredClone(record));
+}
+
+interface DeletePlan {
+  model: ModelDef;
+  id: string | number;
+  previous: Data;
+}
+
+async function planDelete(ctx: RequestContext, model: ModelDef, id: string | number): Promise<DeletePlan> {
+  const grant = authorize(ctx, model.name, "delete");
+  const previous = rawRecord(model, id);
+  if (!previous || (model.softDelete && previous.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
+  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  await runBefore("beforeDelete", { model, ctx, id, previous });
+  return { model, id, previous };
+}
+
+function applyDelete(ctx: RequestContext, plan: DeletePlan) {
+  const { model, id, previous } = plan;
+  try {
+    saveRevision(model, id, model.softDelete ? "trash" : "delete", previous, ctx);
+    if (model.softDelete) run(`UPDATE ${q(model.table)} SET "deleted_at" = ? WHERE ${q(model.primaryKey)} = ?`, [now(), id]);
+    else {
+      run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
+      run(`DELETE FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
+    }
+  } catch (error) {
+    translateSqlError(error);
+  }
+}
+
+export async function deleteRecord(ctx: RequestContext, modelName: string, id: string | number) {
+  const model = getModel(modelName);
+  const plan = await planDelete(ctx, model, id);
+  tx(() => applyDelete(ctx, plan));
+  finalize(ctx, model, "delete", id, null, plan.previous);
+  return { [model.primaryKey]: id, deleted: true, soft: model.softDelete };
+}
+
+/* ----------------------------------------------------------------- bulk (transactional) */
+
+const BULK_MAX = 1000;
+
+function resolveIds(ctx: RequestContext, model: ModelDef, op: "update" | "delete", body: { ids?: (string | number)[]; where?: Where }) {
+  if (body.ids) return body.ids;
+  if (!body.where) throw new HttpError(400, "Provide ids or where");
+  const grant = authorize(ctx, model.name, op);
+  const { sql, params } = compileForBulk(ctx, model, body.where, grant.filter);
+  return all(`SELECT t0.${q(model.primaryKey)} AS id FROM ${q(model.table)} t0 WHERE ${sql} LIMIT ${BULK_MAX + 1}`, params).map((r) => r.id);
+}
+
+export async function bulkCreate(ctx: RequestContext, modelName: string, items: Data[]) {
+  const model = getModel(modelName);
+  if (!Array.isArray(items)) throw new HttpError(400, "Body must be { items: [...] }");
+  if (items.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} items per call`);
+  const plans: CreatePlan[] = [];
+  for (const [i, item] of items.entries()) {
+    try {
+      plans.push(await planCreate(ctx, model, item));
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status, `items[${i}]: ${error.message}`);
+      throw error;
+    }
+  }
+  const results = tx(() => plans.map((p) => applyCreate(ctx, p)));
+  for (const r of results) finalize(ctx, model, "create", r.id, r.record, null);
+  return results.map((r) => redact(ctx, model, structuredClone(r.record)));
+}
+
+export async function bulkUpdate(ctx: RequestContext, modelName: string, body: { ids?: (string | number)[]; where?: Where; data?: Data; items?: { id: string | number; data: Data }[] }) {
+  const model = getModel(modelName);
+  const pairs = body.items ?? resolveIds(ctx, model, "update", body).map((id) => ({ id, data: body.data ?? {} }));
+  if (pairs.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} records per call`);
+  const plans: UpdatePlan[] = [];
+  for (const p of pairs) plans.push(await planUpdate(ctx, model, p.id, p.data));
+  const records = tx(() => plans.map((p) => applyUpdate(ctx, p)));
+  plans.forEach((p, i) => finalize(ctx, model, "update", p.id, records[i], p.previous));
+  return records.map((r) => redact(ctx, model, structuredClone(r)));
+}
+
+export async function bulkDelete(ctx: RequestContext, modelName: string, body: { ids?: (string | number)[]; where?: Where }) {
+  const model = getModel(modelName);
+  const ids = resolveIds(ctx, model, "delete", body);
+  if (ids.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} records per call`);
+  const plans: DeletePlan[] = [];
+  for (const id of ids) plans.push(await planDelete(ctx, model, id));
+  tx(() => plans.forEach((p) => applyDelete(ctx, p)));
+  for (const p of plans) finalize(ctx, model, "delete", p.id, null, p.previous);
+  return { deleted: ids.length, ids };
+}
+
+/* ----------------------------------------------------------------- trash & revisions (admin) */
+
+function requireAdmin(ctx: RequestContext) {
+  if (!isAdmin(ctx)) throw new HttpError(403, "Admin only");
+}
+
+export function restoreRecord(ctx: RequestContext, modelName: string, id: string | number) {
+  requireAdmin(ctx);
+  const model = getModel(modelName);
+  if (!model.softDelete) throw new HttpError(400, "Model has no soft delete");
+  run(`UPDATE ${q(model.table)} SET "deleted_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
+  const record = rawRecord(model, id);
+  saveRevision(model, id, "restore", record, ctx);
+  finalize(ctx, model, "update", id, record, null);
+  return record;
+}
+
+export function purgeRecord(ctx: RequestContext, modelName: string, id: string | number) {
+  requireAdmin(ctx);
+  const model = getModel(modelName);
+  const previous = rawRecord(model, id);
+  if (!previous) throw new HttpError(404, "Not found");
+  try {
+    run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
+  } catch (error) {
+    translateSqlError(error);
+  }
+  run(`DELETE FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
+  saveRevision(model, id, "purge", previous, ctx);
+  cache.invalidateModel(model.name);
+  return { purged: true };
+}
+
+export function listRevisions(modelName: string, id: string | number) {
+  return all(`SELECT * FROM _sr_revisions WHERE model = ? AND record_id = ? ORDER BY id DESC LIMIT 200`, [modelName, String(id)]).map((r) => ({
+    ...r,
+    snapshot: r.snapshot ? JSON.parse(r.snapshot) : null,
+  }));
+}
+
+/** Restores the record to a snapshot (re-creating it when it was hard-deleted). */
+export function rollbackRevision(ctx: RequestContext, revisionId: number) {
+  requireAdmin(ctx);
+  const rev = get(`SELECT * FROM _sr_revisions WHERE id = ?`, [revisionId]);
+  if (!rev?.snapshot) throw new HttpError(404, "Revision has no snapshot");
+  const model = getModel(rev.model);
+  const snapshot = JSON.parse(rev.snapshot) as Data;
+  const current = rawRecord(model, rev.record_id);
+  const cols = Object.keys(snapshot).filter((c) => c !== model.primaryKey && !model.fields.find((f) => f.name === c && f.type === "virtual"));
+  const live = new Set(all(`PRAGMA table_info(${q(model.table)})`).map((c) => c.name));
+  const usable = cols.filter((c) => live.has(c));
+  const values = usable.map((c) => (c === "updated_at" ? now() : snapshot[c]));
+  tx(() => {
+    if (current) saveRevision(model, rev.record_id, "update", current, ctx);
+    if (current) run(`UPDATE ${q(model.table)} SET ${usable.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...values, rev.record_id]);
+    else run(`INSERT INTO ${q(model.table)} (${[model.primaryKey, ...usable].map(q).join(", ")}) VALUES (${[model.primaryKey, ...usable].map(() => "?").join(", ")})`, [snapshot[model.primaryKey], ...values]);
+    saveRevision(model, rev.record_id, "rollback", rawRecord(model, rev.record_id), ctx);
+  });
+  const record = rawRecord(model, rev.record_id);
+  finalize(ctx, model, current ? "update" : "create", rev.record_id, record, current);
+  return record;
+}
+
+export { decodeRow };

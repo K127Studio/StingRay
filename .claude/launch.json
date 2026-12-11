@@ -1,0 +1,7 @@
+﻿{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "stingray-api", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev:api"], "port": 4000, "url": "http://localhost:4000" },
+    { "name": "stingray", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev:web"], "port": 5173, "url": "http://localhost:5173" }
+  ]
+}

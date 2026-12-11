@@ -1,0 +1,43 @@
+@import "tailwindcss";
+@import "@dem-ui/core/styles.css";
+@import "@dem-ui/theme-glass/theme.css";
+@source "./";
+
+html { color-scheme: dark; }
+html, body, #root { height: 100%; }
+body { margin: 0; }
+
+/* Code areas: JSON payloads, SDL, SQL */
+.sr-code {
+  font-family: var(--ui-font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  tab-size: 2;
+}
+.sr-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.sr-scroll::-webkit-scrollbar-thumb { background: rgb(255 255 255 / 0.08); border-radius: 8px; }
+
+/* Grid children may shrink below their content (long code lines scroll inside, not the page). */
+main .grid > * { min-width: 0; }
+
+/* Keep DataTable's absolutely positioned sr-only labels inside the table's scroll container,
+   otherwise they escape the clip and give the whole page a horizontal scrollbar. */
+main table {
+  position: relative;
+}
+
+/* Button labels never wrap: a two-line "Export schema" breaks the row's alignment. */
+main button.font-interactive {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Dem UI's enclosed TabsList is w-fit: on a phone it grew wider than the page.
+   Capped to the container, it scrolls sideways on its own (it already has overflow-x-auto). */
+main [role="tablist"] {
+  max-width: 100%;
+}
+
+/* The page is its own stacking context, so the decorative manta (z-index -10) sits above the page
+   background (and its glow) but below every piece of UI. */
+.ui-page { isolation: isolate; }

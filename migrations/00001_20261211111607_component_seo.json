@@ -1,0 +1,30 @@
+{
+  "id": 1,
+  "name": "20261211111607_component_seo",
+  "statements": [
+    "-- component seo (stored as JSON, no DDL)"
+  ],
+  "schema": {
+    "$schema": "https://stingray.dev/schema/v1.json",
+    "version": 1,
+    "exportedAt": "2026-12-11T11:16:07.217Z",
+    "env": "development",
+    "models": [],
+    "components": [
+      {
+        "name": "seo",
+        "fields": [
+          {
+            "name": "metaTitle",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "metaDescription",
+            "type": "text"
+          }
+        ]
+      }
+    ]
+  }
+}
