@@ -1,0 +1,20 @@
+{
+  "name": "create-stingray",
+  "version": "0.1.0",
+  "description": "Create a Stingray project: npm create stingray@latest my-app",
+  "type": "module",
+  "bin": {
+    "create-stingray": "index.js"
+  },
+  "files": [
+    "index.js",
+    "template"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT"
+}

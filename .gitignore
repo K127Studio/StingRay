@@ -5,3 +5,5 @@ data/media
 .env
 data/*.log
 data/logs
+/dist
+data/backups

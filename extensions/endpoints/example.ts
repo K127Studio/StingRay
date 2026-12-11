@@ -3,8 +3,7 @@
  * rate limiting and services (query builder, mutations, cache, raw db) as the core API.
  */
 import type { Hono } from "hono";
-import type { AppEnv } from "../../server/src/http/env.js";
-import type { StingrayServices } from "../../server/src/index.js";
+import type { AppEnv, StingrayServices } from "stingray-cms";
 
 export default function register(router: Hono<AppEnv>, s: StingrayServices) {
   router.get("/ping", (c) => c.json({ pong: true, as: c.get("ctx").role }));

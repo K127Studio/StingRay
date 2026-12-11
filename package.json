@@ -1,38 +1,59 @@
 {
-  "name": "stingray",
+  "name": "stingray-cms",
   "version": "0.1.0",
-  "private": true,
   "description": "Headless BaaS & API engine, database-first: REST POST-query, GraphQL, cache, hooks, webhooks, RBAC.",
+  "license": "MIT",
+  "bin": {
+    "stingray": "bin/stingray.js"
+  },
+  "exports": {
+    ".": {
+      "stingray-source": "./server/src/public.ts",
+      "types": "./dist/public.d.ts",
+      "default": "./dist/public.js"
+    }
+  },
+  "files": [
+    "dist",
+    "web/dist",
+    "bin"
+  ],
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
-    "dev:api": "node --watch --env-file=.env --import tsx server/src/index.ts",
+    "dev:api": "node --conditions=stingray-source --watch --env-file=.env --import tsx server/src/index.ts",
     "dev:web": "vite --config web/vite.config.ts",
-    "build": "vite build --config web/vite.config.ts",
-    "start": "node --env-file=.env --import tsx server/src/index.ts",
+    "build": "npm run build:web && npm run build:server",
+    "start": "node --conditions=stingray-source --env-file=.env --import tsx server/src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "logo": "tsx scripts/logo-png.ts"
+    "logo": "tsx scripts/logo-png.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:server": "tsc -p tsconfig.build.json",
+    "test": "node --conditions=stingray-source --import tsx --test server/test/*.test.ts",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
-    "@dem-ui/core": "file:../../Projects/Dem UI/packages/core",
-    "@dem-ui/icons-lucide": "file:../../Projects/Dem UI/packages/icons-lucide",
-    "@dem-ui/theme-glass": "file:../../Projects/Dem UI/packages/theme-glass",
     "@hono/node-server": "^2.1.11",
     "dataloader": "^2.2.3",
     "graphql": "^17.1.0",
     "hono": "^5.0.1",
-    "mysql2": "^3.26.6",
     "nodemailer": "^10.6.6",
     "otpauth": "^9.6.0",
-    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
+    "@dem-ui/core": "^0.3.0",
+    "@dem-ui/icons-lucide": "^0.1.0",
+    "@dem-ui/theme-glass": "^0.1.0",
     "@tailwindcss/vite": "^4.3.5",
+    "@tiptap/extension-image": "^3.35.2",
+    "@tiptap/pm": "^3.35.2",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
     "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
@@ -48,5 +69,9 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
+  },
+  "optionalDependencies": {
+    "pg": "^8.23.1",
+    "mysql2": "^3.26.6"
   }
 }

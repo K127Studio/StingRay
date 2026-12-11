@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { config } from "./config.js";
+import { ADMIN_DIST } from "./paths.js";
 import { seedAdmin } from "./core/auth.js";
 import { cache } from "./core/cache.js";
 import { all, get, run } from "./core/db.js";
@@ -95,9 +96,10 @@ if (existsSync(endpointsDir)) {
 app.route("/custom", custom);
 
 /* Admin panel (built with `npm run build`). In development Vite serves it on :5173. */
-const dist = resolve("web/dist");
+const dist = ADMIN_DIST;
 if (existsSync(dist)) {
-  app.use("/admin/*", serveStatic({ root: "web/dist", rewriteRequestPath: (p) => p.replace(/^\/admin/, "") }));
+  // Absolute root: the admin lives in the package, wherever the project (cwd) is.
+  app.use("/admin/*", serveStatic({ root: dist, rewriteRequestPath: (p) => p.replace(/^\/admin/, "") }));
   // Read on each request: a rebuild changes the asset hashes while the server keeps running.
   app.get("/admin/*", (c) => c.html(readFileSync(join(dist, "index.html"), "utf8")));
   app.get("/admin", (c) => c.redirect("/admin/"));

@@ -3,8 +3,7 @@
  * before* hooks are blocking: throw to abort (the message becomes the HTTP error), or return
  * a new object to replace data/query. after* hooks run in the background after the response.
  */
-import type { HookModule } from "../../server/src/core/hooks.js";
-import { HttpError } from "../../server/src/core/types.js";
+import { HttpError, type HookModule } from "stingray-cms";
 
 const slugify = (s: string) =>
   s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
