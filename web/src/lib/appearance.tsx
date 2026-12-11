@@ -16,7 +16,8 @@ export interface Appearance {
   primaryFont: FontChoice;
   secondaryFont: FontChoice;
   colors: Partial<Record<ColorKey, string>>;
-  glow: { enabled: boolean; colors: [string, string, string]; intensity: number };
+  /** Each glow colour's opacity is its hex alpha, as the colour picker sets it. */
+  glow: { enabled: boolean; colors: [string, string, string] };
   radius: "default" | "sharp" | "rounded";
   /** Page background as GranularBgColorPicker classes (dark mode); "" = theme. */
   background: string;
@@ -31,7 +32,7 @@ export const GLASS_COLORS: Record<ColorKey, string> = {
   surfaceMuted: "#1f1f23",
   foreground: "#f4f4f5",
   foregroundMuted: "#a1a1aa",
-  border: "#ffffff",
+  border: "#ffffff1a",
   danger: "#f87171",
   success: "#4ade80",
   warning: "#fbbf24",
@@ -40,7 +41,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   primaryFont: { family: "Inter Variable", source: "bundled" },
   secondaryFont: { family: "Inter Variable", source: "bundled" },
   colors: {},
-  glow: { enabled: true, colors: ["#6366f1", "#ec4899", "#0ea5e9"], intensity: 1 },
+  glow: { enabled: true, colors: ["#6366f133", "#ec48991a", "#0ea5e91a"] },
   radius: "default",
   background: "",
 };
@@ -74,6 +75,11 @@ const luminance = (hex: string) => {
 };
 /** Text color that reads on a filled background (buttons, badges). */
 export const onColor = (hex: string) => (luminance(hex) > 0.4 ? "#0a0a0a" : "#fafafa");
+/** Opacity carried by a hex (#rrggbbaa), 1 when it has none. */
+export const hexAlpha = (hex: string) => {
+  const h = hex.replace("#", "");
+  return h.length === 8 ? parseInt(h.slice(6), 16) / 255 : h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+};
 const alpha = (hex: string, a: number) => `rgb(${rgb(hex).join(" ")} / ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
 
 const stack = (f: FontChoice) => (f.source === "system" ? "system-ui, -apple-system, Segoe UI, sans-serif" : `"${f.family}", ui-sans-serif, sans-serif`);
@@ -88,19 +94,20 @@ export function tokensFor(a: Appearance): Record<string, string> {
     const v = a.colors[k];
     if (!v) continue;
     if (k === "border") {
-      // Borders are translucent in Glass: keep that, with the chosen tint.
-      t.border = alpha(v, 0.1);
-      t["border-strong"] = alpha(v, 0.22);
+      // The picker's opacity is the border's; the strong border is a bit over twice as opaque.
+      const o = hexAlpha(v);
+      t.border = alpha(v, o);
+      t["border-strong"] = alpha(v, Math.min(1, o * 2.2));
       continue;
     }
     t[TOKEN[k]] = v;
     if (["accent", "primary", "danger", "success", "warning"].includes(k)) t[`on-${TOKEN[k]}`] = onColor(v);
     if (k === "accent") t.focus = v;
   }
-  const [c1, c2, c3] = a.glow.colors;
-  const i = a.glow.intensity ?? 1;
+  // Each glow colour carries its own opacity, straight from the colour picker.
+  const [c1, c2, c3] = a.glow.colors.map((c) => alpha(c, hexAlpha(c)));
   const glow = a.glow.enabled
-    ? `radial-gradient(50rem 30rem at 15% -5%, ${alpha(c1, 0.22 * i)}, transparent 70%), radial-gradient(40rem 26rem at 90% 5%, ${alpha(c2, 0.12 * i)}, transparent 70%), radial-gradient(50rem 30rem at 50% 110%, ${alpha(c3, 0.1 * i)}, transparent 70%)`
+    ? `radial-gradient(50rem 30rem at 15% -5%, ${c1}, transparent 70%), radial-gradient(40rem 26rem at 90% 5%, ${c2}, transparent 70%), radial-gradient(50rem 30rem at 50% 110%, ${c3}, transparent 70%)`
     : "";
   // Page background from the background picker: a solid colour, or a gradient under the glow.
   const bg = backgroundFromClasses(a.background ?? "");

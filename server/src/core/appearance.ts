@@ -23,7 +23,8 @@ export interface Appearance {
   secondaryFont: FontChoice;
   colors: Partial<Record<ColorKey, string>>;
   /** The blurred light behind the page (three colors) or none. */
-  glow: { enabled: boolean; colors: [string, string, string]; intensity: number };
+  /** Three glow colours; each one's opacity is its hex alpha (#rrggbbaa), as the colour picker sets it. */
+  glow: { enabled: boolean; colors: [string, string, string] };
   radius: "default" | "sharp" | "rounded";
   /** Page background from the Dem UI GranularBgColorPicker (dark mode classes: solid or gradient); "" = theme. */
   background: string;
@@ -33,7 +34,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   primaryFont: { family: "Inter Variable", source: "bundled" },
   secondaryFont: { family: "Inter Variable", source: "bundled" },
   colors: {},
-  glow: { enabled: true, colors: ["#6366f1", "#ec4899", "#0ea5e9"], intensity: 1 },
+  glow: { enabled: true, colors: ["#6366f133", "#ec48991a", "#0ea5e91a"] },
   radius: "default",
   background: "",
 };
@@ -45,13 +46,27 @@ const BG_CLASSES = /^[a-z0-9:\-\[\]#\/% ]{0,400}$/i;
 const FAMILY = /^[A-Za-z0-9][A-Za-z0-9 \-]{0,59}$/;
 const SOURCES: FontSource[] = ["bundled", "system", "google"];
 
+/** Glow alphas before opacity came from the picker: fixed 22/12/10% times an "intensity". */
+const LEGACY_GLOW_ALPHA = [0.22, 0.12, 0.1];
+
+/** Older settings stored glow colours without alpha plus an intensity: fold both into the hex. */
+function legacyGlow(glow: { colors?: string[]; intensity?: number } | undefined): Appearance["glow"]["colors"] {
+  const colors = glow?.colors?.length === 3 ? glow.colors : DEFAULT_APPEARANCE.glow.colors;
+  const intensity = Number(glow?.intensity ?? 1) || 1;
+  return colors.map((c, i) => {
+    if (c.length !== 7) return c;
+    const a = Math.min(1, LEGACY_GLOW_ALPHA[i] * intensity);
+    return c + Math.round(a * 255).toString(16).padStart(2, "0");
+  }) as Appearance["glow"]["colors"];
+}
+
 export function loadAppearance(): Appearance {
   const s = getSetting<Partial<Appearance> | undefined>("appearance") ?? {};
   return {
     primaryFont: { ...DEFAULT_APPEARANCE.primaryFont, ...s.primaryFont },
     secondaryFont: { ...DEFAULT_APPEARANCE.secondaryFont, ...s.secondaryFont },
     colors: { ...s.colors },
-    glow: { ...DEFAULT_APPEARANCE.glow, ...s.glow },
+    glow: { enabled: s.glow?.enabled !== false, colors: legacyGlow(s.glow) },
     radius: s.radius ?? DEFAULT_APPEARANCE.radius,
     background: s.background ?? "",
   };
@@ -84,7 +99,7 @@ export function saveAppearance(input: Partial<Appearance>) {
     primaryFont: font(input.primaryFont, "Primary font"),
     secondaryFont: font(input.secondaryFont, "Secondary font"),
     colors,
-    glow: { enabled: input.glow?.enabled !== false, colors: glowColors, intensity: Math.min(Math.max(Number(input.glow?.intensity ?? 1) || 1, 0), 2) },
+    glow: { enabled: input.glow?.enabled !== false, colors: glowColors },
     radius: (["default", "sharp", "rounded"] as const).includes(input.radius as any) ? input.radius! : "default",
     background: (() => {
       const v = String(input.background ?? "").trim();

@@ -33,11 +33,11 @@ const COLOR_LABEL: Record<ColorKey, string> = {
 };
 
 const PRESETS: { name: string; colors: Appearance["colors"]; glow: Appearance["glow"]["colors"] }[] = [
-  { name: "Glass", colors: {}, glow: ["#6366f1", "#ec4899", "#0ea5e9"] },
-  { name: "Ocean", colors: { accent: "#22d3ee", background: "#06090f", surface: "#0d141c", surfaceMuted: "#16202b" }, glow: ["#0ea5e9", "#22d3ee", "#6366f1"] },
-  { name: "Emerald", colors: { accent: "#34d399", background: "#070b09", surface: "#0f1512", surfaceMuted: "#18211c" }, glow: ["#10b981", "#84cc16", "#14b8a6"] },
-  { name: "Sunset", colors: { accent: "#fb923c", background: "#0c0807", surface: "#16110f", surfaceMuted: "#221a16" }, glow: ["#f97316", "#ec4899", "#eab308"] },
-  { name: "Mono", colors: { accent: "#e4e4e7", background: "#09090b", surface: "#131316", surfaceMuted: "#1d1d21" }, glow: ["#71717a", "#a1a1aa", "#52525b"] },
+  { name: "Glass", colors: {}, glow: ["#6366f133", "#ec48991a", "#0ea5e91a"] },
+  { name: "Ocean", colors: { accent: "#22d3ee", background: "#06090f", surface: "#0d141c", surfaceMuted: "#16202b" }, glow: ["#0ea5e933", "#22d3ee1a", "#6366f11a"] },
+  { name: "Emerald", colors: { accent: "#34d399", background: "#070b09", surface: "#0f1512", surfaceMuted: "#18211c" }, glow: ["#10b98133", "#84cc161a", "#14b8a61a"] },
+  { name: "Sunset", colors: { accent: "#fb923c", background: "#0c0807", surface: "#16110f", surfaceMuted: "#221a16" }, glow: ["#f9731633", "#ec48991a", "#eab3081a"] },
+  { name: "Mono", colors: { accent: "#e4e4e7", background: "#09090b", surface: "#131316", surfaceMuted: "#1d1d21" }, glow: ["#71717a33", "#a1a1aa1a", "#52525b1a"] },
 ];
 
 function FontPicker({ label, description, value, onChange }: { label: string; description: string; value: FontChoice; onChange: (f: FontChoice) => void }) {
@@ -146,7 +146,7 @@ export function AppearanceSettings() {
               </button>
             ))}
           </div>
-          <div className="grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {COLOR_KEYS.map((k) => (
               <ColorField key={k} label={COLOR_LABEL[k]} value={a.colors[k]} fallback={GLASS_COLORS[k]} onChange={(v) => setColor(k, v)} />
             ))}
@@ -156,7 +156,7 @@ export function AppearanceSettings() {
 
       <Panel title="Background and shape" subtitle="Page background (solid or gradient), the blurred glow on top of it, and how round the corners are">
         <div className="flex flex-col gap-5">
-          <div className="grid items-start gap-4 sm:grid-cols-2">
+          <div className="grid items-start gap-4 sm:grid-cols-3">
             <div className="flex min-w-0 flex-col gap-1.5">
               <GranularBgColorPicker label="Page background" palette={PALETTE} themeMode="dark" value={a.background} onChange={(v) => setA({ ...a, background: v })} />
               <div className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
@@ -168,36 +168,6 @@ export function AppearanceSettings() {
                 )}
               </div>
             </div>
-          </div>
-          <Switch checked={a.glow.enabled} onChange={(v) => setA({ ...a, glow: { ...a.glow, enabled: v } })} label="Background glow" />
-          {a.glow.enabled && (
-            <div className="grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {a.glow.colors.map((c, i) => (
-                <ColorField
-                  key={i}
-                  label={["Top left", "Top right", "Bottom"][i]}
-                  value={c}
-                  fallback={DEFAULT_APPEARANCE.glow.colors[i]}
-                  onChange={(v) => {
-                    const colors = [...a.glow.colors] as Appearance["glow"]["colors"];
-                    colors[i] = v ?? DEFAULT_APPEARANCE.glow.colors[i];
-                    setA({ ...a, glow: { ...a.glow, colors } });
-                  }}
-                />
-              ))}
-              <Select
-                label="Intensity"
-                value={String(a.glow.intensity)}
-                options={[
-                  { value: "0.5", label: "Subtle" },
-                  { value: "1", label: "Default" },
-                  { value: "1.6", label: "Strong" },
-                ]}
-                onChange={(v) => setA({ ...a, glow: { ...a.glow, intensity: Number(v) } })}
-              />
-            </div>
-          )}
-          <div className="max-w-xs">
             <Select
               label="Corners"
               value={a.radius}
@@ -209,6 +179,27 @@ export function AppearanceSettings() {
               onChange={(v) => setA({ ...a, radius: v as Appearance["radius"] })}
             />
           </div>
+          <Switch checked={a.glow.enabled} onChange={(v) => setA({ ...a, glow: { ...a.glow, enabled: v } })} label="Background glow" />
+          {a.glow.enabled && (
+            <>
+              <p className="-mt-3 text-xs text-foreground-muted">Each colour's opacity sets how strong its glow is.</p>
+              <div className="grid items-start gap-4 sm:grid-cols-3">
+                {a.glow.colors.map((c, i) => (
+                  <ColorField
+                    key={i}
+                    label={["Top left", "Top right", "Bottom"][i]}
+                    value={c}
+                    fallback={DEFAULT_APPEARANCE.glow.colors[i]}
+                    onChange={(v) => {
+                      const colors = [...a.glow.colors] as Appearance["glow"]["colors"];
+                      colors[i] = v ?? DEFAULT_APPEARANCE.glow.colors[i];
+                      setA({ ...a, glow: { ...a.glow, colors } });
+                    }}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </Panel>
 
