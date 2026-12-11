@@ -72,7 +72,8 @@ export function unstoreComponent(name: string) {
   components.delete(name);
 }
 
-const RESERVED = new Set(["id", "created_at", "updated_at", "deleted_at"]);
+const RESERVED = new Set(["id", "created_at", "updated_at", "deleted_at", "_status", "_published_at", "_publish_at", "_draft", "_translations", "_locale"]);
+const SEARCHABLE = new Set(["string", "text", "richtext", "enum", "uuid"]);
 
 export function normalizeModel(input: Partial<ModelDef> & { name: string }): ModelDef {
   if (!input?.name || !IDENT.test(input.name)) throw new HttpError(400, `Invalid model name: ${input?.name}`);
@@ -90,9 +91,17 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
     realtime: input.realtime ?? true,
     cache: { enabled: false, ttl: 60, ...(input.cache ?? {}) },
     i18n: { enabled: false, locales: ["en", "it"], defaultLocale: "en", ...(input.i18n ?? {}) },
+    drafts: input.drafts ?? false,
+    workflow: { enabled: false, publishRoles: [], ...(input.workflow ?? {}) },
+    previewUrl: input.previewUrl?.trim() || undefined,
+    singleton: input.singleton ?? false,
+    search: { enabled: false, fields: [], ...(input.search ?? {}) },
     introspected: input.introspected ?? false,
     description: input.description,
   };
+  if (def.introspected && (def.drafts || def.singleton)) throw new HttpError(400, "Drafts and singletons need a managed table (not introspected)");
+  if (def.workflow.enabled && !def.drafts) throw new HttpError(400, "The review workflow needs drafts turned on");
+  if (def.previewUrl && !/^https?:\/\//.test(def.previewUrl)) throw new HttpError(400, "Preview URL must start with http(s)://");
   if (!IDENT.test(def.table)) throw new HttpError(400, `Invalid table name: ${def.table}`);
   const seen = new Set<string>();
   for (const f of def.fields) {
@@ -102,8 +111,22 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
     if (f.type === "enum" && !f.enumValues?.length) throw new HttpError(400, `Enum field "${f.name}" needs values`);
     if (f.type === "component" && !f.component) throw new HttpError(400, `Component field "${f.name}" needs a component`);
     if (f.type === "virtual" && !f.expression) throw new HttpError(400, `Virtual field "${f.name}" needs an expression`);
+    if (f.validation?.pattern) {
+      try {
+        new RegExp(f.validation.pattern);
+      } catch {
+        throw new HttpError(400, `Field "${f.name}": invalid pattern`);
+      }
+    }
     seen.add(f.name);
   }
+  for (const f of def.fields) {
+    if (!f.condition) continue;
+    if (f.condition.field === f.name || !def.fields.some((x) => x.name === f.condition!.field)) throw new HttpError(400, `Field "${f.name}": condition needs another field of this model`);
+    if (!["eq", "neq", "in", "truthy", "falsy"].includes(f.condition.op)) throw new HttpError(400, `Field "${f.name}": unknown condition operator`);
+  }
+  def.search.fields = def.search.fields.filter((n) => def.fields.some((f) => f.name === n && SEARCHABLE.has(f.type)));
+  if (def.search.enabled && !def.search.fields.length) throw new HttpError(400, "Full-text search needs at least one text field");
   for (const r of def.relations) {
     if (!IDENT.test(r.name)) throw new HttpError(400, `Invalid relation name: ${r.name}`);
     if (seen.has(r.name)) throw new HttpError(400, `Relation "${r.name}" clashes with another field`);
@@ -132,6 +155,7 @@ export function physicalColumns(model: ModelDef): string[] {
   }
   if (model.timestamps) cols.push("created_at", "updated_at");
   if (model.softDelete) cols.push("deleted_at");
+  if (model.drafts) cols.push("_status", "_published_at", "_publish_at", "_draft");
   return [...new Set(cols)];
 }
 

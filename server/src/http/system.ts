@@ -5,7 +5,13 @@ import { all, get, q, run, now } from "../core/db.js";
 import { newWebhookSecret, redeliver, sendTestEvent } from "../core/events.js";
 import { listHooks } from "../core/hooks.js";
 import { introspect, listUnmanagedTables } from "../core/introspect.js";
-import { deleteMedia, listMedia, uploadMedia } from "../core/media.js";
+import { createFolder, deleteFolder, deleteMedia, listFolders, listMedia, replaceMedia, updateFolder, updateMediaInfo, uploadMedia } from "../core/media.js";
+import { acquireLock, addComment, deleteComment, listComments, lockHolder, releaseLock, resolveComment } from "../core/collab.js";
+import { issuePreviewToken, previewUrl } from "../core/preview.js";
+import { rawRecord } from "../core/query.js";
+import { inviteUser, resendInvite } from "../core/invites.js";
+import { createBackup, deleteBackup, listBackups, loadBackupSettings, readBackup, restoreBackup, saveBackupSettings } from "../core/backup.js";
+import { deleteAutomation, getAutomation, listAutomations, listRuns, runAutomation, saveAutomation } from "../core/automations.js";
 import { listRevisions, purgeRecord, restoreRecord, rollbackRevision } from "../core/mutations.js";
 import { deleteRole, listRoles, saveRole } from "../core/permissions.js";
 import { getComponent, getModel, listComponents, listModels } from "../core/registry.js";
@@ -121,7 +127,17 @@ export const systemRoutes = new Hono<AppEnv>()
     deleteRole(c.req.param("name"));
     return c.json({ ok: true });
   })
-  .get("/users", (c) => c.json(all(`SELECT id, email, role, provider, disabled, created_at, last_login_at, two_factor_method, two_factor_enabled_at FROM _sr_users ORDER BY id`)))
+  .get("/users", (c) =>
+    c.json(
+      all(`SELECT id, email, role, provider, disabled, created_at, last_login_at, two_factor_method, two_factor_enabled_at, invited_at, password_hash IS NOT NULL AS has_password FROM _sr_users ORDER BY id`).map((u) => ({
+        ...u,
+        has_password: !!u.has_password,
+        invite_pending: !!u.invited_at && !u.has_password,
+      })),
+    ),
+  )
+  .post("/users/invite", async (c) => c.json(await inviteUser(c.get("ctx"), await body(c)), 201))
+  .post("/users/:id/invite", async (c) => c.json(await resendInvite(c.get("ctx"), Number(c.req.param("id")))))
   .post("/users", async (c) => {
     const b = await body(c);
     if (!b.email || !b.password) throw new HttpError(400, "email and password required");
@@ -249,6 +265,94 @@ export const systemRoutes = new Hono<AppEnv>()
     ),
   )
 
+  /* ---------- preview, locks, comments, review */
+  .post("/preview/:model/:id", async (c) => {
+    const model = getModel(c.req.param("model"));
+    const id = c.req.param("id");
+    const record = rawRecord(model, id);
+    if (!record) throw new HttpError(404, "Not found");
+    const b = await body(c).catch(() => ({}));
+    const { token, expiresAt } = issuePreviewToken(model.name, id, Number(b?.ttl) || undefined);
+    return c.json({ token, expiresAt, url: previewUrl(model, record, token), apiUrl: `${config.publicUrl.replace(/\/$/, "")}/preview/${model.name}/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}` });
+  })
+  .get("/locks/:model/:id", (c) => c.json({ holder: lockHolder(c.req.param("model"), c.req.param("id")) }))
+  .post("/locks/:model/:id", async (c) => {
+    const b = await body(c).catch(() => ({}));
+    return c.json(acquireLock(c.get("ctx"), c.req.param("model"), c.req.param("id"), !!b?.force));
+  })
+  .delete("/locks/:model/:id", (c) => {
+    releaseLock(c.get("ctx"), c.req.param("model"), c.req.param("id"));
+    return c.json({ ok: true });
+  })
+  .get("/comments/:model/:id", (c) => c.json(listComments(c.req.param("model"), c.req.param("id"))))
+  .post("/comments/:model/:id", async (c) => {
+    getModel(c.req.param("model"));
+    return c.json(addComment(c.get("ctx"), c.req.param("model"), c.req.param("id"), (await body(c)).body), 201);
+  })
+  .patch("/comments/:id", async (c) => {
+    resolveComment(Number(c.req.param("id")), !!(await body(c)).resolved);
+    return c.json({ ok: true });
+  })
+  .delete("/comments/:id", (c) => {
+    deleteComment(c.get("ctx"), Number(c.req.param("id")));
+    return c.json({ ok: true });
+  })
+  /** Everything waiting for an approver, and what is scheduled, across models. */
+  .get("/review", (c) => {
+    const items: any[] = [];
+    for (const m of listModels().filter((x) => x.drafts)) {
+      const label = m.fields.find((f) => f.type === "string")?.name;
+      const rows = all(
+        `SELECT ${q(m.primaryKey)} AS id, ${label ? `${q(label)} AS label, ` : ""}"_status" AS status, "_publish_at" AS publish_at, "_draft" AS draft${m.timestamps ? ', "updated_at" AS updated_at' : ""} FROM ${q(m.table)}
+         WHERE ("_status" = 'in_review' OR "_publish_at" IS NOT NULL OR "_draft" LIKE '%"__review":true%')${m.softDelete ? ' AND "deleted_at" IS NULL' : ""} LIMIT 200`,
+      );
+      for (const r of rows) items.push({ model: m.name, id: r.id, label: r.label ?? null, status: r.status, publishAt: r.publish_at, inReview: r.status === "in_review" || !!JSON.parse(r.draft ?? "{}").__review, updatedAt: r.updated_at ?? null });
+    }
+    return c.json(items);
+  })
+
+  /* ---------- backups */
+  .get("/backups", (c) => c.json({ settings: loadBackupSettings(), backups: listBackups() }))
+  .put("/backups/settings", async (c) => c.json(saveBackupSettings(await body(c))))
+  .post("/backups", async (c) => c.json(await createBackup("manual"), 201))
+  .get("/backups/:name/download", async (c) => {
+    const bytes = await readBackup(c.req.param("name"));
+    c.header("content-type", "application/vnd.sqlite3");
+    c.header("content-disposition", `attachment; filename="${c.req.param("name")}"`);
+    return c.body(new Uint8Array(bytes));
+  })
+  .post("/backups/:name/restore", async (c) => {
+    const result = await restoreBackup(c.req.param("name"));
+    audit("BACKUP_RESTORED", { name: c.req.param("name"), safetyBackup: result.safetyBackup }, auditMeta(c));
+    return c.json(result);
+  })
+  .delete("/backups/:name", async (c) => {
+    await deleteBackup(c.req.param("name"));
+    return c.json({ ok: true });
+  })
+
+  /* ---------- automations */
+  .get("/automations", (c) => c.json(listAutomations()))
+  .post("/automations", async (c) => c.json(saveAutomation(null, await body(c)), 201))
+  .put("/automations/:id", async (c) => c.json(saveAutomation(Number(c.req.param("id")), await body(c))))
+  .delete("/automations/:id", (c) => {
+    deleteAutomation(Number(c.req.param("id")));
+    return c.json({ ok: true });
+  })
+  .get("/automations/:id/runs", (c) => c.json(listRuns(Number(c.req.param("id")))))
+  .post("/automations/:id/run", async (c) => {
+    const a = getAutomation(Number(c.req.param("id")));
+    const b = await body(c).catch(() => ({}));
+    // A manual run can act on a record: { model, id } loads it as the event's record.
+    let change: any = null;
+    if (b?.model && b?.id !== undefined) {
+      const record = rawRecord(getModel(b.model), b.id);
+      if (!record) throw new HttpError(404, "Record not found");
+      change = { model: b.model, id: b.id, event: "manual", record, previous: null };
+    }
+    return c.json(await runAutomation(a, change as any, "manual"));
+  })
+
   /* ---------- settings, cache, hooks */
   // email holds encrypted secrets: never sent raw, its own routes below give the public view.
   .get("/settings", (c) => c.json({ settings: { ...allSettings(), database: maskDatabase(), pagination: globalPagination(), email: undefined, security: undefined, appearance: loadAppearance() }, oauthPresets: OAUTH_PRESETS }))
@@ -298,20 +402,31 @@ export const systemRoutes = new Hono<AppEnv>()
   .get("/hooks", (c) => c.json(listHooks()))
 
   /* ---------- media */
-  .get("/media", (c) => c.json(listMedia()))
+  .get("/media", (c) => c.json(listMedia(c.req.query("folder"), c.req.query("q"))))
+  .get("/media/folders", (c) => c.json(listFolders()))
+  .post("/media/folders", async (c) => {
+    const b = await body(c);
+    return c.json(createFolder(b.name, b.parentId), 201);
+  })
+  .patch("/media/folders/:id", async (c) => c.json(updateFolder(Number(c.req.param("id")), await body(c))))
+  .delete("/media/folders/:id", (c) => {
+    deleteFolder(Number(c.req.param("id")));
+    return c.json({ ok: true });
+  })
   .post("/media", async (c) => {
     const form = await c.req.parseBody({ all: true });
     const files = ([] as unknown[]).concat(form.file ?? form["file[]"] ?? []).filter((f): f is File => f instanceof File);
     if (!files.length) throw new HttpError(400, "No file in field 'file'");
     const out: any[] = [];
-    for (const f of files) out.push(await uploadMedia(f, typeof form.alt === "string" ? form.alt : undefined));
+    for (const f of files) out.push(await uploadMedia(f, typeof form.alt === "string" ? form.alt : undefined, typeof form.folder === "string" ? form.folder : undefined));
     return c.json(out, 201);
   })
-  .patch("/media/:id", async (c) => {
-    const b = await body(c);
-    run(`UPDATE _sr_media SET alt = ? WHERE id = ?`, [b.alt ?? null, Number(c.req.param("id"))]);
-    return c.json({ ok: true });
+  .post("/media/:id/replace", async (c) => {
+    const form = await c.req.parseBody();
+    if (!(form.file instanceof File)) throw new HttpError(400, "No file in field 'file'");
+    return c.json(await replaceMedia(Number(c.req.param("id")), form.file));
   })
+  .patch("/media/:id", async (c) => c.json(updateMediaInfo(Number(c.req.param("id")), await body(c))))
   .delete("/media/:id", async (c) => {
     await deleteMedia(Number(c.req.param("id")));
     return c.json({ ok: true });

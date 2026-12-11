@@ -108,7 +108,22 @@ export async function download(path: string, filename: string) {
 
 /* ---------- shared types (mirror of the server) */
 
-export type FieldType = "string" | "text" | "integer" | "float" | "boolean" | "datetime" | "date" | "json" | "enum" | "uuid" | "media" | "component" | "virtual";
+export type FieldType = "string" | "text" | "integer" | "float" | "boolean" | "datetime" | "date" | "json" | "enum" | "uuid" | "media" | "component" | "virtual" | "richtext";
+export interface FieldValidation {
+  min?: number;
+  max?: number;
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  format?: "email" | "url" | "slug";
+  message?: string;
+}
+export interface FieldCondition {
+  field: string;
+  op: "eq" | "neq" | "in" | "truthy" | "falsy";
+  value?: unknown;
+}
+export type PublishStatus = "draft" | "in_review" | "published";
 export interface FieldDef {
   name: string;
   type: FieldType;
@@ -121,6 +136,8 @@ export interface FieldDef {
   expression?: string;
   translatable?: boolean;
   description?: string;
+  validation?: FieldValidation;
+  condition?: FieldCondition;
 }
 export type RelationType = "belongsTo" | "hasOne" | "hasMany" | "manyToMany" | "morphTo";
 export interface RelationDef {
@@ -150,6 +167,11 @@ export interface ModelDef {
   i18n: { enabled: boolean; locales: string[]; defaultLocale: string };
   introspected?: boolean;
   description?: string;
+  drafts?: boolean;
+  workflow?: { enabled: boolean; publishRoles: string[] };
+  previewUrl?: string;
+  singleton?: boolean;
+  search?: { enabled: boolean; fields: string[] };
   /** Per-model override; unset keys inherit the global settings. */
   pagination?: ModelPagination;
   /** Read-only, from the server: the resolved values and where each comes from. */

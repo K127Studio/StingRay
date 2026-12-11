@@ -148,6 +148,21 @@ export function bootstrapSystemTables() {
     );
   `);
 
+  // Media library: folders, focal point and metadata.
+  const mediaCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_media)`).map((c) => c.name));
+  for (const [col, type] of [["folder_id", "INTEGER"], ["focal_x", "REAL"], ["focal_y", "REAL"], ["title", "TEXT"], ["caption", "TEXT"], ["updated_at", "TEXT"]])
+    if (!mediaCols.has(col)) db.exec(`ALTER TABLE _sr_media ADD COLUMN ${col} ${type}`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS _sr_media_folders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      parent_id INTEGER REFERENCES _sr_media_folders(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+  `);
+  // Invitations: a user created without a password, who sets one from the email link.
+  if (!userCols.has("invited_at")) db.exec(`ALTER TABLE _sr_users ADD COLUMN invited_at TEXT`);
+
   const seedRole = (name: string, description: string, permissions: object) =>
     run(`INSERT OR IGNORE INTO _sr_roles (name, description, permissions) VALUES (?, ?, ?)`, [name, description, permissions]);
   seedRole("admin", "Full access to everything, including the management panel.", {});
@@ -176,6 +191,11 @@ export function getSetting<T = any>(key: string): T {
 export function setSetting(key: string, value: unknown) {
   run(`INSERT INTO _sr_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [key, value]);
   settingsCache.set(key, value);
+}
+
+/** Forget cached settings (after a database restore). */
+export function clearSettingsCache() {
+  settingsCache.clear();
 }
 
 export function allSettings() {

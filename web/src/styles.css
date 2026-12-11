@@ -41,3 +41,22 @@ main [role="tablist"] {
 /* The page is its own stacking context, so the decorative manta (z-index -10) sits above the page
    background (and its glow) but below every piece of UI. */
 .ui-page { isolation: isolate; }
+
+/* Rich text editor content */
+.sr-prose { color: var(--color-foreground); font-size: 0.9375rem; line-height: 1.65; }
+.sr-prose > * + * { margin-top: 0.65em; }
+.sr-prose h2 { font-family: var(--font-display, inherit); font-size: 1.35rem; font-weight: 600; line-height: 1.3; margin-top: 1em; }
+.sr-prose h3 { font-family: var(--font-display, inherit); font-size: 1.1rem; font-weight: 600; line-height: 1.35; margin-top: 0.9em; }
+.sr-prose h1, .sr-prose h4, .sr-prose h5, .sr-prose h6 { font-weight: 600; }
+.sr-prose ul { list-style: disc; padding-left: 1.4em; }
+.sr-prose ol { list-style: decimal; padding-left: 1.4em; }
+.sr-prose li > p { margin: 0; }
+.sr-prose blockquote { border-left: 3px solid var(--color-border); padding-left: 0.9em; color: var(--color-foreground-muted); }
+.sr-prose code { font-family: ui-monospace, monospace; font-size: 0.85em; background: rgb(255 255 255 / 0.06); border-radius: 4px; padding: 0.1em 0.35em; }
+.sr-prose pre { font-family: ui-monospace, monospace; font-size: 0.85em; background: rgb(0 0 0 / 0.3); border: 1px solid var(--color-border); border-radius: 8px; padding: 0.75em 1em; overflow-x: auto; }
+.sr-prose pre code { background: none; padding: 0; }
+.sr-prose a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 2px; }
+.sr-prose hr { border: 0; border-top: 1px solid var(--color-border); margin: 1.2em 0; }
+.sr-prose img { max-width: 100%; max-height: 360px; border-radius: 8px; }
+.sr-prose img.ProseMirror-selectednode { outline: 2px solid var(--color-accent); }
+.sr-prose p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--color-foreground-muted); float: left; height: 0; pointer-events: none; }

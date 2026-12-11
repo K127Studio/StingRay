@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
 import { Badge, Button, Checkbox, Input, Select, Switch } from "@dem-ui/core/base";
 import { ConfirmModal, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
-import { ArrowDownToLine, Boxes, Database, GripVertical, Layers, Link2, Plus, Puzzle, Save, Trash2 } from "lucide-react";
+import { ArrowDownToLine, Boxes, Database, GripVertical, Layers, Link2, Plus, Puzzle, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
-import { api, type ComponentDef, type FieldDef, type FieldType, type ModelDef, type ModelPagination, type RelationDef, type RelationType } from "../lib/api";
+import { api, type ComponentDef, type FieldCondition, type FieldDef, type FieldValidation, type FieldType, type ModelDef, type ModelPagination, type RelationDef, type RelationType } from "../lib/api";
 import { COUNT_OPTIONS, MODE_OPTIONS } from "./PaginationSettings";
 import { navigate, RouterLink } from "../lib/router";
 import { Empty, Panel, useAction, useAsync } from "../lib/ui";
@@ -12,6 +12,7 @@ import { Empty, Panel, useAction, useAsync } from "../lib/ui";
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "string", label: "Short text" },
   { value: "text", label: "Long text" },
+  { value: "richtext", label: "Rich text" },
   { value: "integer", label: "Integer" },
   { value: "float", label: "Decimal" },
   { value: "boolean", label: "Boolean" },
@@ -45,7 +46,20 @@ const blankModel = (): ModelDef => ({
   realtime: true,
   cache: { enabled: false, ttl: 60 },
   i18n: { enabled: false, locales: ["en", "it"], defaultLocale: "en" },
+  drafts: false,
+  workflow: { enabled: false, publishRoles: [] },
+  singleton: false,
+  search: { enabled: false, fields: [] },
 });
+
+const SEARCHABLE: FieldType[] = ["string", "text", "richtext", "enum", "uuid"];
+const CONDITION_OPS: { value: FieldCondition["op"]; label: string }[] = [
+  { value: "eq", label: "equals" },
+  { value: "neq", label: "is not" },
+  { value: "in", label: "is one of" },
+  { value: "truthy", label: "is filled / on" },
+  { value: "falsy", label: "is empty / off" },
+];
 
 export function SchemaPage({ selected }: { selected?: string }) {
   const { models, components, reload } = useSchema();
@@ -177,6 +191,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
     return copy;
   });
   const [inverse, setInverse] = useState(true);
+  const [openRules, setOpenRules] = useState<Record<number, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const act = useAction();
@@ -271,6 +286,8 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
         )}
       </Panel>
 
+      <PublishingPanel m={m} set={set} ro={ro} />
+
       <ModelPaginationPanel m={m} set={set} />
 
       <Panel
@@ -310,10 +327,17 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                 <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 pl-7">
                   <Checkbox label="NOT NULL" checked={!!f.required} disabled={ro} onChange={(v) => setField(i, { required: v })} />
                   <Checkbox label="UNIQUE" checked={!!f.unique} disabled={ro} onChange={(v) => setField(i, { unique: v })} />
-                  {m.i18n.enabled && ["string", "text", "json"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v })} />}
+                  {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v })} />}
                   {f.type === "component" && <Checkbox label="Repeatable" checked={!!f.repeatable} disabled={ro} onChange={(v) => setField(i, { repeatable: v })} />}
+                  <button type="button" className="inline-flex items-center gap-1 text-sm text-foreground-muted hover:text-foreground" onClick={() => setOpenRules((o) => ({ ...o, [i]: !o[i] }))}>
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Rules{(f.validation && Object.keys(f.validation).length) || f.condition ? " ·" : ""}
+                    {f.validation && Object.keys(f.validation).length ? " validated" : ""}
+                    {f.condition ? " conditional" : ""}
+                  </button>
                 </div>
               )}
+              {f.type !== "virtual" && openRules[i] && <FieldRules f={f} others={m.fields.filter((o, j) => j !== i && o.type !== "virtual")} onChange={(patch) => setField(i, patch)} />}
             </div>
           ))}
           {m.fields.length === 0 && <div className="text-sm text-foreground-muted">No fields.</div>}
@@ -501,5 +525,155 @@ function ModelPaginationPanel({ m, set }: { m: ModelDef; set: (patch: Partial<Mo
         </div>
       </div>
     </Panel>
+  );
+}
+
+/** Drafts, review workflow, preview, singleton and full-text search for a model. */
+function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<ModelDef>) => void; ro: boolean }) {
+  const roles = useAsync(() => api.get<{ name: string }[]>("/system/roles"), []);
+  const workflow = m.workflow ?? { enabled: false, publishRoles: [] };
+  const search = m.search ?? { enabled: false, fields: [] };
+  const searchable = m.fields.filter((f) => SEARCHABLE.includes(f.type));
+  const roleOptions = (roles.data ?? []).map((r) => r.name).filter((r) => r !== "admin" && r !== "public");
+  return (
+    <Panel title="Publishing & search" subtitle={ro ? "Drafts and singletons need a managed table" : "Drafts, approval, preview links and full-text search"}>
+      <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+        <Switch checked={!!m.drafts} disabled={ro} onChange={(v) => set({ drafts: v, workflow: v ? workflow : { ...workflow, enabled: false } })} label="Drafts & publishing" description="Draft, scheduled and published states; the public API sees published only" />
+        <Switch checked={workflow.enabled} disabled={ro || !m.drafts} onChange={(v) => set({ workflow: { ...workflow, enabled: v } })} label="Approval workflow" description="Editors submit for review; approvers publish" />
+        <Switch checked={!!m.singleton} disabled={ro} onChange={(v) => set({ singleton: v })} label="Singleton" description="A single record, e.g. site settings or the home page" />
+        <Switch
+          checked={search.enabled}
+          onChange={(v) => set({ search: { enabled: v, fields: v && !search.fields.length ? searchable.map((f) => f.name) : search.fields } })}
+          label="Full-text search"
+          description="SQLite FTS5 index, ranked results, prefix matching"
+          disabled={!searchable.length}
+        />
+      </div>
+      {workflow.enabled && (
+        <div className="mt-5">
+          <div className="mb-2 text-sm font-medium text-foreground">Who can publish</div>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <Checkbox label="admin" checked disabled onChange={() => {}} />
+            {roleOptions.map((r) => (
+              <Checkbox
+                key={r}
+                label={r}
+                checked={workflow.publishRoles.includes(r)}
+                onChange={(v) => set({ workflow: { ...workflow, publishRoles: v ? [...workflow.publishRoles, r] : workflow.publishRoles.filter((x) => x !== r) } })}
+              />
+            ))}
+          </div>
+          <div className="mt-1 text-xs text-foreground-muted">Other roles with update access can save drafts and submit them for review.</div>
+        </div>
+      )}
+      {search.enabled && (
+        <div className="mt-5">
+          <div className="mb-2 text-sm font-medium text-foreground">Indexed fields</div>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            {searchable.map((f) => (
+              <Checkbox
+                key={f.name}
+                label={f.name}
+                checked={search.fields.includes(f.name)}
+                onChange={(v) => set({ search: { ...search, fields: v ? [...search.fields, f.name] : search.fields.filter((x) => x !== f.name) } })}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+      {m.drafts && (
+        <div className="mt-5">
+          <Input
+            label="Preview URL"
+            value={m.previewUrl ?? ""}
+            placeholder="https://example.com/blog/{slug}?preview={token}"
+            onChange={(v) => set({ previewUrl: v || undefined })}
+            description="Your site's page for this record. {field} takes a record value, {token} a signed preview token your site passes to GET /preview/:model/:id."
+          />
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** Validation rules and the show-only-when condition of one field. */
+function FieldRules({ f, others, onChange }: { f: FieldDef; others: FieldDef[]; onChange: (patch: Partial<FieldDef>) => void }) {
+  const v = f.validation ?? {};
+  const setV = (patch: Partial<FieldValidation>) => {
+    const next = Object.fromEntries(Object.entries({ ...v, ...patch }).filter(([, x]) => x !== undefined && x !== "")) as FieldValidation;
+    onChange({ validation: Object.keys(next).length ? next : undefined });
+  };
+  const num = (x: string) => (x === "" ? undefined : Number(x));
+  const isNumber = f.type === "integer" || f.type === "float";
+  const isText = ["string", "text", "richtext"].includes(f.type);
+  const c = f.condition;
+  const target = others.find((o) => o.name === c?.field);
+  const needsValue = c && (c.op === "eq" || c.op === "neq" || c.op === "in");
+  return (
+    <div className="mt-3 grid gap-4 border-t border-border pt-3 pl-7">
+      {(isNumber || isText) && (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {isNumber ? (
+            <>
+              <Input size="sm" label="Minimum" type="number" value={v.min === undefined ? "" : String(v.min)} onChange={(x) => setV({ min: num(x) })} />
+              <Input size="sm" label="Maximum" type="number" value={v.max === undefined ? "" : String(v.max)} onChange={(x) => setV({ max: num(x) })} />
+            </>
+          ) : (
+            <>
+              <Input size="sm" label="Min length" type="number" value={v.minLength === undefined ? "" : String(v.minLength)} onChange={(x) => setV({ minLength: num(x) })} />
+              <Input size="sm" label="Max length" type="number" value={v.maxLength === undefined ? "" : String(v.maxLength)} onChange={(x) => setV({ maxLength: num(x) })} />
+            </>
+          )}
+          {f.type === "string" || f.type === "text" ? (
+            <>
+              <Select
+                size="sm"
+                label="Format"
+                placeholder="Any"
+                value={v.format ?? ""}
+                onChange={(x) => setV({ format: (x || undefined) as FieldValidation["format"] })}
+                options={[
+                  { value: "", label: "Any" },
+                  { value: "email", label: "Email" },
+                  { value: "url", label: "URL" },
+                  { value: "slug", label: "Slug" },
+                ]}
+              />
+              <Input size="sm" label="Pattern (regex)" value={v.pattern ?? ""} placeholder="^[A-Z]{3}$" onChange={(x) => setV({ pattern: x })} />
+            </>
+          ) : (
+            <div className="hidden xl:block xl:col-span-2" />
+          )}
+          <div className="sm:col-span-2 xl:col-span-4">
+            <Input size="sm" label="Error message" value={v.message ?? ""} placeholder="Shown instead of the default error" onChange={(x) => setV({ message: x })} />
+          </div>
+        </div>
+      )}
+      <div className="grid items-end gap-3 sm:grid-cols-3">
+        <Select
+          size="sm"
+          label="Show only when"
+          placeholder="Always shown"
+          value={c?.field ?? ""}
+          onChange={(x) => onChange({ condition: x ? { field: x, op: c?.op ?? "truthy", value: c?.value } : undefined })}
+          options={[{ value: "", label: "Always shown" }, ...others.map((o) => ({ value: o.name, label: o.name }))]}
+        />
+        {c && <Select size="sm" label="Condition" value={c.op} onChange={(x) => onChange({ condition: { ...c, op: x as FieldCondition["op"] } })} options={CONDITION_OPS} />}
+        {needsValue &&
+          (target?.type === "enum" && c.op !== "in" ? (
+            <Select size="sm" label="Value" value={String(c.value ?? "")} onChange={(x) => onChange({ condition: { ...c, value: x } })} options={(target.enumValues ?? []).map((e) => ({ value: e, label: e }))} />
+          ) : target?.type === "boolean" && c.op !== "in" ? (
+            <Select size="sm" label="Value" value={String(!!c.value)} onChange={(x) => onChange({ condition: { ...c, value: x === "true" } })} options={[{ value: "true", label: "true" }, { value: "false", label: "false" }]} />
+          ) : (
+            <Input
+              size="sm"
+              label={c.op === "in" ? "Values (comma-separated)" : "Value"}
+              value={Array.isArray(c.value) ? c.value.join(", ") : String(c.value ?? "")}
+              onChange={(x) => onChange({ condition: { ...c, value: c.op === "in" ? x.split(",").map((y) => y.trim()).filter(Boolean) : target && ["integer", "float"].includes(target.type) && x !== "" ? Number(x) : x } })}
+            />
+          ))}
+      </div>
+      {c && f.required && <div className="text-xs text-foreground-muted">Required only while the condition holds (checked by the API, no NOT NULL in the table).</div>}
+    </div>
   );
 }

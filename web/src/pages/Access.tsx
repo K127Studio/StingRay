@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
 import { Badge, Button, Checkbox, Input, Select, Switch } from "@dem-ui/core/base";
 import { DataTable, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
-import { ChevronRight, Plus, Save, ShieldCheck, ShieldOff, Trash2, UserPlus } from "lucide-react";
+import { ChevronRight, Copy, MailPlus, Plus, Save, ShieldCheck, ShieldOff, Trash2, UserPlus } from "lucide-react";
 import { useSchema } from "../App";
 import { api } from "../lib/api";
 import { CodeArea, Collapse, fmtDate, Panel, useAction, useAsync } from "../lib/ui";
@@ -206,14 +206,20 @@ function Users() {
   const { data, reload } = useAsync(() => api.get<any[]>("/system/users"), []);
   const { data: roles } = useAsync(() => api.get<any[]>("/system/roles"), []);
   const [creating, setCreating] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [invite, setInvite] = useState({ email: "", role: "authenticated" });
+  const [inviteResult, setInviteResult] = useState<{ email: string; link: string; emailed: boolean; emailError?: string } | null>(null);
   const [form, setForm] = useState({ email: "", password: "", role: "authenticated" });
   const act = useAction();
   const roleOptions = (roles ?? []).map((r) => ({ value: r.name, label: r.name }));
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex justify-end">
-        <Button size="sm" icon={<UserPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>
           New user
+        </Button>
+        <Button size="sm" icon={<MailPlus className="h-4 w-4" />} onClick={() => setInviting(true)}>
+          Invite
         </Button>
       </div>
       <DataTable
@@ -222,7 +228,20 @@ function Users() {
         density="compact"
         columns={[
           { key: "id", header: "id", className: "w-12 text-foreground-muted" },
-          { key: "email", header: "Email" },
+          {
+            key: "email",
+            header: "Email",
+            render: (u: any) => (
+              <span className="flex items-center gap-2">
+                {u.email}
+                {u.invite_pending && (
+                  <Badge size="sm" variant="warning" title={`Invited ${fmtDate(u.invited_at)}`}>
+                    invited
+                  </Badge>
+                )}
+              </span>
+            ),
+          },
           { key: "role", header: "Role", render: (u: any) => <div className="w-44"><Select size="sm" value={u.role} options={roleOptions} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { role: v }), "Role updated")) && reload()} /></div> },
           { key: "provider", header: "Provider", render: (u: any) => <Badge size="sm">{u.provider ?? "local"}</Badge> },
           { key: "two_factor_method", header: "2FA", render: (u: any) => (u.two_factor_method ? <Badge size="sm" variant="success">{u.two_factor_method === "totp" ? "app" : "email"}</Badge> : <span className="text-foreground-muted">off</span>) },
@@ -241,10 +260,79 @@ function Users() {
                 onClick={async () => confirm(`Reset two-factor authentication for ${u.email}? They will be signed out and must enrol again if 2FA is required.`) && (await act(() => api.post(`/system/users/${u.id}/2fa/reset`), "2FA reset · user signed out")) && reload()}
               />
             )}
+            {u.invite_pending && (
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={<MailPlus className="h-3.5 w-3.5" />}
+                aria-label="Send the invitation again"
+                title="Send the invitation again (new link, the old one stops working)"
+                onClick={async () => {
+                  const r = await act(() => api.post(`/system/users/${u.id}/invite`));
+                  if (r) setInviteResult(r);
+                }}
+              />
+            )}
             <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} aria-label="Delete" onClick={async () => (await act(() => api.del(`/system/users/${u.id}`), "User deleted")) && reload()} />
           </div>
         )}
       />
+      <Modal isOpen={inviting} onClose={() => setInviting(false)} size="md">
+        <ModalHeader>Invite a user</ModalHeader>
+        <ModalBody>
+          <div className="flex flex-col gap-4">
+            <Input label="Email" type="email" value={invite.email} onChange={(v) => setInvite({ ...invite, email: v })} autoFocus />
+            <Select label="Role" value={invite.role} options={roleOptions} onChange={(v) => setInvite({ ...invite, role: v })} />
+            <div className="text-xs text-foreground-muted">They get an email with a link (valid 7 days) to choose their password. Without email configured you get the link to send yourself.</div>
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="secondary" onClick={() => setInviting(false)}>
+            Cancel
+          </Button>
+          <Button
+            icon={<MailPlus className="h-4 w-4" />}
+            disabled={!invite.email.trim()}
+            onClick={async () => {
+              const r = await act(() => api.post("/system/users/invite", invite));
+              if (r) {
+                setInviting(false);
+                setInvite({ email: "", role: "authenticated" });
+                setInviteResult(r);
+                reload();
+              }
+            }}
+          >
+            Send invitation
+          </Button>
+        </ModalFooter>
+      </Modal>
+      <Modal isOpen={!!inviteResult} onClose={() => setInviteResult(null)} size="lg">
+        <ModalHeader>{inviteResult?.emailed ? "Invitation sent" : "Invitation link"}</ModalHeader>
+        <ModalBody>
+          <div className="flex flex-col gap-3 text-sm">
+            {inviteResult?.emailed ? (
+              <div className="text-foreground-muted">
+                An email is on its way to <strong className="text-foreground">{inviteResult.email}</strong>. You can also share the link below.
+              </div>
+            ) : (
+              <div className="rounded-control border border-warning/40 bg-warning/10 px-3 py-2 text-foreground">
+                {inviteResult?.emailError ?? "The email could not be sent."} Link for <strong>{inviteResult?.email}</strong>:
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <code className="sr-code min-w-0 flex-1 truncate rounded-control border border-border bg-black/30 px-2.5 py-2 text-xs">{inviteResult?.link}</code>
+              <Button size="sm" variant="secondary" icon={<Copy className="h-4 w-4" />} onClick={() => act(() => navigator.clipboard.writeText(inviteResult!.link), "Link copied")}>
+                Copy
+              </Button>
+            </div>
+            <div className="text-xs text-foreground-muted">Anyone with the link can set the password: share it only with this person. It works once and expires in 7 days.</div>
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <Button onClick={() => setInviteResult(null)}>Done</Button>
+        </ModalFooter>
+      </Modal>
       <Modal isOpen={creating} onClose={() => setCreating(false)} size="md">
         <ModalHeader>New user</ModalHeader>
         <ModalBody>

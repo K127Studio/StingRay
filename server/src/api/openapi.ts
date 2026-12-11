@@ -23,6 +23,8 @@ function fieldSchema(f: FieldDef): Record<string, unknown> {
       case "json":
       case "virtual":
         return {};
+      case "richtext":
+        return { type: "object", description: "Rich text document (ProseMirror JSON: { type: 'doc', content: [...] }). Ask richText: 'html' for HTML." };
       case "component":
         return f.repeatable ? { type: "array", items: { $ref: `#/components/schemas/component_${f.component}` } } : { $ref: `#/components/schemas/component_${f.component}` };
       default:
@@ -68,6 +70,8 @@ const queryPayloadSchema = {
     cursor: { type: ["string", "null"], description: "Pass null to start cursor pagination; then the returned nextCursor. Not allowed on models whose mode is 'offset'" },
     count: { type: "boolean", description: "Request meta.total on models that count 'onRequest'" },
     locale: { type: "string" },
+    search: { type: "string", description: "Full-text search on models with search on: every word must appear, as a prefix. Without orderBy, best matches first." },
+    richText: { type: "string", enum: ["json", "html"], description: "Rich text fields as JSON documents (default) or sanitized HTML" },
   },
 };
 

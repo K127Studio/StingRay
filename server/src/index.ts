@@ -18,6 +18,12 @@ import { loadRoles } from "./core/permissions.js";
 import { findOne, query } from "./core/query.js";
 import { loadRegistry, onSchemaChange } from "./core/registry.js";
 import { bootstrapSystemTables } from "./core/system.js";
+import { bootstrapCollabTables } from "./core/collab.js";
+import { runScheduledPublishing } from "./core/mutations.js";
+import { previewRecord, verifyPreviewToken } from "./core/preview.js";
+import { syncAllSearch } from "./core/search.js";
+import { bootstrapBackupTables, runScheduledBackup } from "./core/backup.js";
+import { bootstrapAutomationTables, startAutomations } from "./core/automations.js";
 import { HttpError, SYSTEM_CTX } from "./core/types.js";
 import { buildOpenApi } from "./api/openapi.js";
 import { authRoutes } from "./http/auth.js";
@@ -26,7 +32,11 @@ import { rateLimit, withContext, type AppEnv } from "./http/env.js";
 import { systemRoutes } from "./http/system.js";
 
 bootstrapSystemTables();
+bootstrapCollabTables();
+bootstrapBackupTables();
+bootstrapAutomationTables();
 loadRegistry();
+syncAllSearch();
 loadRoles();
 seedAdmin();
 onSchemaChange(() => cache.clear());
@@ -55,6 +65,8 @@ for (const prefix of ["/api", "/graphql", "/custom"]) {
   app.use(`${prefix}/*`, rateLimit);
 }
 app.use("/auth/login", rateLimit);
+app.use("/auth/invite", rateLimit);
+app.use("/auth/accept-invite", rateLimit);
 
 app.route("/api", dataRoutes);
 app.route("/graphql", graphqlRoutes);
@@ -75,6 +87,15 @@ app.get("/media/:id/:name?", async (c) => {
   c.header("content-type", mime);
   c.header("cache-control", "public, max-age=31536000, immutable");
   return c.body(new Uint8Array(body));
+});
+
+/* Site preview: one record as editors see it, pending draft included, with a signed token. */
+app.get("/preview/:model/:id", (c) => {
+  const { model, id } = c.req.param();
+  verifyPreviewToken(model, id, c.req.query("token") ?? "");
+  c.header("cache-control", "no-store");
+  c.header("x-robots-tag", "noindex");
+  return c.json({ data: previewRecord(model, id, { locale: c.req.query("locale"), richText: c.req.query("richText") }) });
 });
 
 /* Custom endpoints: every file in extensions/endpoints default-exports (router, services) => void */
@@ -107,6 +128,17 @@ if (existsSync(dist)) {
 app.get("/", (c) => c.redirect(existsSync(dist) ? "/admin/" : "/openapi.json"));
 
 startWebhookWorker();
+// Scheduled publishing: every 30 s, records whose _publish_at has passed go live.
+setInterval(() => {
+  try {
+    runScheduledPublishing();
+  } catch (error) {
+    console.error("[stingray] scheduled publishing:", error);
+  }
+}, 30_000).unref();
+// Automatic backups: checked every 5 minutes against the configured interval.
+setInterval(() => runScheduledBackup().catch((error) => console.error("[stingray] scheduled backup:", error)), 5 * 60_000).unref();
+startAutomations();
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`[stingray] API on http://localhost:${info.port} (${config.env}) · db ${config.dbPath}`);

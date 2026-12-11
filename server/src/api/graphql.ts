@@ -64,6 +64,7 @@ function scalarFor(model: ModelDef, f: FieldDef, enums: Map<string, GraphQLEnumT
     case "json":
     case "component":
     case "virtual":
+    case "richtext":
       return JSONScalar;
     case "enum": {
       const valid = f.enumValues?.every((v) => /^[_A-Za-z][_0-9A-Za-z]*$/.test(v) && !["true", "false", "null"].includes(v));
@@ -187,6 +188,12 @@ function build(): GraphQLSchema {
             fields.updated_at = { type: GraphQLString };
           }
           if (m.softDelete) fields.deleted_at = { type: GraphQLString };
+          if (m.drafts) {
+            fields._status = { type: GraphQLString, description: "draft, in_review or published" };
+            fields._published_at = { type: GraphQLString };
+            fields._publish_at = { type: GraphQLString, description: "Scheduled publication" };
+            fields._draft = { type: JSONScalar, description: "Pending changes (admins only)" };
+          }
           for (const r of m.relations) if (!(r.name in fields)) fields[r.name] = relationField(m, r) as any;
           return fields;
         },
@@ -223,7 +230,14 @@ function build(): GraphQLSchema {
         pagination: { type: JSONScalar, description: "Limits applied after the request → model → global cascade" },
       },
     });
-    const args = { ...listArgs, cursor: { type: GraphQLString }, count: { type: GraphQLBoolean }, locale: { type: GraphQLString } };
+    const args = {
+      ...listArgs,
+      cursor: { type: GraphQLString },
+      count: { type: GraphQLBoolean },
+      locale: { type: GraphQLString },
+      ...(m.search.enabled ? { search: { type: GraphQLString, description: "Full-text search: every word must appear (prefix match)" } } : {}),
+      richText: { type: GraphQLString, description: "json (default) or html" },
+    };
     queryFields[m.name] = {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(T))),
       args,

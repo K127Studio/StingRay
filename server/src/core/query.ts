@@ -4,6 +4,8 @@ import { runAfter, runBefore } from "./hooks.js";
 import { authorize, isAdmin, type Grant, type Where } from "./permissions.js";
 import { fieldOf, getModel, physicalColumns, relationOf } from "./registry.js";
 import { effectivePagination } from "./pagination.js";
+import { richTextToHtml } from "./richtext.js";
+import { searchClause } from "./search.js";
 import { HttpError, type CountMode, type ModelDef, type PaginationMode, type RelationDef, type RequestContext } from "./types.js";
 
 export type OrderBy = Record<string, "asc" | "desc"> | Array<Record<string, "asc" | "desc">>;
@@ -21,6 +23,10 @@ export interface QueryPayload {
   locale?: string;
   withDeleted?: boolean;
   onlyDeleted?: boolean;
+  /** Full-text search (models with search on): every word must appear, prefixes match. */
+  search?: string;
+  /** Rich text fields as their JSON document (default) or as sanitized HTML. */
+  richText?: "json" | "html";
 }
 
 export interface QueryResult {
@@ -69,7 +75,7 @@ const likeEscape = (s: string) => String(s).replace(/[\\%_]/g, (m) => `\\${m}`);
 
 function compileOps(model: ModelDef, name: string, col: string, ops: Record<string, any>, c: Compiler): string {
   const parts: string[] = [];
-  const isJson = ["json", "component"].includes(fieldOf(model, name)?.type ?? "");
+  const isJson = ["json", "component", "richtext"].includes(fieldOf(model, name)?.type ?? "");
   for (const [op, raw] of Object.entries(ops)) {
     if (!OPS.has(op)) throw new HttpError(400, `Unknown operator "${op}" on "${name}"`);
     const v = Array.isArray(raw) ? raw.map((x) => coerce(model, name, x)) : coerce(model, name, raw);
@@ -152,6 +158,7 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
   const conds = [compileWhere(target, inner ?? {}, a, c, tgrant)];
   if (tgrant.filter) conds.push(compileWhere(target, tgrant.filter, a, c));
   if (target.softDelete) conds.push(`${a}."deleted_at" IS NULL`);
+  if (target.drafts && !isAdmin(ctx)) conds.push(`${a}."_status" = 'published'`);
   let sql: string;
   if (rel.type === "belongsTo") {
     sql = `SELECT 1 FROM ${q(target.table)} ${a} WHERE ${a}.${q(target.primaryKey)} = ${alias}.${q(rel.foreignKey!)} AND ${conds.join(" AND ")}`;
@@ -203,7 +210,7 @@ export function decodeRow(model: ModelDef, row: Record<string, any>) {
     const v = row[f.name];
     if (v === null || v === undefined) continue;
     if (f.type === "boolean") row[f.name] = v === 1 || v === true;
-    else if (f.type === "json" || f.type === "component") {
+    else if (f.type === "json" || f.type === "component" || f.type === "richtext") {
       if (typeof v === "string") {
         try {
           row[f.name] = JSON.parse(v);
@@ -213,7 +220,27 @@ export function decodeRow(model: ModelDef, row: Record<string, any>) {
       }
     }
   }
+  if (model.drafts && typeof row._draft === "string") {
+    try {
+      row._draft = JSON.parse(row._draft);
+    } catch {
+      row._draft = null;
+    }
+  }
   return row;
+}
+
+/** Rich text as HTML when the request asks for it (also inside a pending _draft). */
+function renderRichText(model: ModelDef, rows: Record<string, any>[], mode?: string) {
+  if (mode !== "html") return;
+  const fields = model.fields.filter((f) => f.type === "richtext").map((f) => f.name);
+  if (!fields.length) return;
+  for (const row of rows) {
+    for (const name of fields) {
+      if (row[name] && typeof row[name] === "object") row[name] = richTextToHtml(row[name]);
+      if (row._draft?.[name] && typeof row._draft[name] === "object") row._draft[name] = richTextToHtml(row._draft[name]);
+    }
+  }
 }
 
 function normalizeOrder(order: OrderBy | undefined): [string, "asc" | "desc"][] {
@@ -263,7 +290,9 @@ interface SelectOptions {
 }
 
 function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload, opts: SelectOptions = {}): QueryResult {
-  const grant = authorize(ctx, model.name, "read");
+  const baseGrant = authorize(ctx, model.name, "read");
+  // Pending draft changes are for editors: outside the admin role they are never readable.
+  const grant: Grant = model.drafts && !isAdmin(ctx) ? { ...baseGrant, hidden: [...baseGrant.hidden, "_draft"] } : baseGrant;
   const c: Compiler = { params: [], aliasCounter: 0, ctx };
   const alias = "t0";
 
@@ -296,6 +325,18 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
     if (payload.onlyDeleted && canSeeTrash) conds.push(`${alias}."deleted_at" IS NOT NULL`);
     else if (!(payload.withDeleted && canSeeTrash)) conds.push(`${alias}."deleted_at" IS NULL`);
   }
+  // Drafts and records in review exist only for admins; everyone else reads published content.
+  if (model.drafts && !isAdmin(ctx)) conds.push(`${alias}."_status" = 'published'`);
+  let rank: { sql: string; param: string } | null = null;
+  if (payload.search !== undefined && payload.search !== null && String(payload.search).trim()) {
+    if (!model.search.enabled) throw new HttpError(400, `Full-text search is off for ${model.name}: turn it on in the schema`);
+    const sc = searchClause(model, alias, String(payload.search));
+    if (sc) {
+      conds.push(sc.where);
+      c.params.push(sc.param);
+      rank = { sql: sc.rank, param: sc.param };
+    }
+  }
   const whereSql = conds.join(" AND ");
   const whereParams = [...c.params];
 
@@ -310,7 +351,8 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
     const f = fieldOf(model, n);
     return f?.type === "virtual" ? `(${f.expression})` : `${alias}.${q(n)}`;
   };
-  const orderSql = order.map(([n, d]) => `${orderExpr(n)} ${d.toUpperCase()}`).join(", ");
+  let orderSql = order.map(([n, d]) => `${orderExpr(n)} ${d.toUpperCase()}`).join(", ");
+  const orderParams: unknown[] = [];
 
   if (!opts.unbounded) {
     if (pg.mode === "offset" && payload.cursor !== undefined) throw new HttpError(400, `${model.name} uses offset pagination: cursor is not allowed`);
@@ -338,11 +380,16 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
     cursorSql = ` AND (${ors.join(" OR ")})`;
   }
   const offset = useCursor || opts.unbounded ? 0 : Math.max(Number(payload.offset ?? 0) || 0, 0);
+  // A search with no explicit order lists the best matches first (offset pages only: rank is not a cursor key).
+  if (rank && !payload.orderBy && !useCursor) {
+    orderSql = `${rank.sql} ASC, ${orderSql}`;
+    orderParams.push(rank.param);
+  }
 
   const sql = `SELECT ${cols.join(", ")} FROM ${q(model.table)} ${alias} WHERE ${whereSql}${cursorSql} ORDER BY ${orderSql}${
     limit > 0 ? ` LIMIT ${limit + 1}${offset ? ` OFFSET ${offset}` : ""}` : ""
   }`;
-  let rows = all(sql, [...whereParams, ...pageParams]);
+  let rows = all(sql, [...whereParams, ...pageParams, ...orderParams]);
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);
   rows = rows.map((r) => decodeRow(model, { ...r }));
@@ -356,6 +403,7 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   const nextCursor = useCursor && hasMore && last ? encodeCursor(order.map(([n]) => last[n])) : null;
 
   applyTranslations(model, rows, payload.locale);
+  renderRichText(model, rows, payload.richText);
 
   // Strip helper columns that were not requested
   const keep = new Set([model.primaryKey, ...requested, ...(opts.required ?? [])]);
@@ -375,6 +423,8 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
 function subPayload(value: boolean | QueryPayload, parent: QueryPayload): QueryPayload {
   const sub = value === true ? {} : { ...(value as QueryPayload) };
   sub.locale ??= parent.locale;
+  sub.richText ??= parent.richText;
+  delete sub.search;
   return sub;
 }
 

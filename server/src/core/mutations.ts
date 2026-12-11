@@ -5,14 +5,24 @@ import { publish, type DataEvent } from "./events.js";
 import { runAfter, runBefore } from "./hooks.js";
 import { authorize, isAdmin, type Grant, type Where } from "./permissions.js";
 import { compileForBulk, decodeRow, matchesFilter, rawRecord } from "./query.js";
-import { getComponent, getModel, relationOf } from "./registry.js";
-import { HttpError, type FieldDef, type ModelDef, type RequestContext } from "./types.js";
+import { getComponent, getModel, listModels, relationOf } from "./registry.js";
+import { assertNotLocked, addComment } from "./collab.js";
+import { toRichText } from "./richtext.js";
+import { indexRecord, unindexRecord } from "./search.js";
+import { checkRules, conditionMet } from "./validation.js";
+import { DRAFT_COLUMNS, HttpError, SYSTEM_CTX, type FieldDef, type ModelDef, type PublishStatus, type RequestContext } from "./types.js";
 
 type Data = Record<string, any>;
 
 /* ----------------------------------------------------------------- validation */
 
 function validateValue(f: FieldDef, value: unknown, path: string): unknown {
+  const v = coerceValue(f, value, path);
+  checkRules(f, v, path);
+  return v;
+}
+
+function coerceValue(f: FieldDef, value: unknown, path: string): unknown {
   if (value === null || value === undefined) return null;
   const bad = (expected: string) => new HttpError(400, `Field "${path}" must be ${expected}`);
   switch (f.type) {
@@ -51,6 +61,8 @@ function validateValue(f: FieldDef, value: unknown, path: string): unknown {
     }
     case "json":
       return typeof value === "string" ? safeJson(value, path) : value;
+    case "richtext":
+      return toRichText(value, path);
     case "media": {
       const n = Number(value);
       if (!get(`SELECT 1 FROM _sr_media WHERE id = ?`, [n])) throw bad("an existing media id");
@@ -63,7 +75,7 @@ function validateValue(f: FieldDef, value: unknown, path: string): unknown {
         const out: Data = {};
         for (const cf of component.fields) {
           const v = (obj as Data)[cf.name];
-          if ((v === undefined || v === null || v === "") && cf.required) throw new HttpError(400, `Field "${p}.${cf.name}" is required`);
+          if ((v === undefined || v === null || v === "") && cf.required && conditionMet(cf.condition, obj as Data)) throw new HttpError(400, `Field "${p}.${cf.name}" is required`);
           if (v !== undefined) out[cf.name] = validateValue(cf, v, `${p}.${cf.name}`);
         }
         return out;
@@ -94,13 +106,30 @@ interface Prepared {
   translations: Record<string, Data>;
 }
 
-function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" | "update", ctx: RequestContext): Prepared {
+/** Admins and, with the review workflow on, its publish roles. Without workflow anyone who may update. */
+export function canPublish(ctx: RequestContext, model: ModelDef) {
+  return isAdmin(ctx) || !model.workflow.enabled || model.workflow.publishRoles.includes(ctx.role);
+}
+
+const STATUSES: PublishStatus[] = ["draft", "in_review", "published"];
+const isEmpty = (v: unknown) => v === undefined || v === null || v === "";
+
+function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" | "update", ctx: RequestContext, previous?: Data | null): Prepared {
   const columns: Data = {};
   const links: Record<string, (string | number)[]> = {};
   let translations: Record<string, Data> = {};
+  let status: PublishStatus | undefined;
 
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined) continue;
+    if (key === "_status") {
+      if (!model.drafts) throw new HttpError(400, `Model ${model.name} has no drafts`);
+      if (!STATUSES.includes(value)) throw new HttpError(400, `_status must be one of: ${STATUSES.join(", ")}`);
+      status = value;
+      continue;
+    }
+    // The other draft columns are managed by publish / schedule / draft operations.
+    if ((DRAFT_COLUMNS as readonly string[]).includes(key)) continue;
     if (key === "_translations") {
       if (!model.i18n.enabled) throw new HttpError(400, `Model ${model.name} has no i18n`);
       translations = value ?? {};
@@ -154,6 +183,16 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
 
   for (const [k, v] of Object.entries(grant.presets ?? {})) columns[k] = v;
 
+  if (model.drafts) {
+    if (status === "published" && previous?._status !== "published" && !canPublish(ctx, model)) throw new HttpError(403, "Your role cannot publish: submit for review instead");
+    if (status) columns._status = status;
+    else if (mode === "create") columns._status = "draft";
+    if (status === "published" && previous?._status !== "published") {
+      columns._published_at = now();
+      columns._publish_at = null;
+    }
+  }
+
   if (mode === "create") {
     for (const f of model.fields) {
       if (f.type === "virtual") continue;
@@ -162,7 +201,7 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
         else if (f.default === "$uuid") columns[f.name] = randomUUID();
         else if (f.default === "$user.id") columns[f.name] = ctx.user?.id ?? null;
         else if (f.default !== undefined && f.default !== null && f.default !== "") columns[f.name] = undefined;
-        if (f.required && (columns[f.name] === undefined || columns[f.name] === null) && (f.default === undefined || f.default === null || f.default === "")) {
+        if (f.required && conditionMet(f.condition, columns) && (columns[f.name] === undefined || columns[f.name] === null) && (f.default === undefined || f.default === null || f.default === "")) {
           throw new HttpError(400, `Field "${f.name}" is required`);
         }
       }
@@ -175,7 +214,12 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
     if (model.timestamps) columns.created_at = columns.updated_at = now();
     if (model.primaryKeyType === "TEXT" && !columns[model.primaryKey]) columns[model.primaryKey] = randomUUID();
   } else {
-    for (const f of model.fields) if (f.required && f.name in columns && (columns[f.name] === null || columns[f.name] === "")) throw new HttpError(400, `Field "${f.name}" is required`);
+    const merged = { ...(previous ?? {}), ...columns };
+    for (const f of model.fields) {
+      if (!f.required || !conditionMet(f.condition, merged)) continue;
+      // Unconditional fields are checked when written; conditional ones whenever their condition holds.
+      if ((f.name in columns || f.condition) && isEmpty(merged[f.name])) throw new HttpError(400, `Field "${f.name}" is required`);
+    }
     if (model.timestamps) columns.updated_at = now();
   }
   for (const k of Object.keys(columns)) if (columns[k] === undefined) delete columns[k];
@@ -201,7 +245,8 @@ function writeTranslations(model: ModelDef, id: string | number, translations: P
     const merged = { ...(prev ? JSON.parse(prev.data) : {}) };
     for (const [k, v] of Object.entries(values ?? {})) {
       if (!translatable.has(k)) throw new HttpError(400, `Field "${k}" is not translatable`);
-      merged[k] = v;
+      // Rich text translations get the same checks as the field itself.
+      merged[k] = v !== null && v !== "" && model.fields.find((f) => f.name === k)?.type === "richtext" ? toRichText(v, `${k} (${locale})`) : v;
     }
     run(
       `INSERT INTO _sr_translations (model, record_id, locale, data) VALUES (?, ?, ?, ?) ON CONFLICT(model, record_id, locale) DO UPDATE SET data = excluded.data`,
@@ -238,8 +283,14 @@ function redact(ctx: RequestContext, model: ModelDef, row: Data | null) {
 
 function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, id: string | number, record: Data | null, previous: Data | null) {
   cache.invalidateModel(model.name);
+  try {
+    if (event === "delete" && !model.softDelete) unindexRecord(model, id);
+    else indexRecord(model, id);
+  } catch (error) {
+    console.warn(`[stingray] search index ${model.name}:`, (error as Error).message);
+  }
   publish({ model: model.name, event, id, record, previous, at: now() });
-  const hook = event === "create" ? "afterCreate" : event === "update" ? "afterUpdate" : "afterDelete";
+  const hook = event === "create" ? "afterCreate" : event === "delete" ? "afterDelete" : "afterUpdate";
   runAfter(hook, { model, ctx, id, result: record, previous });
 }
 
@@ -262,6 +313,8 @@ interface CreatePlan {
 async function planCreate(ctx: RequestContext, model: ModelDef, input: Data): Promise<CreatePlan> {
   const grant = authorize(ctx, model.name, "create");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "Body must be an object");
+  if (model.singleton && get(`SELECT 1 FROM ${q(model.table)}${model.softDelete ? ` WHERE "deleted_at" IS NULL` : ""} LIMIT 1`))
+    throw new HttpError(409, `${model.name} is a singleton and already has its record: update it instead`);
   const ev = await runBefore("beforeCreate", { model, ctx, data: { ...input } });
   return { model, prepared: prepareData(model, ev.data ?? {}, grant, "create", ctx) };
 }
@@ -304,8 +357,9 @@ async function planUpdate(ctx: RequestContext, model: ModelDef, id: string | num
   const previous = rawRecord(model, id);
   if (!previous || (model.softDelete && previous.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
   if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  assertNotLocked(ctx, model.name, id);
   const ev = await runBefore("beforeUpdate", { model, ctx, id, data: { ...input }, previous });
-  return { model, id, previous, prepared: prepareData(model, ev.data ?? {}, grant, "update", ctx) };
+  return { model, id, previous, prepared: prepareData(model, ev.data ?? {}, grant, "update", ctx, previous) };
 }
 
 function applyUpdate(ctx: RequestContext, plan: UpdatePlan) {
@@ -341,6 +395,7 @@ async function planDelete(ctx: RequestContext, model: ModelDef, id: string | num
   const previous = rawRecord(model, id);
   if (!previous || (model.softDelete && previous.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
   if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  assertNotLocked(ctx, model.name, id);
   await runBefore("beforeDelete", { model, ctx, id, previous });
   return { model, id, previous };
 }
@@ -449,6 +504,7 @@ export function purgeRecord(ctx: RequestContext, modelName: string, id: string |
   run(`DELETE FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
   saveRevision(model, id, "purge", previous, ctx);
   cache.invalidateModel(model.name);
+  unindexRecord(model, id);
   return { purged: true };
 }
 
@@ -480,6 +536,185 @@ export function rollbackRevision(ctx: RequestContext, revisionId: number) {
   const record = rawRecord(model, rev.record_id);
   finalize(ctx, model, current ? "update" : "create", rev.record_id, record, current);
   return record;
+}
+
+/* ----------------------------------------------------------------- drafts, publishing, review */
+
+function draftModel(modelName: string) {
+  const model = getModel(modelName);
+  if (!model.drafts) throw new HttpError(400, `Model ${model.name} has no drafts: turn them on in the schema`);
+  return model;
+}
+
+/** Reads the record for a publishing operation, with the same permission, RLS and lock checks as an update. */
+function editable(ctx: RequestContext, model: ModelDef, id: string | number) {
+  const grant = authorize(ctx, model.name, "update");
+  const row = rawRecord(model, id);
+  if (!row || (model.softDelete && row.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
+  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  assertNotLocked(ctx, model.name, id);
+  return row;
+}
+
+function setColumns(model: ModelDef, id: string | number, cols: Data) {
+  const keys = Object.keys(cols);
+  if (model.timestamps) {
+    keys.push("updated_at");
+    cols.updated_at = now();
+  }
+  run(`UPDATE ${q(model.table)} SET ${keys.map((k) => `${q(k)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...keys.map((k) => cols[k]), id]);
+}
+
+/**
+ * Saves changes as a draft. A record that was never published is simply updated (nothing is live yet);
+ * a published one keeps its live values and stores the changes in _draft until published.
+ */
+export async function saveDraft(ctx: RequestContext, modelName: string, id: string | number, input: Data) {
+  const model = draftModel(modelName);
+  const current = editable(ctx, model, id);
+  if (current._status !== "published") {
+    const { _status, ...rest } = input ?? {};
+    return updateRecord(ctx, modelName, id, rest);
+  }
+  const plan = await planUpdate(ctx, model, id, input ?? {});
+  const { updated_at, _status, _published_at, _publish_at, ...cols } = plan.prepared.columns;
+  const previousDraft = (current._draft ?? {}) as Data;
+  const draft = { ...previousDraft, ...cols, __links: { ...(previousDraft.__links ?? {}), ...plan.prepared.links } };
+  const record = tx(() => {
+    saveRevision(model, id, "draft", current, ctx);
+    setColumns(model, id, { _draft: draft });
+    writeTranslations(model, id, plan.prepared.translations);
+    return rawRecord(model, id);
+  });
+  finalize(ctx, model, "update", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+export function discardDraft(ctx: RequestContext, modelName: string, id: string | number) {
+  const model = draftModel(modelName);
+  const current = editable(ctx, model, id);
+  setColumns(model, id, { _draft: null });
+  const record = rawRecord(model, id);
+  saveRevision(model, id, "discard_draft", current, ctx);
+  finalize(ctx, model, "update", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+/** Publishes now (pending draft changes go live), or schedules it when `at` is in the future. */
+export function publishRecord(ctx: RequestContext, modelName: string, id: string | number, opts: { at?: string | null } = {}) {
+  const model = draftModel(modelName);
+  if (!canPublish(ctx, model)) throw new HttpError(403, "Your role cannot publish: submit for review instead");
+  const current = editable(ctx, model, id);
+  if (opts.at) {
+    const at = new Date(opts.at);
+    if (Number.isNaN(at.getTime())) throw new HttpError(400, "at must be a date-time");
+    if (at.getTime() > Date.now()) {
+      setColumns(model, id, { _publish_at: at.toISOString() });
+      saveRevision(model, id, "schedule", current, ctx);
+      const record = rawRecord(model, id);
+      finalize(ctx, model, "update", id, record, current);
+      return redact(ctx, model, structuredClone(record));
+    }
+  }
+  const { __links, ...draftCols } = (current._draft ?? {}) as Data;
+  const live = new Set(all(`PRAGMA table_info(${q(model.table)})`).map((c) => c.name));
+  const cols: Data = Object.fromEntries(Object.entries(draftCols).filter(([k]) => live.has(k) && k !== model.primaryKey));
+  const record = tx(() => {
+    saveRevision(model, id, "publish", current, ctx);
+    try {
+      setColumns(model, id, { ...cols, _status: "published", _published_at: now(), _publish_at: null, _draft: null });
+    } catch (error) {
+      translateSqlError(error);
+    }
+    writeLinks(model, id, __links ?? {});
+    return rawRecord(model, id);
+  });
+  finalize(ctx, model, "publish", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+export function unpublishRecord(ctx: RequestContext, modelName: string, id: string | number) {
+  const model = draftModel(modelName);
+  if (!canPublish(ctx, model)) throw new HttpError(403, "Your role cannot unpublish");
+  const current = editable(ctx, model, id);
+  setColumns(model, id, { _status: "draft", _publish_at: null });
+  saveRevision(model, id, "unpublish", current, ctx);
+  const record = rawRecord(model, id);
+  finalize(ctx, model, "unpublish", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+export function cancelSchedule(ctx: RequestContext, modelName: string, id: string | number) {
+  const model = draftModel(modelName);
+  const current = editable(ctx, model, id);
+  setColumns(model, id, { _publish_at: null });
+  const record = rawRecord(model, id);
+  finalize(ctx, model, "update", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+/** Review workflow: a draft goes to review, an approver publishes it or sends it back with a note. */
+export function submitForReview(ctx: RequestContext, modelName: string, id: string | number, note?: string) {
+  const model = draftModel(modelName);
+  const current = editable(ctx, model, id);
+  if (current._status === "in_review") throw new HttpError(409, "Already in review");
+  if (current._status === "published" && !current._draft) throw new HttpError(409, "Nothing to review: the record is published with no pending changes");
+  if (current._status !== "published") setColumns(model, id, { _status: "in_review" });
+  else setColumns(model, id, { _draft: { ...current._draft, __review: true } });
+  if (note?.trim()) addComment(ctx, model.name, id, note, "review");
+  saveRevision(model, id, "submit", current, ctx);
+  const record = rawRecord(model, id);
+  finalize(ctx, model, "update", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+export function requestChanges(ctx: RequestContext, modelName: string, id: string | number, comment: string) {
+  const model = draftModel(modelName);
+  if (!canPublish(ctx, model)) throw new HttpError(403, "Only approvers can request changes");
+  const current = editable(ctx, model, id);
+  if (!String(comment ?? "").trim()) throw new HttpError(400, "Say what needs to change");
+  if (current._status === "in_review") setColumns(model, id, { _status: "draft" });
+  else if (current._draft?.__review) {
+    const { __review, ...draft } = current._draft;
+    setColumns(model, id, { _draft: draft });
+  } else throw new HttpError(409, "The record is not in review");
+  addComment(ctx, model.name, id, comment, "review");
+  saveRevision(model, id, "changes_requested", current, ctx);
+  const record = rawRecord(model, id);
+  finalize(ctx, model, "update", id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+/** Publishes every record whose scheduled time has come. Run by a timer. */
+export function runScheduledPublishing() {
+  let published = 0;
+  for (const model of listModels().filter((m) => m.drafts)) {
+    const due = all(`SELECT ${q(model.primaryKey)} AS id FROM ${q(model.table)} WHERE "_publish_at" IS NOT NULL AND "_publish_at" <= ? LIMIT 200`, [now()]);
+    for (const { id } of due) {
+      try {
+        publishRecord(SYSTEM_CTX, model.name, id);
+        published++;
+      } catch (error) {
+        console.error(`[stingray] scheduled publish ${model.name} #${id}:`, (error as Error).message);
+        run(`UPDATE ${q(model.table)} SET "_publish_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
+      }
+    }
+  }
+  return published;
+}
+
+/* ----------------------------------------------------------------- singletons */
+
+export function singletonId(model: ModelDef) {
+  return get<{ id: any }>(`SELECT ${q(model.primaryKey)} AS id FROM ${q(model.table)}${model.softDelete ? ` WHERE "deleted_at" IS NULL` : ""} ORDER BY ${q(model.primaryKey)} LIMIT 1`)?.id ?? null;
+}
+
+/** Creates the singleton's record the first time, updates it afterwards. */
+export async function upsertSingleton(ctx: RequestContext, modelName: string, input: Data) {
+  const model = getModel(modelName);
+  if (!model.singleton) throw new HttpError(400, `${model.name} is not a singleton`);
+  const id = singletonId(model);
+  return id === null ? createRecord(ctx, modelName, input) : updateRecord(ctx, modelName, id, input);
 }
 
 export { decodeRow };

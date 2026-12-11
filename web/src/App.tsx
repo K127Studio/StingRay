@@ -3,6 +3,7 @@ import { AdminShell, LoginForm } from "@dem-ui/core/ui";
 import { Badge, Button } from "@dem-ui/core/base";
 import {
   Boxes,
+  ClipboardCheck,
   Code2,
   Database,
   FileClock,
@@ -14,6 +15,7 @@ import {
   ShieldCheck,
   Table2,
   Webhook,
+  Workflow,
 } from "lucide-react";
 import { api, session, type ComponentDef, type ModelDef, type PaginationSettings, type Session } from "./lib/api";
 import { match, navigate, usePath } from "./lib/router";
@@ -27,6 +29,9 @@ import { AccessPage } from "./pages/Access";
 import { ApiKeysPage } from "./pages/ApiKeys";
 import { WebhooksPage } from "./pages/Webhooks";
 import { MediaPage } from "./pages/Media";
+import { AcceptInvite } from "./pages/AcceptInvite";
+import { AutomationsPage } from "./pages/Automations";
+import { ReviewPage } from "./pages/Review";
 import { ExplorerPage } from "./pages/Explorer";
 import { MigrationsPage } from "./pages/Migrations";
 import { SettingsPage } from "./pages/Settings";
@@ -106,6 +111,8 @@ const routes: [string, (p: Record<string, string>) => ReactNode][] = [
   ["/api-keys", () => <ApiKeysPage />],
   ["/webhooks", () => <WebhooksPage />],
   ["/media", () => <MediaPage />],
+  ["/automations", () => <AutomationsPage />],
+  ["/review", () => <ReviewPage />],
   ["/explorer", () => <ExplorerPage />],
   ["/migrations", () => <MigrationsPage />],
   ["/settings", () => <SettingsPage />],
@@ -121,6 +128,8 @@ export function App() {
     if (s?.user.role === "admin") reload().catch(() => {});
   }, [s?.accessToken]);
 
+  // Invitation links work signed out (and for invited non-admins).
+  if (path === "/accept-invite") return <AcceptInvite />;
   if (!s || s.user.role !== "admin") return <Login />;
 
   let page: ReactNode = null;
@@ -136,11 +145,13 @@ export function App() {
   const items = [
     { name: "Dashboard", href: "/", icon: Gauge },
     { name: "Content", href: "/content", icon: Table2 },
+    { name: "Review", href: "/review", icon: ClipboardCheck },
     { name: "Schema", href: "/schema", icon: Boxes },
     { name: "API Explorer", href: "/explorer", icon: Code2 },
     { name: "Roles & users", href: "/access", icon: ShieldCheck },
     { name: "API Keys", href: "/api-keys", icon: KeyRound },
     { name: "Webhooks", href: "/webhooks", icon: Webhook },
+    { name: "Automations", href: "/automations", icon: Workflow },
     { name: "Media", href: "/media", icon: ImageIcon },
     { name: "Migrations", href: "/migrations", icon: FileClock },
     { name: "Settings", href: "/settings", icon: Settings },

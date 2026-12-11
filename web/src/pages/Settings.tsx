@@ -10,6 +10,7 @@ import { PaginationSettingsPanel } from "./PaginationSettings";
 import { EmailSettings } from "./EmailSettings";
 import { SecuritySettings } from "./SecuritySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { BackupSettings } from "./BackupSettings";
 
 export function SettingsPage() {
   const { data, reload } = useAsync(() => api.get("/system/settings"), []);
@@ -30,6 +31,7 @@ export function SettingsPage() {
           <TabsTrigger value="pagination">Pagination</TabsTrigger>
           <TabsTrigger value="database">Database</TabsTrigger>
           <TabsTrigger value="storage">Storage</TabsTrigger>
+          <TabsTrigger value="backups">Backups</TabsTrigger>
           <TabsTrigger value="email">Email</TabsTrigger>
           <TabsTrigger value="security">Security</TabsTrigger>
           <TabsTrigger value="appearance">Appearance</TabsTrigger>
@@ -63,6 +65,12 @@ export function SettingsPage() {
         <TabsContent value="database">
           <div className="pt-5">
             <DatabaseSettings />
+          </div>
+        </TabsContent>
+
+        <TabsContent value="backups">
+          <div className="pt-5">
+            <BackupSettings />
           </div>
         </TabsContent>
 

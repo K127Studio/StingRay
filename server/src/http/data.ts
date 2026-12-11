@@ -1,8 +1,24 @@
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { bus, type ChangeEvent } from "../core/events.js";
-import { bulkCreate, bulkDelete, bulkUpdate, createRecord, deleteRecord, updateRecord } from "../core/mutations.js";
-import { authorize, canAccess } from "../core/permissions.js";
+import {
+  bulkCreate,
+  bulkDelete,
+  bulkUpdate,
+  cancelSchedule,
+  createRecord,
+  deleteRecord,
+  discardDraft,
+  publishRecord,
+  requestChanges,
+  saveDraft,
+  singletonId,
+  submitForReview,
+  unpublishRecord,
+  updateRecord,
+  upsertSingleton,
+} from "../core/mutations.js";
+import { authorize, canAccess, isAdmin } from "../core/permissions.js";
 import { findOne, matchesFilter, query } from "../core/query.js";
 import { getModel, hasModel, listModels } from "../core/registry.js";
 import { HttpError } from "../core/types.js";
@@ -19,6 +35,32 @@ export const dataRoutes = new Hono<AppEnv>()
   .post("/:model/bulkUpdate", async (c) => c.json({ data: await bulkUpdate(c.get("ctx"), c.req.param("model"), await body(c)) }))
   .post("/:model/bulkDelete", async (c) => c.json({ data: await bulkDelete(c.get("ctx"), c.req.param("model"), await body(c)) }))
   .post("/:model", async (c) => c.json({ data: await createRecord(c.get("ctx"), c.req.param("model"), await body(c)) }, 201))
+  /* Singletons: one record, read and written without an id. */
+  .get("/:model/single", async (c) => {
+    const model = getModel(c.req.param("model"));
+    if (!model.singleton) throw new HttpError(400, `${model.name} is not a singleton`);
+    const id = singletonId(model);
+    const row = id === null ? null : await findOne(c.get("ctx"), model.name, id, { locale: c.req.query("locale"), richText: c.req.query("richText") as any });
+    return c.json({ data: row });
+  })
+  .put("/:model/single", async (c) => c.json({ data: await upsertSingleton(c.get("ctx"), c.req.param("model"), await body(c)) }))
+  /* Drafts, publishing and review (models with drafts on). */
+  .post("/:model/:id/draft", async (c) => c.json({ data: await saveDraft(c.get("ctx"), c.req.param("model"), c.req.param("id"), await body(c)) }))
+  .delete("/:model/:id/draft", (c) => c.json({ data: discardDraft(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
+  .post("/:model/:id/publish", async (c) => {
+    const b = await body(c).catch(() => ({}));
+    return c.json({ data: publishRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"), { at: b?.at }) });
+  })
+  .post("/:model/:id/unpublish", (c) => c.json({ data: unpublishRecord(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
+  .delete("/:model/:id/schedule", (c) => c.json({ data: cancelSchedule(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
+  .post("/:model/:id/submit", async (c) => {
+    const b = await body(c).catch(() => ({}));
+    return c.json({ data: submitForReview(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.note) });
+  })
+  .post("/:model/:id/request-changes", async (c) => {
+    const b = await body(c);
+    return c.json({ data: requestChanges(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.comment) });
+  })
   .get("/:model/:id", async (c) => {
     const row = await findOne(c.get("ctx"), c.req.param("model"), c.req.param("id"));
     if (!row) throw new HttpError(404, "Not found");
@@ -76,9 +118,14 @@ export const realtimeRoutes = new Hono<AppEnv>().get("/", (c) => {
         }
         // Row-level security: deletions carry only the id, others are checked against the filter.
         if (e.event !== "delete" && grant.filter && !matchesFilter(ctx, model, e.id, grant.filter)) continue;
+        // Drafts stay with editors: others hear about a record once it is published (and when it is unpublished).
+        if (model.drafts && !isAdmin(ctx) && e.event !== "delete" && e.event !== "unpublish" && e.record?._status !== "published") continue;
         const record = e.record ? { ...e.record } : null;
         if (record) for (const h of grant.hidden) delete record[h];
-        await stream.writeSSE({ event: "change", id: `${Date.now()}`, data: JSON.stringify({ model: e.model, event: e.event, id: e.id, record, at: e.at }) });
+        if (record && !isAdmin(ctx)) delete record._draft;
+        // An unpublished record is a draft again: subscribers learn it went away, not what it contains.
+        const sent = e.event === "unpublish" && !isAdmin(ctx) ? null : record;
+        await stream.writeSSE({ event: "change", id: `${Date.now()}`, data: JSON.stringify({ model: e.model, event: e.event, id: e.id, record: sent, at: e.at }) });
       }
     } finally {
       clearInterval(ping);

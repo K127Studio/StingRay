@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { randomBytes } from "node:crypto";
 import { config } from "../config.js";
+import { acceptInvite, inviteInfo } from "../core/invites.js";
 import { checkCredentials, issueSession, logout, markLogin, refresh, register, requestPasswordReset, resetPassword, upsertOAuthUser } from "../core/auth.js";
 import { audit } from "../core/audit.js";
 import { sendEmail } from "../core/email/send.js";
@@ -127,6 +128,12 @@ export const authRoutes = new Hono<AppEnv>()
       console.log(`[stingray] password reset token for ${email}: ${token}`);
     }
     return c.json({ ok: true, ...(token && !config.isProduction && !canSendEmail() ? { devResetToken: token } : {}) });
+  })
+  /* Invitations: who the link is for, then choosing the password. */
+  .post("/invite", async (c) => c.json(inviteInfo((await body(c)).token)))
+  .post("/accept-invite", async (c) => {
+    const { token, password } = await body(c);
+    return c.json(acceptInvite(token, password));
   })
   .post("/reset-password", async (c) => {
     const { token, password } = await body(c);

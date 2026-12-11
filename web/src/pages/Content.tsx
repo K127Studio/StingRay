@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
 import { Badge, Button, Card, CardContent, Input, Select, Switch } from "@dem-ui/core/base";
 import { ConfirmModal, DataTable, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
-import { ArchiveRestore, ChevronLeft, ChevronRight, Download, Filter, History, Languages, Plus, RotateCcw, Search, Table2, Trash2, Upload } from "lucide-react";
+import { ArchiveRestore, CalendarClock, Check, ChevronLeft, ChevronRight, Download, Eye, Filter, History, Languages, Lock, MessageSquare, Plus, RotateCcw, Search, Send, Table2, Trash2, Undo2, Upload } from "lucide-react";
 import { useSchema } from "../App";
-import { api, download, type FieldDef, type ModelDef } from "../lib/api";
+import { api, download, session, type FieldCondition, type FieldDef, type ModelDef } from "../lib/api";
+import { RichTextEditor } from "../components/RichTextEditor";
 import { RouterLink } from "../lib/router";
 import { Code, CodeArea, Empty, fmtDate, preview, useAction, useAsync } from "../lib/ui";
 
@@ -48,8 +49,11 @@ export function ContentIndex() {
                     {m.cache.enabled && <Badge size="sm" variant="primary">cache {m.cache.ttl}s</Badge>}
                     {m.softDelete && <Badge size="sm">soft delete</Badge>}
                     {m.i18n.enabled && <Badge size="sm">i18n</Badge>}
+                    {m.singleton && <Badge size="sm" variant="primary">singleton</Badge>}
+                    {m.drafts && <Badge size="sm">{m.workflow?.enabled ? "drafts · approval" : "drafts"}</Badge>}
+                    {m.search?.enabled && <Badge size="sm">search</Badge>}
                     {m.introspected && <Badge size="sm" variant="warning">introspected</Badge>}
-                    {!m.cache.enabled && !m.softDelete && !m.i18n.enabled && !m.introspected && <span className="text-xs text-foreground-muted">Standard table</span>}
+                    {!m.cache.enabled && !m.softDelete && !m.i18n.enabled && !m.introspected && !m.singleton && !m.drafts && !m.search?.enabled && <span className="text-xs text-foreground-muted">Standard table</span>}
                   </div>
                 </CardContent>
               </Card>
@@ -58,6 +62,54 @@ export function ContentIndex() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Same rule as the API: is a conditional field shown (and required) for these values? */
+export function conditionMet(c: FieldCondition | undefined, values: Record<string, any>) {
+  if (!c) return true;
+  const v = values[c.field];
+  switch (c.op) {
+    case "eq":
+      return v == c.value || (v === undefined && c.value === null);
+    case "neq":
+      return !(v == c.value);
+    case "in":
+      return Array.isArray(c.value) && c.value.some((x) => x == v);
+    case "truthy":
+      return !(v === null || v === undefined || v === "" || v === false || v === 0 || (Array.isArray(v) && !v.length));
+    case "falsy":
+      return v === null || v === undefined || v === "" || v === false || v === 0 || (Array.isArray(v) && !v.length);
+  }
+}
+
+/** Text of a rich text document, for table cells. */
+const richPlain = (node: any): string => (!node || typeof node !== "object" ? "" : node.type === "text" ? (node.text ?? "") : (node.content ?? []).map(richPlain).join(node.type === "doc" ? " " : ""));
+
+const STATUS_BADGE: Record<string, { label: string; variant: any }> = {
+  draft: { label: "draft", variant: "neutral" },
+  in_review: { label: "in review", variant: "warning" },
+  published: { label: "published", variant: "success" },
+};
+
+function StatusBadge({ row }: { row: any }) {
+  const st = STATUS_BADGE[row._status] ?? STATUS_BADGE.draft;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <Badge size="sm" variant={st.variant}>
+        {st.label}
+      </Badge>
+      {row._publish_at && (
+        <Badge size="sm" variant="primary" title={`Publishes ${fmtDate(row._publish_at)}`}>
+          scheduled
+        </Badge>
+      )}
+      {row._status === "published" && row._draft && (
+        <Badge size="sm" variant="warning">
+          {row._draft.__review ? "changes in review" : "unpublished changes"}
+        </Badge>
+      )}
+    </span>
   );
 }
 
@@ -80,7 +132,9 @@ export function ContentPage({ model: name }: { model: string }) {
   const [editing, setEditing] = useState<Record<string, any> | null>(null);
   const [importing, setImporting] = useState(false);
   const [confirmBulk, setConfirmBulk] = useState(false);
+  const [status, setStatus] = useState("");
   const act = useAction();
+  const fts = !!model?.search?.enabled;
 
   const where = useMemo(() => {
     let w: any = {};
@@ -89,12 +143,14 @@ export function ContentPage({ model: name }: { model: string }) {
     } catch {
       /* invalid json: ignored until fixed */
     }
-    if (model && search.trim()) {
+    if (status === "scheduled") w = Object.keys(w).length ? { _and: [w, { _publish_at: { _null: false } }] } : { _publish_at: { _null: false } };
+    else if (status) w = Object.keys(w).length ? { _and: [w, { _status: status }] } : { _status: status };
+    if (model && search.trim() && !fts) {
       const text = model.fields.filter((f) => ["string", "text", "enum", "uuid"].includes(f.type)).map((f) => ({ [f.name]: { _contains: search.trim() } }));
       if (text.length) w = Object.keys(w).length ? { _and: [w, { _or: text }] } : { _or: text };
     }
     return w;
-  }, [whereText, search, model]);
+  }, [whereText, search, model, status, fts]);
 
   const pk = model?.primaryKey ?? "id";
   const eff = model?.effectivePagination;
@@ -106,6 +162,7 @@ export function ContentPage({ model: name }: { model: string }) {
         ? api.post(`/api/${name}/query`, {
             where,
             limit,
+            ...(fts && search.trim() ? { search: search.trim() } : {}),
             ...(cursorMode ? { cursor: cursors[page] ?? null } : { offset: page * limit }),
             // No explicit sort: let the model's defaultOrder apply, else newest first.
             ...(sort.key ? { orderBy: { [sort.key]: sort.dir } } : eff?.defaultOrder ? {} : { orderBy: { [pk]: "desc" } }),
@@ -113,13 +170,28 @@ export function ContentPage({ model: name }: { model: string }) {
             ...(trash ? { onlyDeleted: true } : {}),
           })
         : Promise.resolve(null),
-    [name, model?.name, page, limit, sort.key, sort.dir, JSON.stringify(where), trash, cursorMode],
+    [name, model?.name, page, limit, sort.key, sort.dir, JSON.stringify(where), trash, cursorMode, fts ? search : ""],
   );
+  // ?open=<id> (from the review queue): open that record.
+  useEffect(() => {
+    const open = new URLSearchParams(window.location.search).get("open");
+    if (!open || !model) return;
+    history.replaceState(null, "", window.location.pathname);
+    setEditing({ [model.primaryKey]: model.primaryKeyType === "TEXT" || isNaN(Number(open)) ? open : Number(open) });
+  }, [model?.name]);
+  // A singleton has one record: open it (or a new one) as soon as the page loads.
+  const [singletonOpened, setSingletonOpened] = useState<string | null>(null);
+  useEffect(() => {
+    if (model?.singleton && data && singletonOpened !== name && !trash) {
+      setSingletonOpened(name);
+      setEditing(data.data?.[0] ?? {});
+    }
+  }, [data, model?.singleton, name]);
 
   useEffect(() => {
     setPage(0);
     setCursors([null]);
-  }, [JSON.stringify(where), trash, limit, sort.key, sort.dir]);
+  }, [JSON.stringify(where), trash, limit, sort.key, sort.dir, fts ? search : ""]);
   useEffect(() => {
     const next = data?.meta?.nextCursor;
     if (cursorMode && next) setCursors((c) => (c[page + 1] === next ? c : [...c.slice(0, page + 1), next]));
@@ -146,10 +218,13 @@ export function ContentPage({ model: name }: { model: string }) {
           row[f.name] ? <Badge size="sm">{row[f.name]}</Badge> : "—"
         ) : f.type === "datetime" ? (
           fmtDate(row[f.name])
+        ) : f.type === "richtext" ? (
+          <span className="block max-w-[280px] truncate">{richPlain(row[f.name]) || "—"}</span>
         ) : (
           <span className="block max-w-[280px] truncate">{preview(row[f.name])}</span>
         ),
     })),
+    ...(model.drafts ? [{ key: "_status", header: "status", sortable: true, render: (r: any) => <StatusBadge row={r} /> }] : []),
     ...(model.timestamps ? [{ key: "updated_at", header: "updated", sortable: true, render: (r: any) => <span className="text-foreground-muted">{fmtDate(r.updated_at)}</span> }] : []),
   ];
   const total: number | undefined = data?.meta?.total;
@@ -169,7 +244,7 @@ export function ContentPage({ model: name }: { model: string }) {
         <Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={() => act(() => download(`/system/data/${name}/export?format=json`, `${name}.json`))}>
           JSON
         </Button>
-        {!trash && (
+        {!trash && !(model.singleton && (data?.data?.length ?? 0) > 0) && (
           <Button size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => setEditing({})}>
             New
           </Button>
@@ -178,8 +253,25 @@ export function ContentPage({ model: name }: { model: string }) {
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="w-full sm:w-72">
-          <Input size="sm" leftIcon={<Search className="h-4 w-4" />} placeholder="Search text fields…" value={search} onChange={setSearch} />
+          <Input size="sm" leftIcon={<Search className="h-4 w-4" />} placeholder={fts ? "Full-text search…" : "Search text fields…"} value={search} onChange={setSearch} />
         </div>
+        {model.drafts && (
+          <div className="w-40">
+            <Select
+              size="sm"
+              aria-label="Status"
+              value={status || "all"}
+              onChange={(v) => setStatus(v === "all" ? "" : v)}
+              options={[
+                { value: "all", label: "All statuses" },
+                { value: "draft", label: "Draft" },
+                { value: "in_review", label: "In review" },
+                { value: "published", label: "Published" },
+                { value: "scheduled", label: "Scheduled" },
+              ]}
+            />
+          </div>
+        )}
         <Button size="sm" variant={showFilter ? "accent" : "outline"} icon={<Filter className="h-4 w-4" />} onClick={() => setShowFilter((s) => !s)}>
           Advanced filter
         </Button>
@@ -308,6 +400,7 @@ function RelationSelect({ label, target, value, onChange, multiple }: { label: s
     <Select
       searchable
       label={label}
+      placeholder="— none —"
       options={[{ value: "", label: "— none —" }, ...options]}
       value={value == null ? "" : String(value)}
       onChange={(v) => onChange(v === "" ? null : isNaN(Number(v)) ? v : Number(v))}
@@ -338,6 +431,8 @@ function FieldInput({ f, value, onChange }: { f: FieldDef; value: any; onChange:
       return <Input label={label} type="number" step={f.type === "float" ? "any" : "1"} value={value == null ? "" : String(value)} onChange={(v) => onChange(v === "" ? null : Number(v))} />;
     case "text":
       return <Input as="textarea" rows={4} label={label} value={value ?? ""} onChange={onChange} />;
+    case "richtext":
+      return <RichTextEditor label={label} value={value} onChange={onChange} />;
     case "datetime":
       return <Input type="datetime-local" label={label} value={value ? new Date(value).toISOString().slice(0, 16) : ""} onChange={(v) => onChange(v ? new Date(v).toISOString() : null)} />;
     case "date":
@@ -387,116 +482,280 @@ function JsonField({ label, value, onChange }: { label: string; value: any; onCh
 function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; record: Record<string, any>; onClose: () => void; onSaved: () => void }) {
   const pk = model.primaryKey;
   const isNew = record[pk] === undefined;
+  const id = record[pk];
   const act = useAction();
   const [values, setValues] = useState<Record<string, any>>({});
+  // The live row as stored (status, schedule, pending draft), for the publishing controls.
+  const [row, setRow] = useState<Record<string, any>>(record);
   const [loaded, setLoaded] = useState(isNew);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const [requesting, setRequesting] = useState(false);
   const m2m = model.relations.filter((r) => r.type === "manyToMany");
   const { models } = useSchema();
   const pkOf = (name?: string) => models.find((x) => x.name === name)?.primaryKey ?? "id";
+  const lock = useRecordLock(model.name, isNew ? undefined : id);
+  const blocked = !isNew && lock.state === "held-by-other";
 
-  useEffect(() => {
-    if (isNew) return;
+  const load = async () => {
     const include = Object.fromEntries(m2m.map((r) => [r.name, true]));
-    api.post(`/api/${model.name}/query`, { where: { [pk]: record[pk] }, include, limit: 1 }).then((r) => {
-      const row = r.data[0] ?? record;
-      for (const rel of m2m) row[rel.name] = (row[rel.name] ?? []).map((x: any) => x[pkOf(rel.target)]);
-      setValues(row);
-      setLoaded(true);
-    });
+    const r = await api.post(`/api/${model.name}/query`, { where: { [pk]: id }, include, limit: 1 });
+    const live = r.data[0] ?? record;
+    const v: Record<string, any> = { ...live };
+    for (const rel of m2m) v[rel.name] = (live[rel.name] ?? []).map((x: any) => x[pkOf(rel.target)]);
+    // A published record with pending changes: edit the pending version.
+    if (model.drafts && live._draft) {
+      const { __links, __review, ...cols } = live._draft;
+      Object.assign(v, cols);
+      for (const [name, ids] of Object.entries(__links ?? {})) v[name] = ids;
+    }
+    setRow(live);
+    setValues(v);
+    setLoaded(true);
+  };
+  useEffect(() => {
+    if (!isNew) load();
   }, []);
 
   const set = (k: string, v: any) => setValues((x) => ({ ...x, [k]: v }));
+  const shown = (f: FieldDef) => conditionMet(f.condition, values);
 
-  const save = async () => {
-    setBusy(true);
-    const payload: Record<string, any> = {};
-    for (const f of model.fields) if (f.type !== "virtual" && f.name in values) payload[f.name] = values[f.name];
+  const payload = () => {
+    const out: Record<string, any> = {};
+    for (const f of model.fields) if (f.type !== "virtual" && f.name in values && (shown(f) || values[f.name] === null)) out[f.name] = values[f.name];
     for (const r of model.relations) {
-      if (r.type === "belongsTo" && r.foreignKey! in values) payload[r.foreignKey!] = values[r.foreignKey!];
-      if (r.type === "manyToMany" && r.name in values) payload[r.name] = values[r.name];
-      if (r.type === "morphTo" && values[`${r.name}_type`]) payload[r.name] = { type: values[`${r.name}_type`], id: values[`${r.name}_id`] };
+      if (r.type === "belongsTo" && r.foreignKey! in values) out[r.foreignKey!] = values[r.foreignKey!];
+      if (r.type === "manyToMany" && r.name in values) out[r.name] = values[r.name];
+      if (r.type === "morphTo" && values[`${r.name}_type`]) out[r.name] = { type: values[`${r.name}_type`], id: values[`${r.name}_id`] };
     }
-    if (isNew && model.primaryKeyType === "TEXT" && values[pk]) payload[pk] = values[pk];
-    const res = await act(() => (isNew ? api.post(`/api/${model.name}`, payload) : api.patch(`/api/${model.name}/${record[pk]}`, payload)), isNew ? "Record created" : "Record updated");
-    setBusy(false);
-    if (res) onSaved();
+    if (isNew && model.primaryKeyType === "TEXT" && values[pk]) out[pk] = values[pk];
+    return out;
   };
+
+  const run = async (key: string, fn: () => Promise<any>, msg: string, close = true) => {
+    setBusy(key);
+    const res = await act(fn, msg);
+    setBusy(null);
+    if (res && close) onSaved();
+    return res;
+  };
+
+  /** Saves the form as a draft; returns the record id (new records get one here). */
+  const saveDraftFirst = async (): Promise<any> => {
+    if (isNew) {
+      const res = await api.post(`/api/${model.name}`, { ...payload(), _status: "draft" });
+      return res.data[pk];
+    }
+    await api.post(`/api/${model.name}/${id}/draft`, payload());
+    return id;
+  };
+
+  const save = () => run("save", () => (isNew ? api.post(`/api/${model.name}`, payload()) : api.patch(`/api/${model.name}/${id}`, payload())), isNew ? "Record created" : "Record updated");
+  const saveDraft = () => run("draft", saveDraftFirst, row._status === "published" ? "Changes saved as draft: the live version is unchanged" : "Draft saved");
+  const publish = () =>
+    run(
+      "publish",
+      async () => {
+        if (isNew) return api.post(`/api/${model.name}`, { ...payload(), _status: "published" });
+        const target = await saveDraftFirst();
+        return api.post(`/api/${model.name}/${target}/publish`, {});
+      },
+      "Published",
+    );
+  const schedule = (at: string) =>
+    run(
+      "schedule",
+      async () => {
+        const target = await saveDraftFirst();
+        return api.post(`/api/${model.name}/${target}/publish`, { at });
+      },
+      `Scheduled for ${fmtDate(at)}`,
+    );
+  const preview = async () => {
+    setBusy("preview");
+    // Open the tab now (popup blockers allow it inside the click), fill it once the link is ready.
+    const tab = window.open("about:blank", "_blank");
+    const res = await act(async () => {
+      const target = await saveDraftFirst();
+      return api.post(`/system/preview/${model.name}/${target}`, {});
+    });
+    setBusy(null);
+    if (res && tab) tab.location.href = res.url ?? res.apiUrl;
+    else tab?.close();
+    if (res && isNew) onSaved();
+    else if (res) load();
+  };
+
+  const status: string | undefined = model.drafts ? (isNew ? "draft" : row._status) : undefined;
+  const pending = !!row._draft;
+  const inReview = status === "in_review" || !!row._draft?.__review;
 
   return (
     <Modal isOpen onClose={onClose} size="4xl">
-      <ModalHeader>{isNew ? `New ${model.name}` : `${model.name} #${record[pk]}`}</ModalHeader>
+      <ModalHeader>
+        <span className="flex flex-wrap items-center gap-2">
+          {model.singleton ? model.name : isNew ? `New ${model.name}` : `${model.name} #${id}`}
+          {model.drafts && loaded && <StatusBadge row={isNew ? { _status: "draft" } : row} />}
+        </span>
+      </ModalHeader>
       <ModalBody>
         {!loaded ? (
           <div className="text-foreground-muted">Loading…</div>
         ) : (
-          <Tabs defaultValue="data" variant="enclosed">
-            <TabsList>
-              <TabsTrigger value="data">Data</TabsTrigger>
-              {model.i18n.enabled && !isNew && (
-                <TabsTrigger value="i18n">
-                  <span className="flex items-center gap-1.5">
-                    <Languages className="h-3.5 w-3.5" />
-                    Translations
-                  </span>
-                </TabsTrigger>
-              )}
-              {!isNew && model.revisions && (
-                <TabsTrigger value="history">
-                  <span className="flex items-center gap-1.5">
-                    <History className="h-3.5 w-3.5" />
-                    History
-                  </span>
-                </TabsTrigger>
-              )}
-            </TabsList>
-            <TabsContent value="data" keepMounted>
-              <div className="grid gap-4 pt-4 md:grid-cols-2">
-                {isNew && model.primaryKeyType === "TEXT" && <Input label={`${pk} (empty = UUID)`} value={values[pk] ?? ""} onChange={(v) => set(pk, v)} />}
-                {model.fields.filter((f) => !(isNew && f.type === "virtual")).map((f) => (
-                  <FieldInput key={f.name} f={f} value={values[f.name]} onChange={(v) => set(f.name, v)} />
-                ))}
-                {model.relations.map((r) =>
-                  r.type === "belongsTo" ? (
-                    <RelationSelect key={r.name} label={`${r.name} → ${r.target}${r.required ? " *" : ""}`} target={r.target!} value={values[r.foreignKey!]} onChange={(v) => set(r.foreignKey!, v)} />
-                  ) : r.type === "manyToMany" ? (
-                    <RelationSelect key={r.name} multiple label={`${r.name} ↔ ${r.target}`} target={r.target!} value={values[r.name]} onChange={(v) => set(r.name, v)} />
-                  ) : r.type === "morphTo" ? (
-                    <div key={r.name} className="grid grid-cols-2 gap-3">
-                      <Select label={`${r.name} · type`} options={[{ value: "", label: "—" }, ...(r.morphTypes ?? []).map((t) => ({ value: t, label: t }))]} value={values[`${r.name}_type`] ?? ""} onChange={(v) => set(`${r.name}_type`, v || null)} />
-                      <Input label={`${r.name} · id`} value={values[`${r.name}_id`] ?? ""} onChange={(v) => set(`${r.name}_id`, v)} />
-                    </div>
-                  ) : null,
-                )}
+          <div className="flex flex-col gap-3">
+            {blocked && (
+              <div className="flex flex-wrap items-center gap-3 rounded-control border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
+                <Lock className="h-4 w-4 shrink-0" />
+                <span className="flex-1">
+                  <strong>{lock.holder}</strong> is editing this record. Saving is off until they close it.
+                </span>
+                <Button size="xs" variant="secondary" onClick={lock.takeOver}>
+                  Take over
+                </Button>
               </div>
-            </TabsContent>
-            {model.i18n.enabled && !isNew && (
-              <TabsContent value="i18n">
-                <Translations model={model} id={record[pk]} />
-              </TabsContent>
             )}
-            {!isNew && (
-              <TabsContent value="history">
-                <Revisions model={model} id={record[pk]} current={values} onRolledBack={onSaved} />
-              </TabsContent>
+            {lock.tookOver && <div className="rounded-control border border-border bg-white/[0.03] px-3 py-2 text-sm text-foreground-muted">You took over the editing lock: the other editor can no longer save.</div>}
+            {model.drafts && !isNew && row._publish_at && (
+              <div className="flex flex-wrap items-center gap-3 rounded-control border border-accent/40 bg-accent/10 px-3 py-2 text-sm text-foreground">
+                <CalendarClock className="h-4 w-4 shrink-0" />
+                <span className="flex-1">Goes live {fmtDate(row._publish_at)}{pending || status !== "published" ? ", with the changes saved by then" : ""}.</span>
+                <Button size="xs" variant="secondary" isLoading={busy === "unschedule"} onClick={() => run("unschedule", () => api.del(`/api/${model.name}/${id}/schedule`), "Schedule cancelled", false).then((r) => r && load())}>
+                  Cancel schedule
+                </Button>
+              </div>
             )}
-          </Tabs>
+            {model.drafts && !isNew && status === "published" && pending && (
+              <div className="flex flex-wrap items-center gap-3 rounded-control border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground">
+                <span className="flex-1">{row._draft.__review ? "These changes are waiting for review." : "You are editing unpublished changes. The live version stays as it is until you publish."}</span>
+                <Button size="xs" variant="secondary" icon={<Undo2 className="h-3.5 w-3.5" />} isLoading={busy === "discard"} onClick={() => run("discard", () => api.del(`/api/${model.name}/${id}/draft`), "Changes discarded", false).then((r) => r && load())}>
+                  Discard changes
+                </Button>
+              </div>
+            )}
+            <Tabs defaultValue="data" variant="enclosed">
+              <TabsList>
+                <TabsTrigger value="data">Data</TabsTrigger>
+                {model.i18n.enabled && !isNew && (
+                  <TabsTrigger value="i18n">
+                    <span className="flex items-center gap-1.5">
+                      <Languages className="h-3.5 w-3.5" />
+                      Translations
+                    </span>
+                  </TabsTrigger>
+                )}
+                {!isNew && (
+                  <TabsTrigger value="comments">
+                    <span className="flex items-center gap-1.5">
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      Comments
+                    </span>
+                  </TabsTrigger>
+                )}
+                {!isNew && model.revisions && (
+                  <TabsTrigger value="history">
+                    <span className="flex items-center gap-1.5">
+                      <History className="h-3.5 w-3.5" />
+                      History
+                    </span>
+                  </TabsTrigger>
+                )}
+              </TabsList>
+              <TabsContent value="data" keepMounted>
+                <div className="grid gap-4 pt-4 md:grid-cols-2">
+                  {isNew && model.primaryKeyType === "TEXT" && <Input label={`${pk} (empty = UUID)`} value={values[pk] ?? ""} onChange={(v) => set(pk, v)} />}
+                  {model.fields
+                    .filter((f) => !(isNew && f.type === "virtual") && shown(f))
+                    .map((f) => (
+                      <FieldInput key={f.name} f={f} value={values[f.name]} onChange={(v) => set(f.name, v)} />
+                    ))}
+                  {model.relations.map((r) =>
+                    r.type === "belongsTo" ? (
+                      <RelationSelect key={r.name} label={`${r.name} → ${r.target}${r.required ? " *" : ""}`} target={r.target!} value={values[r.foreignKey!]} onChange={(v) => set(r.foreignKey!, v)} />
+                    ) : r.type === "manyToMany" ? (
+                      <RelationSelect key={r.name} multiple label={`${r.name} ↔ ${r.target}`} target={r.target!} value={values[r.name]} onChange={(v) => set(r.name, v)} />
+                    ) : r.type === "morphTo" ? (
+                      <div key={r.name} className="grid grid-cols-2 gap-3">
+                        <Select label={`${r.name} · type`} options={[{ value: "", label: "—" }, ...(r.morphTypes ?? []).map((t) => ({ value: t, label: t }))]} value={values[`${r.name}_type`] ?? ""} onChange={(v) => set(`${r.name}_type`, v || null)} />
+                        <Input label={`${r.name} · id`} value={values[`${r.name}_id`] ?? ""} onChange={(v) => set(`${r.name}_id`, v)} />
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+              </TabsContent>
+              {model.i18n.enabled && !isNew && (
+                <TabsContent value="i18n">
+                  <Translations model={model} id={id} />
+                </TabsContent>
+              )}
+              {!isNew && (
+                <TabsContent value="comments">
+                  <Comments model={model.name} id={id} />
+                </TabsContent>
+              )}
+              {!isNew && (
+                <TabsContent value="history">
+                  <Revisions model={model} id={id} current={values} onRolledBack={onSaved} />
+                </TabsContent>
+              )}
+            </Tabs>
+          </div>
         )}
       </ModalBody>
-      <ModalFooter>
-        {!isNew && (
-          <Button variant="danger" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>
-            Delete
-          </Button>
-        )}
+      <ModalFooter className="flex-wrap [&_button]:whitespace-nowrap">
+        <div className="mr-auto flex gap-2">
+          {!isNew && !model.singleton && (
+            <Button variant="danger" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)} disabled={blocked}>
+              Delete
+            </Button>
+          )}
+          {model.drafts && (
+            <Button variant="ghost" icon={<Eye className="h-4 w-4" />} onClick={preview} isLoading={busy === "preview"} disabled={blocked || !loaded}>
+              Preview
+            </Button>
+          )}
+        </div>
         <Button variant="secondary" onClick={onClose}>
-          Cancel
+          {model.drafts ? "Close" : "Cancel"}
         </Button>
-        <Button onClick={save} isLoading={busy}>
-          {isNew ? "Create" : "Save"}
-        </Button>
+        {!model.drafts ? (
+          <Button onClick={save} isLoading={busy === "save"} disabled={blocked || !loaded}>
+            {isNew ? "Create" : "Save"}
+          </Button>
+        ) : (
+          <>
+            {!isNew && inReview && (
+              <Button variant="secondary" icon={<Send className="h-4 w-4" />} onClick={() => setRequesting(true)} disabled={blocked}>
+                Request changes
+              </Button>
+            )}
+            {!isNew && status === "published" && !pending && (
+              <Button variant="secondary" isLoading={busy === "unpublish"} onClick={() => run("unpublish", () => api.post(`/api/${model.name}/${id}/unpublish`, {}), "Unpublished: back to draft", false).then((r) => r && load())} disabled={blocked}>
+                Unpublish
+              </Button>
+            )}
+            <Button variant="secondary" icon={<CalendarClock className="h-4 w-4" />} onClick={() => setScheduling(true)} disabled={blocked || !loaded}>
+              Schedule
+            </Button>
+            <Button variant="secondary" onClick={saveDraft} isLoading={busy === "draft"} disabled={blocked || !loaded}>
+              Save draft
+            </Button>
+            <Button icon={<Check className="h-4 w-4" />} onClick={publish} isLoading={busy === "publish"} disabled={blocked || !loaded}>
+              {inReview ? "Approve & publish" : status === "published" ? "Publish changes" : "Publish"}
+            </Button>
+          </>
+        )}
       </ModalFooter>
+      {scheduling && <ScheduleModal onClose={() => setScheduling(false)} onSchedule={(at) => (setScheduling(false), schedule(at))} current={row._publish_at} />}
+      {requesting && (
+        <RequestChangesModal
+          onClose={() => setRequesting(false)}
+          onSend={async (comment) => {
+            setRequesting(false);
+            await run("request", () => api.post(`/api/${model.name}/${id}/request-changes`, { comment }), "Sent back to the editor");
+          }}
+        />
+      )}
       <ConfirmModal
         isOpen={confirmDelete}
         onClose={() => setConfirmDelete(false)}
@@ -505,12 +764,161 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
         question={model.softDelete ? "The record is moved to the trash and can be restored." : "Deletion is permanent (a snapshot stays in the history)."}
         confirmLabel="Delete"
         onConfirm={async () => {
-          const ok = await act(() => api.del(`/api/${model.name}/${record[pk]}`), "Record deleted");
+          const ok = await act(() => api.del(`/api/${model.name}/${id}`), "Record deleted");
           setConfirmDelete(false);
           if (ok) onSaved();
         }}
       />
     </Modal>
+  );
+}
+
+/**
+ * Editing lock: taken when the record opens, renewed every 20 s, released on close. If someone else
+ * holds it the form is read-only until they leave or you take over.
+ */
+function useRecordLock(model: string, id: any) {
+  const [state, setState] = useState<"idle" | "held" | "held-by-other">("idle");
+  const [holder, setHolder] = useState<string>();
+  const [tookOver, setTookOver] = useState(false);
+  const acquire = async (force = false) => {
+    try {
+      const r = await api.post(`/system/locks/${model}/${encodeURIComponent(id)}`, { force });
+      if (r.locked) {
+        setState("held");
+        if (r.tookOver) setTookOver(true);
+      } else {
+        setState("held-by-other");
+        setHolder(r.holder?.email ?? "Someone");
+      }
+    } catch {
+      /* lock service unavailable: the API still refuses conflicting writes */
+    }
+  };
+  useEffect(() => {
+    if (id === undefined) return;
+    acquire();
+    const timer = setInterval(() => acquire(), 20_000);
+    const release = () => {
+      const s = session.get();
+      // keepalive: the release still goes out while the tab is closing or navigating away.
+      fetch(`${location.origin}/system/locks/${model}/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true, headers: s ? { authorization: `Bearer ${s.accessToken}` } : {} }).catch(() => {});
+    };
+    window.addEventListener("pagehide", release);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", release);
+      release();
+    };
+  }, [model, id]);
+  return { state, holder, tookOver, takeOver: () => acquire(true) };
+}
+
+function ScheduleModal({ onClose, onSchedule, current }: { onClose: () => void; onSchedule: (at: string) => void; current?: string | null }) {
+  const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  const [value, setValue] = useState(() => local(current ? new Date(current) : new Date(Date.now() + 3600_000)));
+  const at = value ? new Date(value) : null;
+  const future = !!at && at.getTime() > Date.now();
+  return (
+    <Modal isOpen onClose={onClose} size="md">
+      <ModalHeader>Schedule publication</ModalHeader>
+      <ModalBody>
+        <div className="flex flex-col gap-3">
+          <Input type="datetime-local" label="Publish on" value={value} onChange={setValue} error={value && !future ? "Pick a time in the future" : undefined} />
+          <div className="text-xs text-foreground-muted">The form is saved as a draft now. At that time the record goes live with its latest saved changes (checked every 30 seconds).</div>
+        </div>
+      </ModalBody>
+      <ModalFooter>
+        <Button variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button icon={<CalendarClock className="h-4 w-4" />} disabled={!future} onClick={() => at && onSchedule(at.toISOString())}>
+          Schedule
+        </Button>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function RequestChangesModal({ onClose, onSend }: { onClose: () => void; onSend: (comment: string) => void }) {
+  const [text, setText] = useState("");
+  return (
+    <Modal isOpen onClose={onClose} size="md">
+      <ModalHeader>Request changes</ModalHeader>
+      <ModalBody>
+        <Input as="textarea" rows={4} label="What needs to change" value={text} onChange={setText} autoFocus />
+      </ModalBody>
+      <ModalFooter>
+        <Button variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button icon={<Send className="h-4 w-4" />} disabled={!text.trim()} onClick={() => onSend(text.trim())}>
+          Send back
+        </Button>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function Comments({ model, id }: { model: string; id: any }) {
+  const { data, reload } = useAsync(() => api.get<any[]>(`/system/comments/${model}/${encodeURIComponent(id)}`), [id]);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const act = useAction();
+  const me = session.get()?.user.email;
+  return (
+    <div className="flex flex-col gap-3 pt-4">
+      {!data ? (
+        <div className="text-foreground-muted">Loading…</div>
+      ) : data.length === 0 ? (
+        <div className="text-sm text-foreground-muted">No comments yet.</div>
+      ) : (
+        data.map((c) => (
+          <div key={c.id} className={`rounded-control border px-3 py-2.5 ${c.kind === "review" ? "border-warning/30 bg-warning/5" : "border-border bg-white/[0.02]"} ${c.resolved ? "opacity-55" : ""}`}>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+              <span className="font-medium text-foreground">{c.author}</span>
+              {c.kind === "review" && (
+                <Badge size="sm" variant="warning">
+                  review
+                </Badge>
+              )}
+              <span>{fmtDate(c.created_at)}</span>
+              <span className="ml-auto flex gap-1">
+                <Button size="xs" variant="ghost" onClick={async () => (await act(() => api.patch(`/system/comments/${c.id}`, { resolved: !c.resolved }))) && reload()}>
+                  {c.resolved ? "Reopen" : "Resolve"}
+                </Button>
+                {c.author === me && (
+                  <Button size="xs" variant="ghost" aria-label="Delete comment" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.del(`/system/comments/${c.id}`))) && reload()} />
+                )}
+              </span>
+            </div>
+            <div className="mt-1 whitespace-pre-wrap text-sm text-foreground">{c.body}</div>
+          </div>
+        ))
+      )}
+      <div className="flex flex-col gap-2">
+        <Input as="textarea" rows={3} label="Add a comment" value={text} onChange={setText} placeholder="Notes for other editors…" />
+        <div>
+          <Button
+            size="sm"
+            icon={<MessageSquare className="h-4 w-4" />}
+            disabled={!text.trim()}
+            isLoading={busy}
+            onClick={async () => {
+              setBusy(true);
+              const ok = await act(() => api.post(`/system/comments/${model}/${encodeURIComponent(id)}`, { body: text.trim() }));
+              setBusy(false);
+              if (ok) {
+                setText("");
+                reload();
+              }
+            }}
+          >
+            Comment
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 

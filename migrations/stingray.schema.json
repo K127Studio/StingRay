@@ -1,7 +1,7 @@
 {
   "$schema": "https://stingray.dev/schema/v1.json",
   "version": 1,
-  "exportedAt": "2026-12-11T13:44:39.404Z",
+  "exportedAt": "2026-12-11T15:39:55.434Z",
   "env": "development",
   "models": [
     {
@@ -44,6 +44,16 @@
           "it"
         ],
         "defaultLocale": "en"
+      },
+      "drafts": false,
+      "workflow": {
+        "enabled": false,
+        "publishRoles": []
+      },
+      "singleton": false,
+      "search": {
+        "enabled": false,
+        "fields": []
       },
       "introspected": false
     },
@@ -89,6 +99,16 @@
         ],
         "defaultLocale": "en"
       },
+      "drafts": false,
+      "workflow": {
+        "enabled": false,
+        "publishRoles": []
+      },
+      "singleton": false,
+      "search": {
+        "enabled": false,
+        "fields": []
+      },
       "introspected": true
     },
     {
@@ -128,6 +148,16 @@
         ],
         "defaultLocale": "en"
       },
+      "drafts": false,
+      "workflow": {
+        "enabled": false,
+        "publishRoles": []
+      },
+      "singleton": false,
+      "search": {
+        "enabled": false,
+        "fields": []
+      },
       "introspected": true
     },
     {
@@ -165,6 +195,16 @@
           "it"
         ],
         "defaultLocale": "en"
+      },
+      "drafts": false,
+      "workflow": {
+        "enabled": false,
+        "publishRoles": []
+      },
+      "singleton": false,
+      "search": {
+        "enabled": false,
+        "fields": []
       },
       "introspected": false
     },
@@ -248,6 +288,16 @@
         ],
         "defaultLocale": "en"
       },
+      "drafts": false,
+      "workflow": {
+        "enabled": false,
+        "publishRoles": []
+      },
+      "singleton": false,
+      "search": {
+        "enabled": false,
+        "fields": []
+      },
       "introspected": false
     },
     {
@@ -294,6 +344,16 @@
           "it"
         ],
         "defaultLocale": "en"
+      },
+      "drafts": false,
+      "workflow": {
+        "enabled": false,
+        "publishRoles": []
+      },
+      "singleton": false,
+      "search": {
+        "enabled": false,
+        "fields": []
       },
       "introspected": false
     }

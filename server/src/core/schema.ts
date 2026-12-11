@@ -15,6 +15,7 @@ import {
   unstoreModel,
 } from "./registry.js";
 import { HttpError, IDENT, type ComponentDef, type FieldDef, type ModelDef, type RelationDef } from "./types.js";
+import { dropSearch, syncSearch } from "./search.js";
 
 /* ----------------------------------------------------------------- DDL */
 
@@ -43,7 +44,8 @@ function literal(value: unknown): string | null {
 function fieldColumn(f: FieldDef): string {
   let sql = `${q(f.name)} ${sqlType(f)}`;
   const def = literal(f.default);
-  if (f.required) sql += " NOT NULL";
+  // A conditional field may stay empty while its condition is false: required is checked by the app.
+  if (f.required && !f.condition) sql += " NOT NULL";
   if (f.unique) sql += " UNIQUE";
   if (def !== null) sql += ` DEFAULT ${def}`;
   if (f.type === "enum" && f.enumValues?.length) {
@@ -86,6 +88,13 @@ export function columnMap(model: ModelDef, pending?: Map<string, ModelDef>): Map
     cols.set("updated_at", `"updated_at" TEXT`);
   }
   if (model.softDelete) cols.set("deleted_at", `"deleted_at" TEXT`);
+  if (model.drafts) {
+    // Existing rows count as published when drafts are turned on; new records start as drafts (set by the app).
+    cols.set("_status", `"_status" TEXT NOT NULL DEFAULT 'published' CHECK ("_status" IN ('draft', 'in_review', 'published'))`);
+    cols.set("_published_at", `"_published_at" TEXT`);
+    cols.set("_publish_at", `"_publish_at" TEXT`);
+    cols.set("_draft", `"_draft" TEXT`);
+  }
   return cols;
 }
 
@@ -100,6 +109,7 @@ function indexSql(model: ModelDef): string[] {
     if (r.type === "morphTo") out.push(`CREATE INDEX IF NOT EXISTS ${q(`idx_${model.table}_${r.name}_morph`)} ON ${q(model.table)}(${q(`${r.name}_type`)}, ${q(`${r.name}_id`)})`);
   }
   if (model.softDelete) out.push(`CREATE INDEX IF NOT EXISTS ${q(`idx_${model.table}_deleted_at`)} ON ${q(model.table)}("deleted_at")`);
+  if (model.drafts) out.push(`CREATE INDEX IF NOT EXISTS ${q(`idx_${model.table}_status`)} ON ${q(model.table)}("_status", "_publish_at")`);
   return out;
 }
 
@@ -246,6 +256,7 @@ export function saveModel(input: Partial<ModelDef> & { name: string }, opts: { r
     const merged = normalizeModel({ ...prev!, ...next, fields: prev?.fields ?? next.fields, introspected: true, table: prev?.table ?? next.table });
     merged.relations = next.relations.filter((r) => r.type !== "belongsTo" || prev?.relations.some((p) => p.name === r.name));
     storeModel(merged);
+    syncSearch(merged);
     emitSchemaChange();
     return { model: merged, migration: null };
   }
@@ -267,6 +278,7 @@ export function saveModel(input: Partial<ModelDef> & { name: string }, opts: { r
     : plan.statements;
   execute(plan);
   storeModel(next);
+  syncSearch(next);
 
   // Optional inverse relations on targets (hasMany for belongsTo, manyToMany mirrored).
   if (opts.inverse) {
@@ -308,7 +320,10 @@ export function deleteModel(name: string, opts: { dropTable?: boolean } = {}) {
     if (other.relations.some((r) => r.target === name)) storeModel({ ...other, relations: other.relations.filter((r) => r.target !== name) });
   }
   unstoreModel(name);
+  dropSearch(name);
   run(`DELETE FROM _sr_translations WHERE model = ?`, [name]);
+  // Collaboration rows (the tables exist once the server has started at least once).
+  for (const t of ["_sr_comments", "_sr_locks"]) if (get(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, [t])) run(`DELETE FROM ${t} WHERE model = ?`, [name]);
   if (statements.length) recordMigration(`${stamp()}_drop_${name}`, statements);
   emitSchemaChange();
 }
@@ -351,6 +366,7 @@ export function applySchema(schema: { models: ModelDef[]; components?: Component
       // Join tables may target models created later: retry them after.
       execute({ statements: plan.statements.filter((s) => !s.startsWith("CREATE TABLE IF NOT EXISTS")), rebuild: plan.rebuild });
       storeModel(m);
+      syncSearch(m);
       if (changed.length) recordMigration(`${stamp()}_sync_${m.name}`, plan.statements);
     }
   };

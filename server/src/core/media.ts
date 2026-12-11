@@ -96,7 +96,8 @@ export function adapterFor(driver?: string): StorageAdapter {
 
 const MAX_SIZE = 50 * 1024 * 1024;
 
-export async function uploadMedia(file: File, alt?: string) {
+/** Reads a file and stores it under a new key: shared by upload and replace. */
+async function storeFile(file: File) {
   if (file.size > MAX_SIZE) throw new HttpError(413, "File too large (max 50 MB)");
   const buffer = Buffer.from(await file.arrayBuffer());
   const ext = extname(file.name).toLowerCase().replace(/[^.a-z0-9]/g, "");
@@ -105,20 +106,116 @@ export async function uploadMedia(file: File, alt?: string) {
   let height: number | null = null;
   if (file.type.startsWith("image/") && file.type !== "image/svg+xml") {
     try {
-      const meta = await sharp(buffer).metadata();
-      width = meta.width ?? null;
-      height = meta.height ?? null;
+      const meta = await sharp(buffer).rotate().metadata();
+      // EXIF-rotated photos: report the size they are shown at.
+      const swap = (meta.orientation ?? 1) >= 5;
+      width = (swap ? meta.height : meta.width) ?? null;
+      height = (swap ? meta.width : meta.height) ?? null;
     } catch {
       /* not decodable: stored as is */
     }
   }
   const adapter = adapterFor();
-  await adapter.put(key, buffer, file.type || "application/octet-stream");
+  const mime = file.type || "application/octet-stream";
+  await adapter.put(key, buffer, mime);
+  return { key, buffer, width, height, mime, driver: adapter.name };
+}
+
+function folderId(value: unknown): number | null {
+  if (value === null || value === undefined || value === "" || value === "root") return null;
+  const id = Number(value);
+  if (!get(`SELECT 1 FROM _sr_media_folders WHERE id = ?`, [id])) throw new HttpError(400, "Unknown folder");
+  return id;
+}
+
+export async function uploadMedia(file: File, alt?: string, folder?: unknown) {
+  const stored = await storeFile(file);
   const res = run(
-    `INSERT INTO _sr_media (filename, original_name, mime, size, width, height, driver, storage_key, alt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [key.split("/").pop(), file.name, file.type || "application/octet-stream", buffer.length, width, height, adapter.name, key, alt ?? null, now()],
+    `INSERT INTO _sr_media (filename, original_name, mime, size, width, height, driver, storage_key, alt, folder_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [stored.key.split("/").pop(), file.name, stored.mime, stored.buffer.length, stored.width, stored.height, stored.driver, stored.key, alt ?? null, folderId(folder), now(), now()],
   );
   return getMedia(Number(res.lastInsertRowid));
+}
+
+/** Swaps the file behind a media id: every record using it shows the new file, URLs keep working. */
+export async function replaceMedia(id: number, file: File) {
+  const old = getMedia(id);
+  const stored = await storeFile(file);
+  run(`UPDATE _sr_media SET filename = ?, original_name = ?, mime = ?, size = ?, width = ?, height = ?, driver = ?, storage_key = ?, updated_at = ? WHERE id = ?`, [
+    stored.key.split("/").pop(),
+    file.name,
+    stored.mime,
+    stored.buffer.length,
+    stored.width,
+    stored.height,
+    stored.driver,
+    stored.key,
+    now(),
+    id,
+  ]);
+  rmSync(resolve(config.mediaDir, ".cache", String(id)), { recursive: true, force: true });
+  await adapterFor(old.driver).delete(old.storage_key).catch((error) => console.warn("[stingray] old media file not removed:", (error as Error).message));
+  return getMedia(id);
+}
+
+export function updateMediaInfo(id: number, b: { alt?: string | null; title?: string | null; caption?: string | null; folderId?: unknown; focal?: { x: number; y: number } | null }) {
+  getMedia(id);
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const set = (col: string, v: unknown) => (sets.push(`${col} = ?`), params.push(v));
+  for (const k of ["alt", "title", "caption"] as const) if (b[k] !== undefined) set(k, b[k] === "" ? null : b[k]);
+  if (b.folderId !== undefined) set("folder_id", folderId(b.folderId));
+  if (b.focal !== undefined) {
+    const clamp = (n: unknown) => Math.min(Math.max(Number(n), 0), 1);
+    if (b.focal && (Number.isNaN(Number(b.focal.x)) || Number.isNaN(Number(b.focal.y)))) throw new HttpError(400, "focal needs x and y between 0 and 1");
+    set("focal_x", b.focal ? clamp(b.focal.x) : null);
+    set("focal_y", b.focal ? clamp(b.focal.y) : null);
+    // Crops depend on the focal point: drop the cached variants.
+    rmSync(resolve(config.mediaDir, ".cache", String(id)), { recursive: true, force: true });
+  }
+  if (!sets.length) return getMedia(id);
+  set("updated_at", now());
+  run(`UPDATE _sr_media SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
+  return getMedia(id);
+}
+
+/* ----------------------------------------------------------------- folders */
+
+export function listFolders() {
+  return all(`SELECT f.*, (SELECT COUNT(*) FROM _sr_media m WHERE m.folder_id = f.id) AS files FROM _sr_media_folders f ORDER BY f.name COLLATE NOCASE`);
+}
+
+export function createFolder(name: string, parent?: unknown) {
+  const clean = String(name ?? "").trim();
+  if (!clean || clean.length > 80) throw new HttpError(400, "Folder name: 1 to 80 characters");
+  const res = run(`INSERT INTO _sr_media_folders (name, parent_id, created_at) VALUES (?, ?, ?)`, [clean, folderId(parent), now()]);
+  return get(`SELECT * FROM _sr_media_folders WHERE id = ?`, [Number(res.lastInsertRowid)]);
+}
+
+export function updateFolder(id: number, b: { name?: string; parentId?: unknown }) {
+  if (!get(`SELECT 1 FROM _sr_media_folders WHERE id = ?`, [id])) throw new HttpError(404, "Folder not found");
+  if (b.name !== undefined) {
+    const clean = String(b.name).trim();
+    if (!clean || clean.length > 80) throw new HttpError(400, "Folder name: 1 to 80 characters");
+    run(`UPDATE _sr_media_folders SET name = ? WHERE id = ?`, [clean, id]);
+  }
+  if (b.parentId !== undefined) {
+    const parent = folderId(b.parentId);
+    // No cycles: the new parent cannot be the folder or one of its descendants.
+    for (let p = parent; p !== null; p = get<{ parent_id: number | null }>(`SELECT parent_id FROM _sr_media_folders WHERE id = ?`, [p])?.parent_id ?? null)
+      if (p === id) throw new HttpError(400, "A folder cannot go inside itself");
+    run(`UPDATE _sr_media_folders SET parent_id = ? WHERE id = ?`, [parent, id]);
+  }
+  return get(`SELECT * FROM _sr_media_folders WHERE id = ?`, [id]);
+}
+
+/** Deletes a folder; its files and subfolders move up to its parent, nothing is lost. */
+export function deleteFolder(id: number) {
+  const folder = get<{ parent_id: number | null }>(`SELECT parent_id FROM _sr_media_folders WHERE id = ?`, [id]);
+  if (!folder) throw new HttpError(404, "Folder not found");
+  run(`UPDATE _sr_media SET folder_id = ? WHERE folder_id = ?`, [folder.parent_id, id]);
+  run(`UPDATE _sr_media_folders SET parent_id = ? WHERE parent_id = ?`, [folder.parent_id, id]);
+  run(`DELETE FROM _sr_media_folders WHERE id = ?`, [id]);
 }
 
 export function getMedia(id: number) {
@@ -127,8 +224,24 @@ export function getMedia(id: number) {
   return { ...row, url: `/media/${row.id}/${encodeURIComponent(row.original_name)}` };
 }
 
-export function listMedia() {
-  return all(`SELECT * FROM _sr_media ORDER BY id DESC LIMIT 500`).map((row) => ({ ...row, url: `/media/${row.id}/${encodeURIComponent(row.original_name)}` }));
+/** folder: a folder id, "root" (no folder) or undefined (everything). */
+export function listMedia(folder?: string, search?: string) {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (folder === "root") where.push("folder_id IS NULL");
+  else if (folder) {
+    where.push("folder_id = ?");
+    params.push(Number(folder));
+  }
+  if (search?.trim()) {
+    where.push("(original_name LIKE ? OR alt LIKE ? OR title LIKE ?)");
+    const like = `%${search.trim()}%`;
+    params.push(like, like, like);
+  }
+  return all(`SELECT * FROM _sr_media${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT 500`, params).map((row) => ({
+    ...row,
+    url: `/media/${row.id}/${encodeURIComponent(row.original_name)}`,
+  }));
 }
 
 export async function deleteMedia(id: number) {
@@ -153,10 +266,23 @@ export async function readMedia(id: number, t: Transform) {
   if (!wantsTransform) return { body: await adapterFor(row.driver).get(row.storage_key), mime: row.mime };
   const clamp = (n?: number) => (n ? Math.min(Math.max(Math.round(n), 1), 4000) : undefined);
   const spec = { w: clamp(t.w), h: clamp(t.h), fit: t.fit ?? "cover", format: t.format, q: Math.min(Math.max(t.q ?? 80, 1), 100) };
-  const cacheFile = join(resolve(config.mediaDir), ".cache", String(id), `${spec.w ?? 0}x${spec.h ?? 0}_${spec.fit}_${spec.q}.${spec.format ?? "orig"}`);
+  // A cover crop with a focal point keeps that point in frame instead of the centre.
+  const focal = spec.fit === "cover" && spec.w && spec.h && row.focal_x !== null && row.focal_y !== null && row.width && row.height ? { x: row.focal_x as number, y: row.focal_y as number } : null;
+  const cacheFile = join(resolve(config.mediaDir), ".cache", String(id), `${spec.w ?? 0}x${spec.h ?? 0}_${spec.fit}_${spec.q}${focal ? `_f${focal.x.toFixed(3)}-${focal.y.toFixed(3)}` : ""}.${spec.format ?? "orig"}`);
   const mime = spec.format ? `image/${spec.format}` : row.mime;
   if (existsSync(cacheFile)) return { body: readFileSync(cacheFile), mime };
   let img = sharp(await adapterFor(row.driver).get(row.storage_key)).rotate();
+  if (focal) {
+    // Largest window with the target aspect ratio, centred on the focal point and kept inside the image.
+    const W = row.width as number;
+    const H = row.height as number;
+    const ratio = spec.w! / spec.h!;
+    const cw = Math.min(W, Math.round(H * ratio));
+    const ch = Math.min(H, Math.round(W / ratio));
+    const left = Math.round(Math.min(Math.max(focal.x * W - cw / 2, 0), W - cw));
+    const top = Math.round(Math.min(Math.max(focal.y * H - ch / 2, 0), H - ch));
+    img = sharp(await img.toBuffer()).extract({ left, top, width: cw, height: ch });
+  }
   if (spec.w || spec.h) img = img.resize({ width: spec.w, height: spec.h, fit: spec.fit, withoutEnlargement: true });
   if (spec.format) img = img.toFormat(spec.format, { quality: spec.q });
   const body = await img.toBuffer();

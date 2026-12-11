@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { createHmac, randomBytes } from "node:crypto";
 import { all, get, run, now } from "./db.js";
 
-export type DataEvent = "create" | "update" | "delete";
+export type DataEvent = "create" | "update" | "delete" | "publish" | "unpublish";
 
 export interface ChangeEvent {
   model: string;

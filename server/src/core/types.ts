@@ -11,7 +11,31 @@ export type FieldType =
   | "uuid"
   | "media"
   | "component"
-  | "virtual";
+  | "virtual"
+  /** Formatted text as a ProseMirror/Tiptap JSON document ({ type: "doc", content: [...] }). */
+  | "richtext";
+
+/** Checks applied on every write, after the type check. All optional. */
+export interface FieldValidation {
+  /** Numbers: smallest and largest value. */
+  min?: number;
+  max?: number;
+  /** Text: length in characters (rich text: of its plain text). */
+  minLength?: number;
+  maxLength?: number;
+  /** Text: JavaScript regular expression the whole value must match. */
+  pattern?: string;
+  format?: "email" | "url" | "slug";
+  /** Shown instead of the default error. */
+  message?: string;
+}
+
+/** Shows (and requires) the field only when another field of the record matches. */
+export interface FieldCondition {
+  field: string;
+  op: "eq" | "neq" | "in" | "truthy" | "falsy";
+  value?: unknown;
+}
 
 export interface FieldDef {
   name: string;
@@ -28,6 +52,9 @@ export interface FieldDef {
   /** For i18n models: this field has per-locale variants. */
   translatable?: boolean;
   description?: string;
+  validation?: FieldValidation;
+  /** Conditional field: hidden in the editor and not required while the condition is false. */
+  condition?: FieldCondition;
 }
 
 export type RelationType = "belongsTo" | "hasOne" | "hasMany" | "manyToMany" | "morphTo";
@@ -63,6 +90,16 @@ export interface ModelDef {
   realtime: boolean;
   cache: { enabled: boolean; ttl: number };
   i18n: { enabled: boolean; locales: string[]; defaultLocale: string };
+  /** Draft & publish: _status, _published_at, _publish_at (scheduled) and _draft (pending changes). */
+  drafts: boolean;
+  /** Review before publishing: only admins and these roles may publish; others submit for review. */
+  workflow: { enabled: boolean; publishRoles: string[] };
+  /** Site preview URL, e.g. https://example.com/blog/{slug}?preview={token}. {field} and {token} are filled in. */
+  previewUrl?: string;
+  /** At most one record (site settings, homepage, footer). */
+  singleton: boolean;
+  /** Full-text search (SQLite FTS5) on these fields: query with { search: "words" }. */
+  search: { enabled: boolean; fields: string[] };
   introspected?: boolean;
   description?: string;
   /** Per-model override of the global pagination settings; every key is optional (unset = inherit). */
@@ -116,7 +153,13 @@ export interface RequestContext {
   apiKey?: ApiKeyInfo;
   ip?: string;
   locale?: string;
+  /** Set by a valid preview token: drafts become readable for that one record. */
+  preview?: { model: string; id: string };
 }
+
+/** Columns Stingray adds to models with drafts on. */
+export const DRAFT_COLUMNS = ["_status", "_published_at", "_publish_at", "_draft"] as const;
+export type PublishStatus = "draft" | "in_review" | "published";
 
 export const SYSTEM_CTX: RequestContext = { kind: "system", role: "admin" };
 
