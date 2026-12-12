@@ -10,10 +10,13 @@ interface Settings {
   intervalHours: number;
   keep: number;
   destination: "local" | "storage";
+  content: Content;
 }
+type Content = "db" | "media" | "both";
 interface Backup {
   name: string;
   kind: "manual" | "auto" | "safety";
+  content: Content;
   destination: string;
   driver: string;
   size: number;
@@ -21,6 +24,18 @@ interface Backup {
 }
 
 const size = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
+const CONTENT_OPTIONS = [
+  { value: "db", label: "Database" },
+  { value: "media", label: "Media files" },
+  { value: "both", label: "Database + media" },
+];
+const CONTENT_LABEL: Record<Content, string> = { db: "database", media: "media", both: "database + media" };
+const RESTORE_TEXT: Record<Content, string> = {
+  db: "All content, schema, users and settings go back to that moment. Changes made since then are replaced.",
+  media: "Every file in the backup is written back over the current one with the same storage key. Files added later stay as they are; the database is not touched.",
+  both: "The database goes back to that moment and every file in the backup is written back. Changes made since then are replaced.",
+};
+
 const KIND: Record<Backup["kind"], { label: string; variant: any }> = {
   manual: { label: "manual", variant: "primary" },
   auto: { label: "automatic", variant: "neutral" },
@@ -33,9 +48,13 @@ export function BackupSettings() {
   const [busy, setBusy] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<Backup | null>(null);
   const [deleting, setDeleting] = useState<Backup | null>(null);
+  const [now, setNow] = useState<Content>("db");
   const act = useAction();
   useEffect(() => {
-    if (data && !s) setS(data.settings);
+    if (data && !s) {
+      setS(data.settings);
+      setNow(data.settings.content ?? "db");
+    }
   }, [data]);
 
   const saveSettings = async () => {
@@ -59,9 +78,10 @@ export function BackupSettings() {
         {s && (
           <div className="flex flex-col gap-5">
             <Switch checked={s.enabled} onChange={(v) => setS({ ...s, enabled: v })} label="Back up automatically" description="Checked every 5 minutes against the interval" />
-            <div className="grid gap-4 md:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
               <Input label="Every (hours)" type="number" min={1} value={String(s.intervalHours)} onChange={(v) => setS({ ...s, intervalHours: Number(v) })} disabled={!s.enabled} />
               <Input label="Keep (automatic backups)" type="number" min={1} value={String(s.keep)} onChange={(v) => setS({ ...s, keep: Number(v) })} disabled={!s.enabled} description="Older ones are deleted" />
+              <Select label="Back up" value={s.content ?? "db"} onChange={(v) => setS({ ...s, content: v as Content })} options={CONTENT_OPTIONS} />
               <Select
                 label="Store in"
                 value={s.destination}
@@ -80,9 +100,14 @@ export function BackupSettings() {
         title="Backups"
         subtitle="Restoring replaces every table with the backup's data. A safety backup of the current state is taken first."
         actions={
-          <Button size="sm" icon={<DatabaseBackup className="h-4 w-4" />} isLoading={busy === "create"} onClick={async () => (setBusy("create"), await act(() => api.post("/system/backups"), "Backup created"), setBusy(null), reload())}>
-            Back up now
-          </Button>
+          <div className="flex items-center gap-2">
+            <div className="w-44">
+              <Select size="sm" aria-label="What to back up" value={now} onChange={(v) => setNow(v as Content)} options={CONTENT_OPTIONS} />
+            </div>
+            <Button size="sm" icon={<DatabaseBackup className="h-4 w-4" />} isLoading={busy === "create"} onClick={async () => (setBusy("create"), await act(() => api.post("/system/backups", { content: now }), "Backup created"), setBusy(null), reload())}>
+              Back up now
+            </Button>
+          </div>
         }
       >
         <DataTable
@@ -102,6 +127,7 @@ export function BackupSettings() {
                 </Badge>
               ),
             },
+            { key: "content", header: "Contains", render: (b: Backup) => <span className="text-foreground">{CONTENT_LABEL[b.content ?? "db"]}</span> },
             { key: "size", header: "Size", render: (b: Backup) => <span className="tabular-nums">{size(b.size)}</span> },
             { key: "destination", header: "Where", render: (b: Backup) => <span className="text-foreground-muted">{b.destination === "local" ? "server disk" : `storage · ${b.driver}`}</span> },
             { key: "name", header: "File", render: (b: Backup) => <code className="text-xs text-foreground-muted">{b.name}</code> },
@@ -123,13 +149,15 @@ export function BackupSettings() {
         onClose={() => setRestoring(null)}
         tone="danger"
         title="Restore this backup?"
-        question={`All content, schema, users and settings go back to ${restoring ? fmtDate(restoring.created_at) : ""}. Changes made since then are replaced.`}
-        detail="A safety backup of the current state is taken first, so you can undo this by restoring it. Media files are not part of database backups. You may need to sign in again."
+        question={restoring ? `Backup of ${fmtDate(restoring.created_at)} (${CONTENT_LABEL[restoring.content ?? "db"]}). ${RESTORE_TEXT[restoring.content ?? "db"]}` : ""}
+        detail={`A safety backup of the current ${restoring ? CONTENT_LABEL[restoring.content ?? "db"] : ""} is taken first, so you can undo this by restoring it.${restoring?.content !== "media" ? " You may need to sign in again." : ""}`}
         confirmLabel="Restore"
         onConfirm={async () => {
           const r = await act(() => api.post(`/system/backups/${restoring!.name}/restore`), "Backup restored");
+          const reloadPage = restoring!.content !== "media";
           setRestoring(null);
-          if (r) window.location.reload();
+          if (r && reloadPage) window.location.reload();
+          else if (r) reload();
         }}
       />
       <ConfirmModal

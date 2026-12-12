@@ -39,9 +39,9 @@ export function ContentIndex() {
                       [m.fields.length, m.fields.length === 1 ? "field" : "fields"],
                       [m.relations.length, m.relations.length === 1 ? "relation" : "relations"],
                     ].map(([n, label]) => (
-                      <div key={label as string} className="rounded-lg border border-border bg-foreground/[0.03] px-3 py-2">
+                      <div key={label as string} className="px-3 py-2 flex flex-col items-center">
                         <div className="font-display text-lg leading-none font-semibold text-foreground">{n}</div>
-                        <div className="mt-1 text-xs text-foreground-muted">{label}</div>
+                        <div className="mt-1 text-md text-foreground-muted">{label}</div>
                       </div>
                     ))}
                   </div>
@@ -942,9 +942,16 @@ function Translations({ model, id }: { model: ModelDef; id: any }) {
         ))}
         <span className="text-xs text-foreground-muted">Empty = falls back to {model.i18n.defaultLocale}</span>
       </div>
-      {fields.map((f) => (
-        <Input key={f.name} as={f.type === "text" ? "textarea" : "input"} rows={3} label={`${f.name} (${locale})`} value={draft[f.name] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
-      ))}
+      {fields.map((f) =>
+        f.type === "richtext" ? (
+          // key includes the locale: switching language loads that translation into a fresh editor.
+          <RichTextEditor key={`${f.name}:${locale}`} label={`${f.name} (${locale})`} value={draft[f.name] ?? null} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
+        ) : f.type === "json" ? (
+          <JsonField key={`${f.name}:${locale}:${data ? "loaded" : "loading"}`} label={`${f.name} (${locale})`} value={draft[f.name] ?? null} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
+        ) : (
+          <Input key={f.name} as={f.type === "text" ? "textarea" : "input"} rows={3} label={`${f.name} (${locale})`} value={draft[f.name] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
+        ),
+      )}
       <div>
         <Button size="sm" onClick={async () => (await act(() => api.patch(`/api/${model.name}/${id}`, { _translations: { [locale]: draft } }), "Translation saved")) && reload()}>
           Save translation

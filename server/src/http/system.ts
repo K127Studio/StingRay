@@ -212,7 +212,7 @@ export const systemRoutes = new Hono<AppEnv>()
       b.name,
       b.url,
       b.model,
-      b.events ?? ["create", "update", "delete"],
+      b.events ?? ["create", "update", "delete", "publish", "unpublish"],
       b.secret || newWebhookSecret(),
       now(),
     ]);
@@ -314,16 +314,19 @@ export const systemRoutes = new Hono<AppEnv>()
   /* ---------- backups */
   .get("/backups", (c) => c.json({ settings: loadBackupSettings(), backups: listBackups() }))
   .put("/backups/settings", async (c) => c.json(saveBackupSettings(await body(c))))
-  .post("/backups", async (c) => c.json(await createBackup("manual"), 201))
+  .post("/backups", async (c) => {
+    const b = await body(c).catch(() => ({}));
+    return c.json(await createBackup("manual", b?.content), 201);
+  })
   .get("/backups/:name/download", async (c) => {
     const bytes = await readBackup(c.req.param("name"));
-    c.header("content-type", "application/vnd.sqlite3");
+    c.header("content-type", c.req.param("name").endsWith(".tar.gz") ? "application/gzip" : "application/vnd.sqlite3");
     c.header("content-disposition", `attachment; filename="${c.req.param("name")}"`);
     return c.body(new Uint8Array(bytes));
   })
   .post("/backups/:name/restore", async (c) => {
     const result = await restoreBackup(c.req.param("name"));
-    audit("BACKUP_RESTORED", { name: c.req.param("name"), safetyBackup: result.safetyBackup }, auditMeta(c));
+    audit("BACKUP_RESTORED", { name: c.req.param("name"), content: result.content, files: result.files, safetyBackup: result.safetyBackup }, auditMeta(c));
     return c.json(result);
   })
   .delete("/backups/:name", async (c) => {

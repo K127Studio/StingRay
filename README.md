@@ -14,6 +14,83 @@ npm run dev
 
 The admin panel is at http://localhost:4000/admin/, the API at http://localhost:4000 (`/openapi.json`, `/graphql`).
 
+## Features
+
+Each one is turned on per model in the admin's schema builder (Schema → model → *Publishing & search*, or a field's *Rules*), unless noted.
+
+### Drafts, publishing and approval
+
+With **Drafts & publishing** on, a record is `draft`, `in_review` or `published` (column `_status`). The public API and anyone who is not an admin only see published records. Editing a published record keeps the changes aside, in `_draft`, until they are published, so the live version never shows half-done work.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/:model/:id/draft` | Save changes as a draft |
+| `DELETE /api/:model/:id/draft` | Discard the pending changes |
+| `POST /api/:model/:id/publish` | Publish now, or `{ "at": "2027-01-01T09:00:00Z" }` to schedule (checked every 30 s) |
+| `POST /api/:model/:id/unpublish` | Back to draft |
+| `DELETE /api/:model/:id/schedule` | Cancel a scheduled publication |
+| `POST /api/:model/:id/submit` | Submit for review (`{ "note": "…" }`) |
+| `POST /api/:model/:id/request-changes` | Send back to the editor (`{ "comment": "…" }`) |
+
+With **Approval workflow** on, only admins and the roles listed under *Who can publish* can publish; other roles with update access save drafts and submit them. The same actions exist as GraphQL mutations (`saveDraft_posts`, `publish_posts(id, at)`, `unpublish_posts`, `cancelSchedule_posts`, `submit_posts`, `requestChanges_posts`) and as SDK methods (`saveDraft`, `publish`, `unpublish`, `cancelSchedule`, `submitForReview`, `requestChanges`). Publishing emits `publish` / `unpublish` events to webhooks, realtime and automations.
+
+The admin's **Review** page lists what is waiting for approval and what is scheduled.
+
+### Preview
+
+Give the model a **Preview URL**, the page of your site that shows a record, for example `https://example.com/blog/{slug}?preview={token}`. `{field}` takes a value of the record and `{token}` a signed token valid one hour. The admin's *Preview* button saves the draft and opens that URL; your page then loads the record with its pending changes:
+
+```
+GET /preview/posts/42?token=…&richText=html
+```
+
+### Rich text
+
+The **Rich text** field type stores a ProseMirror/Tiptap JSON document (`{ "type": "doc", "content": [...] }`) and is edited in the admin with a toolbar (headings, lists, quotes, code, links, images from the media library). Queries return the JSON; add `"richText": "html"` to the query payload (or the GraphQL argument) for sanitized HTML. Unknown node types and unsafe links (`javascript:` and the like) are refused when saving.
+
+### Full-text search
+
+**Full-text search** keeps an SQLite FTS5 index of the chosen text, rich text and enum fields, translations included. Every word must appear, as a prefix; without `orderBy`, the best matches come first.
+
+```json
+POST /api/posts/query
+{ "search": "manta ray", "limit": 10 }
+```
+
+### Validation and conditional fields
+
+A field's **Rules** set limits checked by the API on every write: `min` / `max` for numbers, `minLength` / `maxLength`, `format` (`email`, `url`, `slug`) and `pattern` (a regular expression the whole value must match) for text, with an optional custom error message.
+
+*Show only when* makes a field conditional: `event_date` shown only when `kind` equals `event`. The admin hides the field while the condition is false, and a required conditional field is only required while its condition holds.
+
+### Singletons
+
+A **Singleton** model has one record, for site settings or a home page: `GET /api/:model/single` and `PUT /api/:model/single` (creates it the first time). GraphQL: `site_single` and `upsert_site`. SDK: `getSingle`, `putSingle`.
+
+### Media library
+
+Folders (nested), title, alt text and caption on every file, a **focal point** (click the image) that `fit=cover` crops keep in frame (`/media/12/photo.jpg?w=600&h=600&fit=cover`), and *Replace file*, which keeps the media id so every record using it shows the new file.
+
+### Invitations
+
+*Roles & users → Invite* creates the user without a password and emails a link, valid seven days, to `/admin/accept-invite` where they choose one. Without email configured, the admin gets the link to pass on.
+
+### Backups
+
+*Settings → Backups* backs up the **database**, the **media files**, or **both**: on a schedule (every N hours, keeping the last N) or on demand, on the server disk (`data/backups`) or in the media storage (S3 / R2). A database backup is a consistent copy of the SQLite file, taken while the API runs. A backup with media is a `.tar.gz` with `manifest.json`, `stingray.db` (when included) and every file under `media/`, read from whichever storage driver holds it. Restoring takes a safety backup of the same content first.
+
+### Automations
+
+*Automations* runs actions when a record is created, updated, deleted, published or unpublished (optionally only when a filter matches, with `_changed` for changed fields), on a schedule, or by hand. Actions run in order: send an email, call a webhook, update the record, create a record, publish, write to the run log. Text supports `{{record.title}}`, `{{previous.status}}`, `{{event}}`, `{{model}}`, `{{id}}` and `{{now}}`. Every run is logged.
+
+### Collaboration
+
+Opening a record in the admin takes an editing lock (renewed every 20 s): another admin sees who is editing and can take over, and the API refuses their writes meanwhile (HTTP 423). Every record has a *Comments* tab; review notes from the approval workflow appear there too.
+
+### Webhooks
+
+Webhooks receive `create`, `update`, `delete`, `publish` and `unpublish`. A webhook that listens to `update` and has not chosen `publish` or `unpublish` also receives them, so existing webhooks see publications, including scheduled ones.
+
 ## CLI
 
 The `stingray-cms` package installs the `stingray` command. Run it from the project folder.

@@ -22,7 +22,21 @@ import {
 } from "graphql";
 import { all, q } from "../core/db.js";
 import { stableStringify } from "../core/cache.js";
-import { bulkCreate, createRecord, deleteRecord, updateRecord } from "../core/mutations.js";
+import {
+  bulkCreate,
+  cancelSchedule,
+  createRecord,
+  deleteRecord,
+  discardDraft,
+  publishRecord,
+  requestChanges,
+  saveDraft,
+  singletonId,
+  submitForReview,
+  unpublishRecord,
+  updateRecord,
+  upsertSingleton,
+} from "../core/mutations.js";
 import { findOne, query, selectMany } from "../core/query.js";
 import { getModel, listModels, onSchemaChange } from "../core/registry.js";
 import { effectivePagination } from "../core/pagination.js";
@@ -270,6 +284,45 @@ function build(): GraphQLSchema {
       args: { items: { type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(Insert))) } },
       resolve: (_, a, g) => bulkCreate(g.ctx, m.name, a.items.map(plain)),
     };
+    if (m.singleton) {
+      queryFields[`${m.name}_single`] = {
+        type: T,
+        description: "The single record of this model (null before it is created)",
+        args: { locale: { type: GraphQLString } },
+        resolve: (_, a, g) => {
+          const id = singletonId(m);
+          return id === null ? null : findOne(g.ctx, m.name, id, { locale: a.locale });
+        },
+      };
+      mutationFields[`upsert_${m.name}`] = { type: T, description: "Create or update the single record", args: { data: { type: new GraphQLNonNull(SetInput) } }, resolve: (_, a, g) => upsertSingleton(g.ctx, m.name, plain(a.data)) };
+    }
+    if (m.drafts) {
+      const id = { id: { type: new GraphQLNonNull(GraphQLID) } };
+      mutationFields[`saveDraft_${m.name}`] = {
+        type: T,
+        description: "Save changes as a draft: a published record keeps its live values until publish",
+        args: { ...id, data: { type: new GraphQLNonNull(SetInput) } },
+        resolve: (_, a, g) => saveDraft(g.ctx, m.name, a.id, plain(a.data)),
+      };
+      mutationFields[`discardDraft_${m.name}`] = { type: T, description: "Drop the pending changes of a published record", args: id, resolve: (_, a, g) => discardDraft(g.ctx, m.name, a.id) };
+      mutationFields[`publish_${m.name}`] = {
+        type: T,
+        description: "Publish now (applying any pending draft), or schedule with at (ISO date-time in the future)",
+        args: { ...id, at: { type: GraphQLString } },
+        resolve: (_, a, g) => publishRecord(g.ctx, m.name, a.id, { at: a.at ?? null }),
+      };
+      mutationFields[`unpublish_${m.name}`] = { type: T, description: "Back to draft, hidden from the public API", args: id, resolve: (_, a, g) => unpublishRecord(g.ctx, m.name, a.id) };
+      mutationFields[`cancelSchedule_${m.name}`] = { type: T, description: "Cancel a scheduled publication", args: id, resolve: (_, a, g) => cancelSchedule(g.ctx, m.name, a.id) };
+      if (m.workflow.enabled) {
+        mutationFields[`submit_${m.name}`] = { type: T, description: "Submit for review", args: { ...id, note: { type: GraphQLString } }, resolve: (_, a, g) => submitForReview(g.ctx, m.name, a.id, a.note ?? undefined) };
+        mutationFields[`requestChanges_${m.name}`] = {
+          type: T,
+          description: "Send back to the editor (approvers only)",
+          args: { ...id, comment: { type: new GraphQLNonNull(GraphQLString) } },
+          resolve: (_, a, g) => requestChanges(g.ctx, m.name, a.id, a.comment),
+        };
+      }
+    }
   }
   if (!models.length) queryFields._status = { type: GraphQLString, resolve: () => "No models yet: create one in the schema builder." };
 

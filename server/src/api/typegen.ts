@@ -93,6 +93,10 @@ export interface QueryPayload<T> {
   /** Request meta.total on models that count "onRequest". */
   count?: boolean;
   locale?: string;
+  /** Full-text search (models with search on): every word must appear, as a prefix. */
+  search?: string;
+  /** Rich text fields as JSON documents (default) or sanitized HTML. */
+  richText?: "json" | "html";
 }
 export interface QueryResult<T> {
   data: T[];
@@ -162,14 +166,55 @@ export class StingrayClient {
   bulkDelete<M extends ModelName>(model: M, body: { where?: Where<StingrayModels[M]["row"]>; ids?: (string | number)[] }) {
     return this.request<{ data: { deleted: number } }>("POST", "/api/" + model + "/bulkDelete", body);
   }
+  /* ---------- singletons */
+  async getSingle<M extends ModelName>(model: M) {
+    return (await this.request<{ data: StingrayModels[M]["row"] | null }>("GET", "/api/" + model + "/single")).data;
+  }
+  async putSingle<M extends ModelName>(model: M, data: StingrayModels[M]["input"]) {
+    return (await this.request<{ data: StingrayModels[M]["row"] }>("PUT", "/api/" + model + "/single", data)).data;
+  }
+
+  /* ---------- drafts and publishing (models with drafts on) */
+  private async action<M extends ModelName>(method: string, model: M, id: string | number, action: string, body?: unknown) {
+    return (await this.request<{ data: StingrayModels[M]["row"] }>(method, "/api/" + model + "/" + encodeURIComponent(String(id)) + "/" + action, body)).data;
+  }
+  /** Save changes as a draft: a published record keeps its live values until publish. */
+  saveDraft<M extends ModelName>(model: M, id: string | number, data: StingrayModels[M]["input"]) {
+    return this.action("POST", model, id, "draft", data);
+  }
+  discardDraft<M extends ModelName>(model: M, id: string | number) {
+    return this.action("DELETE", model, id, "draft");
+  }
+  /** Publish now, or schedule with at (a future date). */
+  publish<M extends ModelName>(model: M, id: string | number, options: { at?: string | Date } = {}) {
+    return this.action("POST", model, id, "publish", { at: options.at instanceof Date ? options.at.toISOString() : options.at });
+  }
+  unpublish<M extends ModelName>(model: M, id: string | number) {
+    return this.action("POST", model, id, "unpublish", {});
+  }
+  cancelSchedule<M extends ModelName>(model: M, id: string | number) {
+    return this.action("DELETE", model, id, "schedule");
+  }
+  submitForReview<M extends ModelName>(model: M, id: string | number, note?: string) {
+    return this.action("POST", model, id, "submit", { note });
+  }
+  requestChanges<M extends ModelName>(model: M, id: string | number, comment: string) {
+    return this.action("POST", model, id, "request-changes", { comment });
+  }
+  /** A record with its pending changes, for your site's preview page (token from the preview link). */
+  async preview<M extends ModelName>(model: M, id: string | number, token: string, options: { locale?: string; richText?: "json" | "html" } = {}) {
+    const params = new URLSearchParams({ token, ...(options.locale ? { locale: options.locale } : {}), ...(options.richText ? { richText: options.richText } : {}) });
+    return (await this.request<{ data: StingrayModels[M]["row"] & { _preview: true; _pendingChanges: boolean } }>("GET", "/preview/" + model + "/" + encodeURIComponent(String(id)) + "?" + params)).data;
+  }
+
   graphql<T = any>(query: string, variables?: Record<string, unknown>) {
     return this.request<{ data?: T; errors?: { message: string }[] }>("POST", "/graphql", { query, variables });
   }
   login(email: string, password: string) {
     return this.request<{ accessToken: string; refreshToken: string; expiresIn: number; user: { id: number; email: string; role: string } }>("POST", "/auth/login", { email, password });
   }
-  /** Server-Sent Events: create/update/delete on the given models. Returns an unsubscribe function. */
-  subscribe(models: ModelName[], onEvent: (e: { model: string; event: "create" | "update" | "delete"; id: unknown; record: unknown }) => void, token?: string) {
+  /** Server-Sent Events: create/update/delete/publish/unpublish on the given models. Returns an unsubscribe function. */
+  subscribe(models: ModelName[], onEvent: (e: { model: string; event: "create" | "update" | "delete" | "publish" | "unpublish"; id: unknown; record: unknown }) => void, token?: string) {
     const url = new URL(this.options.baseUrl.replace(/\\/$/, "") + "/realtime");
     url.searchParams.set("models", models.join(","));
     if (token) url.searchParams.set("access_token", token);

@@ -21,6 +21,8 @@ export interface Appearance {
   radius: "default" | "sharp" | "rounded";
   /** Page background as GranularBgColorPicker classes (dark mode); "" = theme. */
   background: string;
+  /** The corner manta swims and glows while the admin saves or loads (the logo turns on hover regardless). */
+  animateStingray: boolean;
 }
 
 /** Dark Glass values, shown as placeholders and used for "reset". */
@@ -44,6 +46,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   glow: { enabled: true, colors: ["#6366f133", "#ec48991a", "#0ea5e91a"] },
   radius: "default",
   background: "",
+  animateStingray: true,
 };
 
 const TOKEN: Record<ColorKey, string> = {
@@ -135,11 +138,13 @@ function useGoogleFonts(fonts: FontChoice[]) {
 
 interface Ctx {
   saved: Appearance;
+  /** What the admin shows now: unsaved edits, else the saved settings. */
+  active: Appearance;
   /** Unsaved edits shown live; null when none. */
   setPreview: (a: Appearance | null) => void;
   reload: () => Promise<void>;
 }
-const AppearanceContext = createContext<Ctx>({ saved: DEFAULT_APPEARANCE, setPreview: () => {}, reload: async () => {} });
+const AppearanceContext = createContext<Ctx>({ saved: DEFAULT_APPEARANCE, active: DEFAULT_APPEARANCE, setPreview: () => {}, reload: async () => {} });
 export const useAppearance = () => useContext(AppearanceContext);
 
 export function AppearanceProvider({ children, labels, Link }: { children: ReactNode; labels: any; Link: any }) {
@@ -160,7 +165,7 @@ export function AppearanceProvider({ children, labels, Link }: { children: React
   useGoogleFonts([active.primaryFont, active.secondaryFont]);
   const overrides = useMemo(() => ({ tokens: tokensFor(active) as any }), [active]);
   return (
-    <AppearanceContext.Provider value={{ saved, setPreview, reload }}>
+    <AppearanceContext.Provider value={{ saved, active, setPreview, reload }}>
       <UIProvider theme={glass} mode="dark" isPage Link={Link} labels={labels} overrides={overrides}>
         {children}
       </UIProvider>

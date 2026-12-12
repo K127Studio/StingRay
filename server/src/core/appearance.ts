@@ -28,6 +28,8 @@ export interface Appearance {
   radius: "default" | "sharp" | "rounded";
   /** Page background from the Dem UI GranularBgColorPicker (dark mode classes: solid or gradient); "" = theme. */
   background: string;
+  /** The corner manta swims and glows while the admin saves or loads. */
+  animateStingray: boolean;
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -37,6 +39,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   glow: { enabled: true, colors: ["#6366f133", "#ec48991a", "#0ea5e91a"] },
   radius: "default",
   background: "",
+  animateStingray: true,
 };
 
 /** #rgb, #rrggbb, or #rrggbbaa when the picker set an opacity. */
@@ -69,6 +72,7 @@ export function loadAppearance(): Appearance {
     glow: { enabled: s.glow?.enabled !== false, colors: legacyGlow(s.glow) },
     radius: s.radius ?? DEFAULT_APPEARANCE.radius,
     background: s.background ?? "",
+    animateStingray: s.animateStingray !== false,
   };
 }
 
@@ -106,6 +110,7 @@ export function saveAppearance(input: Partial<Appearance>) {
       if (!BG_CLASSES.test(v)) throw new HttpError(400, "Background: unexpected characters");
       return v;
     })(),
+    animateStingray: input.animateStingray !== false,
   };
   setSetting("appearance", next);
   return next;

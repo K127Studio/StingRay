@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createHmac, randomBytes } from "node:crypto";
+import { wantsEvent } from "./eventmatch.js";
 import { all, get, run, now } from "./db.js";
 
 export type DataEvent = "create" | "update" | "delete" | "publish" | "unpublish";
@@ -40,7 +41,7 @@ function enqueueWebhooks(change: ChangeEvent) {
   const hooks = all<WebhookRow>(`SELECT * FROM _sr_webhooks WHERE enabled = 1 AND (model = ? OR model = '*')`, [change.model]);
   for (const hook of hooks) {
     const events: string[] = JSON.parse(hook.events);
-    if (!events.includes(change.event)) continue;
+    if (!wantsEvent(events, change.event)) continue;
     const payload = { event: `${change.model}.${change.event}`, model: change.model, id: change.id, data: change.record, previous: change.previous ?? null, timestamp: change.at };
     run(
       `INSERT INTO _sr_webhook_deliveries (webhook_id, event, model, payload, status, next_attempt_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,

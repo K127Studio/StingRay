@@ -156,7 +156,7 @@ export function AppearanceSettings() {
 
       <Panel title="Background and shape" subtitle="Page background (solid or gradient), the blurred glow on top of it, and how round the corners are">
         <div className="flex flex-col gap-5">
-          <div className="grid items-start gap-4 sm:grid-cols-3">
+          <div className="grid items-start gap-4 sm:grid-cols-3 mb-4">
             <div className="flex min-w-0 flex-col gap-1.5">
               <GranularBgColorPicker label="Page background" palette={PALETTE} themeMode="dark" value={a.background} onChange={(v) => setA({ ...a, background: v })} />
               <div className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
@@ -178,6 +178,13 @@ export function AppearanceSettings() {
               ]}
               onChange={(v) => setA({ ...a, radius: v as Appearance["radius"] })}
             />
+            {/* Laid out like the fields beside it: label, a control-high row, a helper line. */}
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-sm font-medium text-foreground">Stingray</span>
+              <div className="flex h-(--ui-control-md) items-center rounded-control border border-border bg-white/[0.02] px-3">
+                <Switch size="sm" checked={a.animateStingray !== false} onChange={(v) => setA({ ...a, animateStingray: v })} label="Animate on save and load" />
+              </div>
+            </div>
           </div>
           <Switch checked={a.glow.enabled} onChange={(v) => setA({ ...a, glow: { ...a.glow, enabled: v } })} label="Background glow" />
           {a.glow.enabled && (

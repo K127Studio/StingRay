@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { onLoadingChange } from "../lib/api";
+import { useAppearance } from "../lib/appearance";
 import { LOGO_COLORS } from "./Logo";
 
 /**
@@ -65,7 +66,10 @@ function useBusy(minMs = 900) {
 }
 
 export function MantaOverlay() {
-  const busy = useBusy();
+  // Appearance → "Animate stingray" off: the manta stays still and dim during saves and loads.
+  const animate = useAppearance().active.animateStingray !== false;
+  const loading = useBusy();
+  const busy = animate && loading;
   const pathRef = useRef<SVGPathElement>(null);
   const gid = `manta-${useId().replace(/:/g, "")}`;
 

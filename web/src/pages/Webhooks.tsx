@@ -7,7 +7,10 @@ import { useSchema } from "../App";
 import { api } from "../lib/api";
 import { Code, Empty, fmtDate, Panel, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
 
-const EVENTS = ["create", "update", "delete"];
+const EVENTS = ["create", "update", "delete", "publish", "unpublish"];
+/** Same rule as the server: a webhook on "update" that never chose publish/unpublish also gets them. */
+const effective = (events: string[]) =>
+  events.includes("update") && !events.includes("publish") && !events.includes("unpublish") ? [...events, "publish", "unpublish"] : events;
 
 export function WebhooksPage() {
   const { data: hooks, reload } = useAsync(() => api.get<any[]>("/system/webhooks"), []);
@@ -41,7 +44,7 @@ export function WebhooksPage() {
               <div className="mt-1 truncate text-xs text-foreground-muted">{h.url}</div>
               <div className="mt-3 flex flex-wrap gap-1">
                 <Badge size="sm" variant="primary">{h.model}</Badge>
-                {h.events.map((e: string) => (
+                {effective(h.events).map((e: string) => (
                   <Badge key={e} size="sm">{e}</Badge>
                 ))}
               </div>
@@ -72,8 +75,9 @@ export function WebhooksPage() {
               <Switch checked={current.enabled} onChange={async (v) => (await act(() => api.patch(`/system/webhooks/${current.id}`, { enabled: v }))) && reload()} label="Enabled" />
               <div className="flex flex-wrap gap-4">
                 {EVENTS.map((e) => (
-                  <Checkbox key={e} label={e} checked={current.events.includes(e)} onChange={async (v) => {
-                    const events = v ? [...current.events, e] : current.events.filter((x: string) => x !== e);
+                  <Checkbox key={e} label={e} checked={effective(current.events).includes(e)} onChange={async (v) => {
+                    const now = effective(current.events);
+                    const events = v ? [...now, e] : now.filter((x: string) => x !== e);
                     (await act(() => api.patch(`/system/webhooks/${current.id}`, { events }))) && reload();
                   }} />
                 ))}

@@ -148,7 +148,7 @@ export function App() {
     { name: "Review", href: "/review", icon: ClipboardCheck },
     { name: "Schema", href: "/schema", icon: Boxes },
     { name: "API Explorer", href: "/explorer", icon: Code2 },
-    { name: "Roles & users", href: "/access", icon: ShieldCheck },
+    { name: "Roles & Users", href: "/access", icon: ShieldCheck },
     { name: "API Keys", href: "/api-keys", icon: KeyRound },
     { name: "Webhooks", href: "/webhooks", icon: Webhook },
     { name: "Automations", href: "/automations", icon: Workflow },
