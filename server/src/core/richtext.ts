@@ -44,7 +44,7 @@ function check(node: unknown, path: string, depth: number) {
   if (!ALLOWED.has(n.type)) throw new HttpError(400, `Field "${path}": unsupported rich text node "${n.type}"`);
   if (n.type === "text" && typeof n.text !== "string") throw new HttpError(400, `Field "${path}": text node without text`);
   if (n.type === "image" && !/^(https?:\/\/|\/media\/)/.test(String(n.attrs?.src ?? ""))) throw new HttpError(400, `Field "${path}": image needs an http(s) or /media/ src`);
-  for (const m of n.marks ?? []) if (m.type === "link" && !/^(https?:|mailto:|\/|#)/.test(String(m.attrs?.href ?? ""))) throw new HttpError(400, `Field "${path}": unsafe link`);
+  for (const m of n.marks ?? []) if (m.type === "link" && !/^(https?:|mailto:|\/(?![\/\\])|#)/.test(String(m.attrs?.href ?? ""))) throw new HttpError(400, `Field "${path}": unsafe link`);
   if (n.content !== undefined) {
     if (!Array.isArray(n.content)) throw new HttpError(400, `Field "${path}": content must be an array`);
     for (const c of n.content) check(c, path, depth + 1);

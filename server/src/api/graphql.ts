@@ -12,14 +12,22 @@ import {
   GraphQLScalarType,
   GraphQLSchema,
   GraphQLString,
-  graphql,
+  Kind,
+  execute,
+  parse,
   printSchema,
+  specifiedRules,
+  validate,
+  GraphQLError,
+  type DocumentNode,
+  type SelectionSetNode,
   valueFromASTUntyped,
   type GraphQLFieldConfigMap,
   type GraphQLInputFieldConfigMap,
   type GraphQLOutputType,
   type GraphQLInputType,
 } from "graphql";
+import { config } from "../config.js";
 import { all, q } from "../core/db.js";
 import { stableStringify } from "../core/cache.js";
 import {
@@ -347,11 +355,64 @@ export function getSchema() {
 
 export const getSDL = () => printSchema(getSchema());
 
+/**
+ * Limits on what one request may ask for, checked before anything runs: a single query with hundreds
+ * of aliased lists or deeply nested relations could otherwise tie up the server.
+ */
+export const GRAPHQL_LIMITS = { maxLength: 20_000, maxDepth: 8, maxFields: 300, maxRootFields: 20 };
+
+function costErrors(doc: DocumentNode, ctx: RequestContext): string[] {
+  const fragments = new Map(doc.definitions.flatMap((d) => (d.kind === Kind.FRAGMENT_DEFINITION ? [[d.name.value, d.selectionSet] as const] : [])));
+  let fields = 0;
+  let maxDepth = 0;
+  let introspection = false;
+  const walk = (set: SelectionSetNode, depth: number, seen: Set<string>) => {
+    maxDepth = Math.max(maxDepth, depth);
+    for (const sel of set.selections) {
+      if (sel.kind === Kind.FIELD) {
+        fields++;
+        // Introspection answers come from the schema, not the database: not counted.
+        if (sel.name.value === "__schema" || sel.name.value === "__type") {
+          introspection = true;
+          continue;
+        }
+        if (sel.selectionSet) walk(sel.selectionSet, depth + 1, seen);
+      } else if (sel.kind === Kind.INLINE_FRAGMENT) walk(sel.selectionSet, depth, seen);
+      else if (sel.kind === Kind.FRAGMENT_SPREAD && !seen.has(sel.name.value)) {
+        const frag = fragments.get(sel.name.value);
+        if (frag) walk(frag, depth, new Set([...seen, sel.name.value]));
+      }
+    }
+  };
+  const errors: string[] = [];
+  for (const d of doc.definitions) {
+    if (d.kind !== Kind.OPERATION_DEFINITION) continue;
+    const roots = d.selectionSet.selections.length;
+    if (roots > GRAPHQL_LIMITS.maxRootFields) errors.push(`Too many top-level fields: ${roots} (max ${GRAPHQL_LIMITS.maxRootFields})`);
+    walk(d.selectionSet, 1, new Set());
+  }
+  if (maxDepth > GRAPHQL_LIMITS.maxDepth) errors.push(`Query too deep: ${maxDepth} levels (max ${GRAPHQL_LIMITS.maxDepth})`);
+  if (fields > GRAPHQL_LIMITS.maxFields) errors.push(`Query too large: ${fields} fields (max ${GRAPHQL_LIMITS.maxFields})`);
+  // In production the schema is not handed to anonymous callers; admins and API keys still see it.
+  if (introspection && config.isProduction && ctx.kind === "public") errors.push("Introspection is disabled for anonymous requests");
+  return errors;
+}
+
 export async function executeGraphQL(ctx: RequestContext, body: { query?: string; variables?: Record<string, unknown>; operationName?: string }) {
-  if (!body?.query) throw new HttpError(400, "Missing query");
-  const result = await graphql({
-    schema: getSchema(),
-    source: body.query,
+  if (!body?.query || typeof body.query !== "string") throw new HttpError(400, "Missing query");
+  if (body.query.length > GRAPHQL_LIMITS.maxLength) throw new HttpError(400, `Query too long (max ${GRAPHQL_LIMITS.maxLength} characters)`);
+  const schema = getSchema();
+  let doc: DocumentNode;
+  try {
+    doc = parse(body.query);
+  } catch (error) {
+    return { errors: [{ message: (error as GraphQLError).message, locations: (error as GraphQLError).locations, extensions: { status: 400 } }] };
+  }
+  const problems = [...validate(schema, doc, specifiedRules).map((e) => ({ message: e.message, locations: e.locations })), ...costErrors(doc, ctx).map((message) => ({ message }))];
+  if (problems.length) return { errors: problems.map((e) => ({ ...e, extensions: { status: 400 } })) };
+  const result = await execute({
+    schema,
+    document: doc,
     variableValues: body.variables,
     operationName: body.operationName,
     contextValue: { ctx, loaders: new Map() } satisfies GqlContext,

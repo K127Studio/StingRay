@@ -4,22 +4,26 @@ import { richTextPlain } from "./richtext.js";
 import type { ModelDef } from "./types.js";
 
 /**
- * Full-text search on SQLite FTS5. Each model with search on gets a `_sr_fts_<table>` index holding,
- * per record, the text of the chosen fields (rich text as plain text, translations included).
+ * Full-text search on SQLite FTS5. Each model with search on gets a `_sr_fts_<table>` index with one
+ * column per chosen field (f0, f1…: rich text as plain text, translations included), so a search
+ * only looks at the fields the caller may read: a hidden field must not answer "does it contain X?".
  * The index is derived data: it is rebuilt whenever the field list changes, never migrated.
  */
 
 const ftsTable = (model: ModelDef) => `_sr_fts_${model.table}`;
-const signature = (model: ModelDef) => JSON.stringify(model.search.fields);
+// "v2": one column per field (v1 had a single body column). A new signature rebuilds the index.
+const signature = (model: ModelDef) => JSON.stringify(["v2", ...model.search.fields]);
+const columns = (model: ModelDef) => model.search.fields.map((_, i) => `f${i}`);
 
 function ensureMeta() {
   db.exec(`CREATE TABLE IF NOT EXISTS _sr_fts_meta (model TEXT PRIMARY KEY, table_name TEXT NOT NULL, signature TEXT NOT NULL)`);
 }
 
-function documentText(model: ModelDef, row: Record<string, any>) {
-  const parts: string[] = [];
+/** The text of each search field of a row, in model.search.fields order. */
+function documentText(model: ModelDef, row: Record<string, any>): string[] {
+  const parts = new Map<string, string[]>(model.search.fields.map((f) => [f, []]));
   const text = (f: string, v: unknown) => {
-    if (v === null || v === undefined) return;
+    if (v === null || v === undefined || v === "") return;
     const def = model.fields.find((x) => x.name === f);
     if (def?.type === "richtext") {
       let doc = v;
@@ -30,8 +34,8 @@ function documentText(model: ModelDef, row: Record<string, any>) {
           /* plain */
         }
       }
-      parts.push(richTextPlain(doc));
-    } else parts.push(String(v));
+      parts.get(f)!.push(richTextPlain(doc));
+    } else parts.get(f)!.push(String(v));
   };
   for (const f of model.search.fields) text(f, row[f]);
   if (model.i18n.enabled) {
@@ -40,7 +44,7 @@ function documentText(model: ModelDef, row: Record<string, any>) {
       for (const f of model.search.fields) text(f, data[f]);
     }
   }
-  return parts.join("\n");
+  return model.search.fields.map((f) => parts.get(f)!.join("\n"));
 }
 
 /** Creates, rebuilds or drops the model's index so it matches its search settings. */
@@ -65,11 +69,12 @@ export function reindex(model: ModelDef) {
   ensureMeta();
   const table = ftsTable(model);
   db.exec(`DROP TABLE IF EXISTS ${q(table)}`);
-  db.exec(`CREATE VIRTUAL TABLE ${q(table)} USING fts5(record_id UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')`);
-  const insert = db.prepare(`INSERT INTO ${q(table)} (record_id, body) VALUES (?, ?)`);
+  const cols = columns(model);
+  db.exec(`CREATE VIRTUAL TABLE ${q(table)} USING fts5(record_id UNINDEXED, ${cols.join(", ")}, tokenize = 'unicode61 remove_diacritics 2')`);
+  const insert = db.prepare(insertSql(model));
   db.exec("BEGIN");
   try {
-    for (const row of all(`SELECT * FROM ${q(model.table)}`)) insert.run(String(row[model.primaryKey]), documentText(model, row));
+    for (const row of all(`SELECT * FROM ${q(model.table)}`)) insert.run(String(row[model.primaryKey]), ...documentText(model, row));
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -81,6 +86,11 @@ export function reindex(model: ModelDef) {
     signature(model),
   ]);
 }
+
+const insertSql = (model: ModelDef) => {
+  const cols = columns(model);
+  return `INSERT INTO ${q(ftsTable(model))} (record_id, ${cols.join(", ")}) VALUES (?${", ?".repeat(cols.length)})`;
+};
 
 export function dropSearch(modelName: string) {
   ensureMeta();
@@ -96,7 +106,7 @@ export function indexRecord(model: ModelDef, id: string | number) {
   if (!get(`SELECT 1 FROM sqlite_master WHERE name = ?`, [table])) return syncSearch(model);
   run(`DELETE FROM ${q(table)} WHERE record_id = ?`, [String(id)]);
   const row = get(`SELECT * FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
-  if (row) run(`INSERT INTO ${q(table)} (record_id, body) VALUES (?, ?)`, [String(id), documentText(model, row)]);
+  if (row) run(insertSql(model), [String(id), ...documentText(model, row)]);
 }
 
 export function unindexRecord(model: ModelDef, id: string | number) {
@@ -114,10 +124,17 @@ export function ftsQuery(input: string): string | null {
   return words.length ? words.map((w) => `"${w}"*`).join(" ") : null;
 }
 
-/** WHERE fragment and the rank expression for a search on `alias`, or null for an empty query. */
-export function searchClause(model: ModelDef, alias: string, input: string) {
-  const match = ftsQuery(input);
-  if (!match) return null;
+/**
+ * WHERE fragment and the rank expression for a search on `alias`, or null for an empty query.
+ * `hidden`: fields the caller may not read; their columns are left out of the match.
+ */
+export function searchClause(model: ModelDef, alias: string, input: string, hidden: string[] = []) {
+  const words = ftsQuery(input);
+  if (!words) return null;
+  const visible = model.search.fields.map((f, i) => (hidden.includes(f) ? null : `f${i}`)).filter(Boolean);
+  if (!visible.length) return { where: "0", rank: "0", param: null };
+  // Column filter: every word must appear, in the fields this caller can read.
+  const match = `{${visible.join(" ")}} : (${words.split(" ").join(" AND ")})`;
   const table = q(ftsTable(model));
   return {
     where: `CAST(${alias}.${q(model.primaryKey)} AS TEXT) IN (SELECT record_id FROM ${table} WHERE ${table} MATCH ?)`,

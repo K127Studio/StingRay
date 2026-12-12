@@ -11,7 +11,10 @@ import { loadAppearance } from "../core/appearance.js";
 import { get } from "../core/db.js";
 import { getSetting } from "../core/system.js";
 import { HttpError } from "../core/types.js";
-import { auditMeta, body, type AppEnv } from "./env.js";
+import { auditMeta, body, clientIp, type AppEnv } from "./env.js";
+import { assertAllowed, clear, hit, RULES } from "../core/bruteforce.js";
+
+const ipOf = (c: Context) => clientIp(c) ?? "unknown";
 
 interface OAuthProvider {
   clientId: string;
@@ -39,9 +42,24 @@ function provider(name: string): OAuthProvider {
   return { ...OAUTH_PRESETS[name], ...p } as OAuthProvider;
 }
 
+/** Reset and invitation tokens: an address that keeps sending wrong ones is stopped. */
+async function tokenGuarded<T>(c: Context, run: () => T | Promise<T>): Promise<T> {
+  const limit: [string, typeof RULES.tokenPerIp] = [`token:${ipOf(c)}`, RULES.tokenPerIp];
+  assertAllowed(limit);
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 400) hit(limit);
+    throw error;
+  }
+}
+
 export const authRoutes = new Hono<AppEnv>()
   .post("/register", async (c) => {
     if (!getSetting("auth").allowRegistration) throw new HttpError(403, "Registration is disabled");
+    const ip = ipOf(c);
+    assertAllowed([`register:${ip}`, RULES.registerPerIp]);
+    hit([`register:${ip}`, RULES.registerPerIp]);
     const { email, password } = await body(c);
     const user = register(String(email ?? "").trim(), String(password ?? ""));
     return c.json(issueSession(user), 201);
@@ -49,13 +67,20 @@ export const authRoutes = new Hono<AppEnv>()
   .post("/login", async (c) => {
     const { email, password } = await body(c);
     const address = String(email ?? "").trim();
+    const ip = ipOf(c);
+    const account: [string, typeof RULES.loginPerAccount] = [`login:${ip}:${address.toLowerCase()}`, RULES.loginPerAccount];
+    const sprayed: [string, typeof RULES.loginPerIp] = [`login:${ip}`, RULES.loginPerIp];
+    // Checked before the password, so a locked account answers 429 even to the right password.
+    assertAllowed(account, sprayed);
     let user;
     try {
       user = checkCredentials(address, String(password ?? ""));
     } catch (error) {
+      hit(account, sprayed);
       audit("LOGIN_FAILED", { email: address }, auditMeta(c, null));
       throw error;
     }
+    clear(account[0]);
     const meta = auditMeta(c, { id: user.id, email: user.email, role: user.role });
     const step = await twoFactor.gate(user, meta);
     if (step) {
@@ -115,6 +140,13 @@ export const authRoutes = new Hono<AppEnv>()
   })
   .post("/forgot-password", async (c) => {
     const { email } = await body(c);
+    const ip = ipOf(c);
+    const limits: [string, typeof RULES.resetPerIp][] = [
+      [`reset:${ip}`, RULES.resetPerIp],
+      [`reset:${String(email ?? "").trim().toLowerCase()}`, RULES.resetPerAccount],
+    ];
+    assertAllowed(...limits);
+    hit(...limits);
     const token = requestPasswordReset(String(email ?? ""));
     audit("PASSWORD_RESET_REQUESTED", { email }, auditMeta(c, null));
     if (token && canSendEmail()) {
@@ -124,20 +156,22 @@ export const authRoutes = new Hono<AppEnv>()
         body: `Use this token to reset your password (valid for one hour):\n\n${token}\n\nIf you did not ask for it, ignore this email.`,
       }).catch((error) => console.error("[stingray] password reset email failed:", error.message));
     } else if (token) {
-      // Email not configured: the token goes to the server log (and to the response outside production).
+      // Email not configured: the token goes to the server log only. Never to the response, or
+      // anyone knowing an email could reset that account's password.
       console.log(`[stingray] password reset token for ${email}: ${token}`);
     }
-    return c.json({ ok: true, ...(token && !config.isProduction && !canSendEmail() ? { devResetToken: token } : {}) });
+    // Same answer whether the account exists or not.
+    return c.json({ ok: true });
   })
   /* Invitations: who the link is for, then choosing the password. */
-  .post("/invite", async (c) => c.json(inviteInfo((await body(c)).token)))
+  .post("/invite", async (c) => c.json(await tokenGuarded(c, async () => inviteInfo((await body(c)).token))))
   .post("/accept-invite", async (c) => {
     const { token, password } = await body(c);
-    return c.json(acceptInvite(token, password));
+    return c.json(await tokenGuarded(c, () => acceptInvite(token, password)));
   })
   .post("/reset-password", async (c) => {
     const { token, password } = await body(c);
-    resetPassword(String(token ?? ""), String(password ?? ""));
+    await tokenGuarded(c, () => resetPassword(String(token ?? ""), String(password ?? "")));
     return c.json({ ok: true });
   })
   .get("/oauth/:provider", (c) => {

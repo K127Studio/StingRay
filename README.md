@@ -91,6 +91,18 @@ Opening a record in the admin takes an editing lock (renewed every 20 s): anothe
 
 Webhooks receive `create`, `update`, `delete`, `publish` and `unpublish`. A webhook that listens to `update` and has not chosen `publish` or `unpublish` also receives them, so existing webhooks see publications, including scheduled ones.
 
+## Security
+
+- **Queries** are parameterized; field, relation and operator names are checked against the schema.
+- **Roles**: hidden fields cannot be filtered, sorted or full-text searched; row filters apply to includes, relation filters and search.
+- **Sign-in**: 5 wrong passwords for one account from one address, or 30 from one address, lock sign-in for 15 minutes; password-reset and invitation endpoints are limited too. Reset tokens are never returned by the API (without email they go to the server log).
+- **Uploads** are served with `X-Content-Type-Options: nosniff` and a sandboxing CSP; anything that is not an image, video, audio or PDF is a download, so an uploaded HTML or SVG file cannot run scripts.
+- **Admin** pages send a strict Content-Security-Policy and cannot be framed.
+- **Limits**: request bodies 5 MB on the API (64 MB on admin routes, for uploads and imports); GraphQL queries at most 8 levels deep, 300 fields and 20 top-level fields; in production the GraphQL schema is not shown to anonymous callers.
+- **CORS**: tokens travel in headers, never cookies, so CORS sends no credentials. Set `STINGRAY_CORS_ORIGINS` (comma-separated origins) to allow only your sites.
+
+`server/test/security.test.ts` attacks a temporary server (SQL injection, access control, tokens, XSS, uploads, brute force, oversized requests) and fails if any attack gets through.
+
 ## CLI
 
 The `stingray-cms` package installs the `stingray` command. Run it from the project folder.

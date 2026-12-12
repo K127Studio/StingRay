@@ -330,12 +330,12 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   let rank: { sql: string; param: string } | null = null;
   if (payload.search !== undefined && payload.search !== null && String(payload.search).trim()) {
     if (!model.search.enabled) throw new HttpError(400, `Full-text search is off for ${model.name}: turn it on in the schema`);
-    const sc = searchClause(model, alias, String(payload.search));
-    if (sc) {
+    const sc = searchClause(model, alias, String(payload.search), grant.hidden);
+    if (sc?.param) {
       conds.push(sc.where);
       c.params.push(sc.param);
       rank = { sql: sc.rank, param: sc.param };
-    }
+    } else if (sc) conds.push(sc.where);
   }
   const whereSql = conds.join(" AND ");
   const whereParams = [...c.params];

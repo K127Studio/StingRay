@@ -16,6 +16,11 @@ export const config = {
   adminPassword: env.ADMIN_PASSWORD,
   publicUrl: env.PUBLIC_URL ?? `http://localhost:${env.STINGRAY_PORT ?? 4000}`,
   isProduction: env.NODE_ENV === "production",
+  /** Sites allowed to call the API from a browser (comma-separated origins); empty = any site. */
+  corsOrigins: (env.STINGRAY_CORS_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/$/, ""))
+    .filter(Boolean),
   /** How often scheduled publishing and scheduled automations are checked (ms). Lower it in tests. */
   schedulerIntervalMs: Math.max(Number(env.STINGRAY_SCHEDULER_INTERVAL_MS) || 30_000, 200),
 };

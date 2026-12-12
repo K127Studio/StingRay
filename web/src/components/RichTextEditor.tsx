@@ -122,7 +122,7 @@ function Toolbar({ editor, onLink, onImage }: { editor: Editor; onLink: () => vo
 
 function LinkModal({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const [href, setHref] = useState(() => editor.getAttributes("link").href ?? "");
-  const safe = /^(https?:|mailto:|\/|#)/.test(href.trim());
+  const safe = /^(https?:|mailto:|\/(?![\/\\])|#)/.test(href.trim());
   const apply = () => {
     const chain = editor.chain().focus().extendMarkRange("link");
     if (!href.trim()) chain.unsetLink().run();

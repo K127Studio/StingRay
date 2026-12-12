@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { bodyLimit } from "hono/body-limit";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -51,7 +52,51 @@ app.onError((error, c) => {
 });
 app.notFound((c) => c.json({ error: `Not found: ${c.req.method} ${c.req.path}` }, 404));
 
-app.use("*", cors({ origin: (o) => o, credentials: true, allowHeaders: ["authorization", "content-type", "x-api-key", "x-locale"], exposeHeaders: ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"] }));
+// Tokens travel in headers, never cookies: no credentials, so another site cannot ride a session.
+// STINGRAY_CORS_ORIGINS narrows which sites may call the API from a browser.
+app.use(
+  "*",
+  cors({
+    origin: (o) => (!config.corsOrigins.length ? o || "*" : config.corsOrigins.includes(o) ? o : null),
+    credentials: false,
+    allowHeaders: ["authorization", "content-type", "x-api-key", "x-locale"],
+    exposeHeaders: ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"],
+  }),
+);
+
+/* Security headers on every answer; the admin also gets a strict CSP and cannot be framed. */
+const ADMIN_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+app.use("*", async (c, next) => {
+  await next();
+  c.header("x-content-type-options", "nosniff");
+  c.header("referrer-policy", "strict-origin-when-cross-origin");
+  if (config.publicUrl.startsWith("https://")) c.header("strict-transport-security", "max-age=31536000; includeSubDomains");
+  if (c.req.path === "/admin" || c.req.path.startsWith("/admin/")) {
+    c.header("content-security-policy", ADMIN_CSP);
+    c.header("x-frame-options", "DENY");
+  }
+});
+
+/* Request size: uploads, imports and backups may be large, everything else stays small. */
+const tooLarge = (max: string) => () => {
+  throw new HttpError(413, `Request too large (max ${max})`);
+};
+app.use("/system/*", bodyLimit({ maxSize: 64 * 1024 * 1024, onError: tooLarge("64 MB") }));
+for (const prefix of ["/api", "/graphql", "/auth", "/custom"]) {
+  app.use(prefix, bodyLimit({ maxSize: 5 * 1024 * 1024, onError: tooLarge("5 MB") }));
+  app.use(`${prefix}/*`, bodyLimit({ maxSize: 5 * 1024 * 1024, onError: tooLarge("5 MB") }));
+}
 
 app.get("/health", (c) => c.json({ ok: true, env: config.env }));
 app.get("/openapi.json", (c) => c.json(buildOpenApi()));
@@ -77,14 +122,23 @@ app.route("/system", systemRoutes);
 /* Media delivery with on-the-fly transforms: /media/12/photo.jpg?w=400&format=webp */
 app.get("/media/:id/:name?", async (c) => {
   const num = (v?: string) => (v ? Number(v) : undefined);
+  const pick = <T extends string>(v: string | undefined, allowed: readonly T[]) => (v && (allowed as readonly string[]).includes(v) ? (v as T) : undefined);
   const { body, mime } = await readMedia(Number(c.req.param("id")), {
     w: num(c.req.query("w")),
     h: num(c.req.query("h")),
-    fit: c.req.query("fit") as any,
-    format: c.req.query("format") as any,
+    fit: pick(c.req.query("fit"), ["cover", "contain", "inside", "outside", "fill"] as const),
+    format: pick(c.req.query("format"), ["webp", "avif", "jpeg", "png"] as const),
     q: num(c.req.query("q")),
   });
-  c.header("content-type", mime);
+  // Uploaded files come from users: never let the browser run them as a page of this origin
+  // (where the admin keeps its session). The type is not sniffed, the CSP sandbox blocks scripts
+  // (SVG, PDF), and anything not shown inline safely is a download.
+  const inline = /^(image\/(png|jpe?g|gif|webp|avif|svg\+xml)|video\/|audio\/|application\/pdf$)/.test(mime);
+  c.header("content-type", inline ? mime : "application/octet-stream");
+  c.header("x-content-type-options", "nosniff");
+  c.header("content-security-policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'; sandbox");
+  c.header("cross-origin-resource-policy", "cross-origin");
+  if (!inline) c.header("content-disposition", "attachment");
   c.header("cache-control", "public, max-age=31536000, immutable");
   return c.body(new Uint8Array(body));
 });
