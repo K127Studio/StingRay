@@ -135,7 +135,7 @@ setInterval(() => {
   } catch (error) {
     console.error("[stingray] scheduled publishing:", error);
   }
-}, 30_000).unref();
+}, config.schedulerIntervalMs).unref();
 // Automatic backups: checked every 5 minutes against the configured interval.
 setInterval(() => runScheduledBackup().catch((error) => console.error("[stingray] scheduled backup:", error)), 5 * 60_000).unref();
 startAutomations();

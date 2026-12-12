@@ -68,7 +68,7 @@ export function BackupSettings() {
     <div className="flex flex-col gap-5">
       <Panel
         title="Automatic backups"
-        subtitle="A consistent copy of the whole database, taken while the API keeps running"
+        subtitle="The database, the media files or both, taken while the API keeps running"
         actions={
           <Button size="sm" icon={<Save className="h-4 w-4" />} isLoading={busy === "settings"} onClick={saveSettings} disabled={!s}>
             Save
@@ -98,7 +98,7 @@ export function BackupSettings() {
 
       <Panel
         title="Backups"
-        subtitle="Restoring replaces every table with the backup's data. A safety backup of the current state is taken first."
+        subtitle="Restoring puts back what the backup holds: the database, the media files or both. A safety backup of the same content is taken first."
         actions={
           <div className="flex items-center gap-2">
             <div className="w-44">

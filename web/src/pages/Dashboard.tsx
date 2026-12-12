@@ -1,6 +1,6 @@
 import { TabHeading } from "@dem-ui/core/ui";
 import { Badge, Button } from "@dem-ui/core/base";
-import { Activity, Boxes, Database, Gauge, Plug, RefreshCw, Users, Webhook, Zap } from "lucide-react";
+import { Activity, Boxes, ClipboardCheck, Database, Gauge, Plug, RefreshCw, Users, Webhook, Zap } from "lucide-react";
 import { api } from "../lib/api";
 import { RouterLink } from "../lib/router";
 import { Empty, fmtDate, Panel, Stat, useAction, useAsync } from "../lib/ui";
@@ -21,11 +21,21 @@ export function Dashboard() {
         </Button>
       </TabHeading>
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-4 ${data.review ? "lg:grid-cols-3 2xl:grid-cols-5" : "lg:grid-cols-4"}`}>
         <Stat label="Data model" value={data.models.length} hint={`${totalRows.toLocaleString("en-US")} total records`} icon={Boxes} />
         <Stat label="Cache hit-rate" value={`${hitPct}%`} hint={`${data.cache.hits} hit · ${data.cache.misses} miss · ${data.cache.entries} entries`} icon={Zap} />
         <Stat label="Users" value={data.counts.users} hint={`${data.counts.apiKeys} API keys`} icon={Users} />
         <Stat label="Webhooks" value={data.counts.webhooks} hint={`${d.success ?? 0} ok · ${d.retrying ?? 0} retry · ${d.failed ?? 0} failed`} icon={Webhook} />
+        {data.review && (
+          <RouterLink href="/review" className="block">
+            <Stat
+              label="Review"
+              value={data.review.waiting}
+              hint={`waiting for approval · ${data.review.scheduled} scheduled${data.review.nextAt ? `, next ${fmtDate(data.review.nextAt)}` : ""}`}
+              icon={ClipboardCheck}
+            />
+          </RouterLink>
+        )}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">

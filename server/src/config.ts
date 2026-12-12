@@ -16,6 +16,8 @@ export const config = {
   adminPassword: env.ADMIN_PASSWORD,
   publicUrl: env.PUBLIC_URL ?? `http://localhost:${env.STINGRAY_PORT ?? 4000}`,
   isProduction: env.NODE_ENV === "production",
+  /** How often scheduled publishing and scheduled automations are checked (ms). Lower it in tests. */
+  schedulerIntervalMs: Math.max(Number(env.STINGRAY_SCHEDULER_INTERVAL_MS) || 30_000, 200),
 };
 
 if (!env.JWT_SECRET) console.warn("[stingray] JWT_SECRET not set: tokens will not survive a restart.");

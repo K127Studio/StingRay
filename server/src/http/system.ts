@@ -10,7 +10,9 @@ import { acquireLock, addComment, deleteComment, listComments, lockHolder, relea
 import { issuePreviewToken, previewUrl } from "../core/preview.js";
 import { rawRecord } from "../core/query.js";
 import { inviteUser, resendInvite } from "../core/invites.js";
-import { createBackup, deleteBackup, listBackups, loadBackupSettings, readBackup, restoreBackup, saveBackupSettings } from "../core/backup.js";
+import { backupFile, createBackup, deleteBackup, listBackups, loadBackupSettings, restoreBackup, saveBackupSettings } from "../core/backup.js";
+import { createReadStream, statSync } from "node:fs";
+import { Readable } from "node:stream";
 import { deleteAutomation, getAutomation, listAutomations, listRuns, runAutomation, saveAutomation } from "../core/automations.js";
 import { listRevisions, purgeRecord, restoreRecord, rollbackRevision } from "../core/mutations.js";
 import { deleteRole, listRoles, saveRole } from "../core/permissions.js";
@@ -67,7 +69,25 @@ export const systemRoutes = new Hono<AppEnv>()
     });
     const deliveries = all(`SELECT status, COUNT(*) AS n FROM _sr_webhook_deliveries GROUP BY status`);
     const recent = all(`SELECT id, model, record_id, action, actor, created_at FROM _sr_revisions ORDER BY id DESC LIMIT 12`);
+    // Publishing across the models with drafts: waiting for approval, scheduled, next go-live.
+    let review: { models: number; waiting: number; scheduled: number; nextAt: string | null } | null = null;
+    for (const m of listModels().filter((x) => x.drafts)) {
+      review ??= { models: 0, waiting: 0, scheduled: 0, nextAt: null };
+      review.models++;
+      try {
+        const live = m.softDelete ? ` AND "deleted_at" IS NULL` : "";
+        const r = get<{ waiting: number; scheduled: number; next: string | null }>(
+          `SELECT SUM("_status" = 'in_review' OR "_draft" LIKE '%"__review":true%') AS waiting, SUM("_publish_at" IS NOT NULL) AS scheduled, MIN("_publish_at") AS next FROM ${q(m.table)} WHERE 1${live}`,
+        );
+        review.waiting += r?.waiting ?? 0;
+        review.scheduled += r?.scheduled ?? 0;
+        if (r?.next && (!review.nextAt || r.next < review.nextAt)) review.nextAt = r.next;
+      } catch {
+        /* table missing */
+      }
+    }
     return c.json({
+      review,
       env: config.env,
       models,
       counts: { users: count("_sr_users"), apiKeys: count("_sr_api_keys"), webhooks: count("_sr_webhooks"), media: count("_sr_media"), migrations: count("_sr_migrations") },
@@ -319,10 +339,13 @@ export const systemRoutes = new Hono<AppEnv>()
     return c.json(await createBackup("manual", b?.content), 201);
   })
   .get("/backups/:name/download", async (c) => {
-    const bytes = await readBackup(c.req.param("name"));
+    const { path, cleanup } = await backupFile(c.req.param("name"));
+    const stream = createReadStream(path);
+    stream.once("close", cleanup);
+    c.header("content-length", String(statSync(path).size));
     c.header("content-type", c.req.param("name").endsWith(".tar.gz") ? "application/gzip" : "application/vnd.sqlite3");
     c.header("content-disposition", `attachment; filename="${c.req.param("name")}"`);
-    return c.body(new Uint8Array(bytes));
+    return c.body(Readable.toWeb(stream) as ReadableStream);
   })
   .post("/backups/:name/restore", async (c) => {
     const result = await restoreBackup(c.req.param("name"));

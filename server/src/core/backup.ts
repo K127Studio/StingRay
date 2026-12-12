@@ -139,7 +139,8 @@ export async function createBackup(kind: "manual" | "auto" | "safety" = "manual"
     const adapter = adapterFor();
     driver = adapter.name;
     key = `backups/${name}`;
-    await adapter.put(key, readFileSync(file), content === "db" ? "application/vnd.sqlite3" : "application/gzip");
+    // Streamed from disk: S3/R2 get it in parts, so big media archives never sit in memory.
+    await adapter.putFile(key, file, content === "db" ? "application/vnd.sqlite3" : "application/gzip");
     // A local media driver already wrote a copy in the media folder: drop the temporary file.
     rmSync(file, { force: true });
   }
@@ -160,15 +161,21 @@ function rowOf(name: string) {
   return row;
 }
 
-/** The backup file's bytes (download, restore). */
-export async function readBackup(name: string): Promise<Buffer> {
+/**
+ * The backup as a file on this server, for download and restore. Backups in S3/R2 are streamed to a
+ * temporary file; call cleanup() when done with it.
+ */
+export async function backupFile(name: string): Promise<{ path: string; cleanup: () => void }> {
   const row = rowOf(name);
   if (row.destination === "local") {
-    const file = join(localDir(), row.name);
-    if (!existsSync(file)) throw new HttpError(404, "Backup file is missing");
-    return readFileSync(file);
+    const path = join(localDir(), row.name);
+    if (!existsSync(path)) throw new HttpError(404, "Backup file is missing");
+    return { path, cleanup: () => {} };
   }
-  return adapterFor(row.driver).get(row.storage_key);
+  mkdirSync(localDir(), { recursive: true });
+  const path = join(localDir(), `.download-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  await adapterFor(row.driver).getToFile(row.storage_key, path);
+  return { path, cleanup: () => rmSync(path, { force: true }) };
 }
 
 export async function deleteBackup(name: string) {
@@ -241,14 +248,8 @@ export async function restoreBackup(name: string) {
   const row = rowOf(name);
   const content: BackupContent = row.content ?? "db";
   mkdirSync(localDir(), { recursive: true });
-  // Work from a local file (backups in S3/R2 are downloaded first).
-  let source = join(localDir(), row.name);
-  let downloaded = false;
-  if (row.destination !== "local") {
-    source = join(localDir(), `.restore-src-${Date.now()}`);
-    writeFileSync(source, await adapterFor(row.driver).get(row.storage_key));
-    downloaded = true;
-  } else if (!existsSync(source)) throw new HttpError(404, "Backup file is missing");
+  // Work from a local file (backups in S3/R2 are streamed down first).
+  const { path: source, cleanup } = await backupFile(name);
 
   const tmpDb = join(localDir(), `.restore-${Date.now()}.db`);
   try {
@@ -301,7 +302,7 @@ export async function restoreBackup(name: string) {
     return { restored: name, content, files, safetyBackup: (safety as any)?.name };
   } finally {
     rmSync(tmpDb, { force: true });
-    if (downloaded) rmSync(source, { force: true });
+    cleanup();
   }
 }
 

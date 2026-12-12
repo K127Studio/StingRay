@@ -1,5 +1,8 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import sharp from "sharp";
 import { config } from "../config.js";
@@ -14,6 +17,10 @@ export interface StorageAdapter {
   put(key: string, body: Buffer, mime: string): Promise<void>;
   get(key: string): Promise<Buffer>;
   delete(key: string): Promise<void>;
+  /** Stores a file from disk without holding it all in memory (backups). */
+  putFile(key: string, path: string, mime: string): Promise<void>;
+  /** Writes a stored file to disk without holding it all in memory (backups). */
+  getToFile(key: string, path: string): Promise<void>;
 }
 
 class LocalAdapter implements StorageAdapter {
@@ -37,7 +44,20 @@ class LocalAdapter implements StorageAdapter {
   async delete(key: string) {
     rmSync(this.path(key), { force: true });
   }
+  async putFile(key: string, path: string) {
+    const p = this.path(key);
+    mkdirSync(dirname(p), { recursive: true });
+    copyFileSync(path, p);
+  }
+  async getToFile(key: string, path: string) {
+    const p = this.path(key);
+    if (!existsSync(p)) throw new HttpError(404, "File not found");
+    copyFileSync(p, path);
+  }
 }
+
+/** Multipart uploads to S3/R2: parts of this size (S3 needs at least 5 MB except the last). */
+const PART_SIZE = 16 * 1024 * 1024;
 
 interface S3Config {
   endpoint: string;
@@ -55,15 +75,21 @@ export class S3Adapter implements StorageAdapter {
   ) {
     if (!c.endpoint || !c.bucket || !c.accessKeyId || !c.secretAccessKey) throw new HttpError(500, `${name} storage is not configured`);
   }
-  private async send(method: string, key: string, body?: Buffer, mime?: string) {
+  private async send(method: string, key: string, body?: Buffer, mime?: string, query: Record<string, string> = {}) {
     const url = new URL(`${this.c.endpoint.replace(/\/$/, "")}/${this.c.bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+    // Signature V4 canonical query: sorted, every key and value URI-encoded ("uploads" becomes "uploads=").
+    const canonicalQuery = Object.keys(query)
+      .sort()
+      .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(query[k])}`)
+      .join("&");
+    if (canonicalQuery) url.search = canonicalQuery;
     const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
     const date = amzDate.slice(0, 8);
     const payloadHash = createHash("sha256").update(body ?? "").digest("hex");
     const headers: Record<string, string> = { host: url.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
     if (mime) headers["content-type"] = mime;
     const signed = Object.keys(headers).sort();
-    const canonical = [method, url.pathname, "", ...signed.map((h) => `${h}:${headers[h]}`), "", signed.join(";"), payloadHash].join("\n");
+    const canonical = [method, url.pathname, canonicalQuery, ...signed.map((h) => `${h}:${headers[h]}`), "", signed.join(";"), payloadHash].join("\n");
     const scope = `${date}/${this.c.region || "auto"}/s3/aws4_request`;
     const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, createHash("sha256").update(canonical).digest("hex")].join("\n");
     const hmac = (k: Buffer | string, d: string) => createHmac("sha256", k).update(d).digest();
@@ -82,6 +108,38 @@ export class S3Adapter implements StorageAdapter {
   }
   async delete(key: string) {
     await this.send("DELETE", key);
+  }
+  async putFile(key: string, path: string, mime: string) {
+    const size = statSync(path).size;
+    if (size <= PART_SIZE) return this.put(key, readFileSync(path), mime);
+    const created = await (await this.send("POST", key, undefined, mime, { uploads: "" })).text();
+    const uploadId = created.match(/<UploadId>([^<]+)<\/UploadId>/)?.[1];
+    if (!uploadId) throw new HttpError(502, `${this.name}: no UploadId in the multipart answer`);
+    const handle = await open(path, "r");
+    try {
+      const parts: string[] = [];
+      for (let n = 1, offset = 0; offset < size; n++, offset += PART_SIZE) {
+        const chunk = Buffer.alloc(Math.min(PART_SIZE, size - offset));
+        await handle.read(chunk, 0, chunk.length, offset);
+        const res = await this.send("PUT", key, chunk, undefined, { partNumber: String(n), uploadId });
+        parts.push(`<Part><PartNumber>${n}</PartNumber><ETag>${res.headers.get("etag")}</ETag></Part>`);
+      }
+      const done = Buffer.from(`<CompleteMultipartUpload>${parts.join("")}</CompleteMultipartUpload>`);
+      const res = await this.send("POST", key, done, "application/xml", { uploadId });
+      // S3 can answer 200 with an error in the body.
+      const text = await res.text();
+      if (text.includes("<Error>")) throw new HttpError(502, `${this.name} multipart upload failed: ${text.slice(0, 300)}`);
+    } catch (error) {
+      await this.send("DELETE", key, undefined, undefined, { uploadId }).catch(() => {});
+      throw error;
+    } finally {
+      await handle.close();
+    }
+  }
+  async getToFile(key: string, path: string) {
+    const res = await this.send("GET", key);
+    if (!res.body) throw new HttpError(502, `${this.name}: empty answer`);
+    await pipeline(Readable.fromWeb(res.body as any), createWriteStream(path));
   }
 }
 

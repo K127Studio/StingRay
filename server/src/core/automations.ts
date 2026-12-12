@@ -1,3 +1,4 @@
+import { config } from "../config.js";
 import { all, db, get, run, now } from "./db.js";
 import { sendEmail } from "./email/send.js";
 import { bus, type ChangeEvent } from "./events.js";
@@ -352,5 +353,5 @@ async function onTick() {
 
 export function startAutomations() {
   bus.on("change", onChange);
-  setInterval(() => onTick().catch((e) => console.error("[stingray] automations:", e)), 30_000).unref();
+  setInterval(() => onTick().catch((e) => console.error("[stingray] automations:", e)), config.schedulerIntervalMs).unref();
 }

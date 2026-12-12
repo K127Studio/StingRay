@@ -409,13 +409,45 @@ function RelationSelect({ label, target, value, onChange, multiple }: { label: s
 }
 
 function MediaSelect({ label, value, onChange }: { label: string; value: any; onChange: (v: any) => void }) {
-  const { data } = useAsync(() => api.get("/system/media"), []);
+  const { data } = useAsync(() => api.get<any[]>("/system/media"), []);
+  const { data: folders } = useAsync(() => api.get<{ id: number; name: string; parent_id: number | null }[]>("/system/media/folders"), []);
   const current = data?.find((m: any) => m.id === value);
+  // Start in the folder of the file already chosen; "all" lists every file.
+  const [folder, setFolder] = useState<string | null>(null);
+  const shownFolder = folder ?? (current ? (current.folder_id ? String(current.folder_id) : "root") : "all");
+  const files = (data ?? []).filter((m: any) => shownFolder === "all" || (shownFolder === "root" ? !m.folder_id : String(m.folder_id) === shownFolder));
+  // Folder names with their path, e.g. "Blog / 2026".
+  const byId = new Map((folders ?? []).map((x) => [x.id, x]));
+  const path = (id: number): string => {
+    const x = byId.get(id);
+    return x ? (x.parent_id && byId.has(x.parent_id) ? `${path(x.parent_id)} / ${x.name}` : x.name) : "";
+  };
+  const folderOptions = [
+    { value: "all", label: "All files" },
+    { value: "root", label: "Not in a folder" },
+    ...(folders ?? []).map((x) => ({ value: String(x.id), label: path(x.id) })).sort((p, q) => p.label.localeCompare(q.label)),
+  ];
   return (
     <div className="flex items-end gap-3">
-      {current?.mime?.startsWith("image/") && <img src={`${current.url}?w=96&h=96&format=webp`} className="h-11 w-11 rounded-control border border-border object-cover" alt="" />}
-      <div className="flex-1">
-        <Select label={label} options={[{ value: "", label: "— none —" }, ...(data ?? []).map((m: any) => ({ value: String(m.id), label: `${m.original_name} · #${m.id}` }))]} value={value == null ? "" : String(value)} onChange={(v) => onChange(v ? Number(v) : null)} />
+      {current?.mime?.startsWith("image/") && <img src={`${current.url}?w=96&h=96&fit=cover&format=webp`} className="h-11 w-11 shrink-0 rounded-control border border-border object-cover" alt={current.alt ?? ""} />}
+      {(folders?.length ?? 0) > 0 && (
+        <div className="w-40 shrink-0">
+          <Select label="Folder" value={shownFolder} onChange={setFolder} options={folderOptions} />
+        </div>
+      )}
+      <div className="min-w-0 flex-1">
+        <Select
+          searchable
+          label={label}
+          placeholder="— none —"
+          options={[
+            { value: "", label: "— none —" },
+            // The chosen file stays selectable even when the folder filter hides it.
+            ...(current && !files.includes(current) ? [current] : []).concat(files).map((m: any) => ({ value: String(m.id), label: `${m.title || m.original_name} · #${m.id}` })),
+          ]}
+          value={value == null ? "" : String(value)}
+          onChange={(v) => onChange(v ? Number(v) : null)}
+        />
       </div>
     </div>
   );
