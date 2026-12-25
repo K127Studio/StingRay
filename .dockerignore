@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+.env
+.env.*
+node_modules
+**/node_modules
+dist
+web/dist
+data
+docs
+packages
+migrations
+extensions

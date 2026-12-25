@@ -20,7 +20,7 @@ Each one is turned on per model in the admin's schema builder (Schema → model 
 
 ### Drafts, publishing and approval
 
-With **Drafts & publishing** on, a record is `draft`, `in_review` or `published` (column `_status`). The public API and anyone who is not an admin only see published records. Editing a published record keeps the changes aside, in `_draft`, until they are published, so the live version never shows half-done work.
+With **Drafts & publishing** on, a record is `draft`, `in_review` or `published` (column `_status`). The public API and anyone who is not an admin only see published records. Editing a published record keeps the changes, translations included, aside, in `_draft`, until they are published, so the live version never shows half-done work.
 
 | Route | What it does |
 | --- | --- |
@@ -83,6 +83,10 @@ Folders (nested), title, alt text and caption on every file, a **focal point** (
 
 *Automations* runs actions when a record is created, updated, deleted, published or unpublished (optionally only when a filter matches, with `_changed` for changed fields), on a schedule, or by hand. Actions run in order: send an email, call a webhook, update the record, create a record, publish, write to the run log. Text supports `{{record.title}}`, `{{previous.status}}`, `{{event}}`, `{{model}}`, `{{id}}` and `{{now}}`. Every run is logged.
 
+### Apps
+
+*Apps* are ready-made features you install in the admin, set up and connect to any model, before or after its records are created, changed, deleted or published: automatic translation, checks before a delete, services of other companies. They live in their own repository, [StingRayApps](https://github.com/K127Studio/StingRayApps), with templates and a guide to write one. See [docs/apps.md](docs/apps.md).
+
 ### Collaboration
 
 Opening a record in the admin takes an editing lock (renewed every 20 s): another admin sees who is editing and can take over, and the API refuses their writes meanwhile (HTTP 423). Every record has a *Comments* tab; review notes from the approval workflow appear there too.
@@ -121,6 +125,7 @@ my-app/
   data/                 SQLite database, media, logs (not in git)
   migrations/           schema history written by the admin (commit it)
   extensions/hooks/     lifecycle hooks
+  extensions/apps/      your apps, installed from the admin
   extensions/endpoints/ custom routes under /custom
 ```
 
@@ -148,6 +153,10 @@ export default hooks;
 `stingray-cms` exports `HttpError`, `SYSTEM_CTX`, `defineHooks` and the types `HookModule`, `HookEvent`, `ModelDef`, `RequestContext`, `AppEnv` and `StingrayServices`. Node's type stripping does not support `enum` or constructor parameter properties in extension files; the project's `tsconfig.json` (`erasableSyntaxOnly`) flags them in the editor and with `npx tsc`.
 
 On Node 22, Node prints an `ExperimentalWarning` about type stripping at every start. It is harmless; to hide it, start with `NODE_OPTIONS=--disable-warning=ExperimentalWarning`.
+
+## Going online
+
+[docs/deploy.md](docs/deploy.md) covers settings, HTTPS, Docker Compose, running behind a proxy (`STINGRAY_TRUST_PROXY`), stopping cleanly and a checklist. In production the server refuses to start with a missing, short or example `JWT_SECRET`.
 
 ## Developing Stingray itself
 

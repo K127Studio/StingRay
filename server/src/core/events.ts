@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { createHmac, randomBytes } from "node:crypto";
 import { wantsEvent } from "./eventmatch.js";
 import { all, get, run, now } from "./db.js";
+import { isStopping, track } from "./lifecycle.js";
 
 export type DataEvent = "create" | "update" | "delete" | "publish" | "unpublish";
 
@@ -101,7 +102,8 @@ function fail(id: number, attempts: number, error: string, status: number | null
 }
 
 export async function processQueue() {
-  if (running) return;
+  // Stopping: queued deliveries stay in the database and go out after the restart.
+  if (running || isStopping()) return;
   running = true;
   try {
     const due = all(`SELECT * FROM _sr_webhook_deliveries WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ? ORDER BY id LIMIT 20`, [now()]);
@@ -111,7 +113,7 @@ export async function processQueue() {
         .map(async (d) => {
           inFlight.add(d.id);
           try {
-            await deliver(d);
+            await track(deliver(d));
           } finally {
             inFlight.delete(d.id);
           }

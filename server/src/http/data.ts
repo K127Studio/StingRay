@@ -21,6 +21,7 @@ import {
 import { authorize, canAccess, isAdmin } from "../core/permissions.js";
 import { findOne, matchesFilter, query } from "../core/query.js";
 import { getModel, hasModel, listModels } from "../core/registry.js";
+import { appsReply } from "../core/requestinfo.js";
 import { HttpError } from "../core/types.js";
 import { executeGraphQL, getSDL } from "../api/graphql.js";
 import { body, type AppEnv } from "./env.js";
@@ -34,7 +35,7 @@ export const dataRoutes = new Hono<AppEnv>()
   })
   .post("/:model/bulkUpdate", async (c) => c.json({ data: await bulkUpdate(c.get("ctx"), c.req.param("model"), await body(c)) }))
   .post("/:model/bulkDelete", async (c) => c.json({ data: await bulkDelete(c.get("ctx"), c.req.param("model"), await body(c)) }))
-  .post("/:model", async (c) => c.json({ data: await createRecord(c.get("ctx"), c.req.param("model"), await body(c)) }, 201))
+  .post("/:model", async (c) => c.json({ data: await createRecord(c.get("ctx"), c.req.param("model"), await body(c)), ...appsReply() }, 201))
   /* Singletons: one record, read and written without an id. */
   .get("/:model/single", async (c) => {
     const model = getModel(c.req.param("model"));
@@ -43,9 +44,9 @@ export const dataRoutes = new Hono<AppEnv>()
     const row = id === null ? null : await findOne(c.get("ctx"), model.name, id, { locale: c.req.query("locale"), richText: c.req.query("richText") as any });
     return c.json({ data: row });
   })
-  .put("/:model/single", async (c) => c.json({ data: await upsertSingleton(c.get("ctx"), c.req.param("model"), await body(c)) }))
+  .put("/:model/single", async (c) => c.json({ data: await upsertSingleton(c.get("ctx"), c.req.param("model"), await body(c)), ...appsReply() }))
   /* Drafts, publishing and review (models with drafts on). */
-  .post("/:model/:id/draft", async (c) => c.json({ data: await saveDraft(c.get("ctx"), c.req.param("model"), c.req.param("id"), await body(c)) }))
+  .post("/:model/:id/draft", async (c) => c.json({ data: await saveDraft(c.get("ctx"), c.req.param("model"), c.req.param("id"), await body(c)), ...appsReply() }))
   .delete("/:model/:id/draft", (c) => c.json({ data: discardDraft(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
   .post("/:model/:id/publish", async (c) => {
     const b = await body(c).catch(() => ({}));
@@ -62,15 +63,19 @@ export const dataRoutes = new Hono<AppEnv>()
     return c.json({ data: requestChanges(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.comment) });
   })
   .get("/:model/:id", async (c) => {
-    const row = await findOne(c.get("ctx"), c.req.param("model"), c.req.param("id"));
+    const row = await findOne(c.get("ctx"), c.req.param("model"), c.req.param("id"), { locale: c.req.query("locale"), richText: c.req.query("richText") as any });
     if (!row) throw new HttpError(404, "Not found");
     return c.json({ data: row });
   })
-  .patch("/:model/:id", async (c) => c.json({ data: await updateRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"), await body(c)) }))
+  .patch("/:model/:id", async (c) => c.json({ data: await updateRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"), await body(c)), ...appsReply() }))
   .delete("/:model/:id", async (c) => c.json({ data: await deleteRecord(c.get("ctx"), c.req.param("model"), c.req.param("id")) }));
 
 export const graphqlRoutes = new Hono<AppEnv>()
-  .post("/", async (c) => c.json(await executeGraphQL(c.get("ctx"), await body(c))))
+  .post("/", async (c) => {
+    const result = await executeGraphQL(c.get("ctx"), await body(c));
+    const extra = appsReply();
+    return c.json(extra.apps ? { ...result, extensions: extra } : result);
+  })
   .get("/schema.graphql", (c) => c.text(getSDL()));
 
 /** Server-Sent Events: GET /realtime?models=a,b (token via Authorization or ?access_token=). */
@@ -90,11 +95,14 @@ export const realtimeRoutes = new Hono<AppEnv>().get("/", (c) => {
     };
     bus.on("change", listener);
     let open = true;
-    stream.onAbort(() => {
+    const end = () => {
       open = false;
       bus.off("change", listener);
       wake?.();
-    });
+    };
+    stream.onAbort(end);
+    // A stopping server ends the stream; clients reconnect on their own.
+    bus.once("shutdown", end);
     await stream.writeSSE({ event: "ready", data: JSON.stringify({ models }) });
     const ping = setInterval(() => wake?.(), 25_000);
     try {
@@ -130,6 +138,7 @@ export const realtimeRoutes = new Hono<AppEnv>().get("/", (c) => {
     } finally {
       clearInterval(ping);
       bus.off("change", listener);
+      bus.off("shutdown", end);
     }
   });
 });

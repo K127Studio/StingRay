@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { all, db, get, run, now } from "./db.js";
+import { isStopping, track } from "./lifecycle.js";
 import { sendEmail } from "./email/send.js";
 import { bus, type ChangeEvent } from "./events.js";
 import { createRecord, publishRecord, updateRecord } from "./mutations.js";
@@ -283,7 +284,10 @@ async function runAction(a: Action, scope: Scope, model: string | null) {
   }
 }
 
-export async function runAutomation(automation: Automation, change: Partial<ChangeEvent> | null, why: string) {
+/** Runs an automation now; a stopping server waits for it to finish. */
+export const runAutomation = (automation: Automation, change: Partial<ChangeEvent> | null, why: string) => track(execute(automation, change, why));
+
+async function execute(automation: Automation, change: Partial<ChangeEvent> | null, why: string) {
   const started = performance.now();
   const scope: Scope = {
     record: change?.record ?? null,
@@ -344,6 +348,7 @@ function onChange(change: ChangeEvent) {
 
 async function onTick() {
   for (const a of listAutomations()) {
+    if (isStopping()) return;
     if (!a.enabled || a.trigger.type !== "schedule" || active.has(a.id)) continue;
     const last = a.last_run_at ? new Date(a.last_run_at).getTime() : 0;
     if (Date.now() - last < a.trigger.everyMinutes * 60_000) continue;

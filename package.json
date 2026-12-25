@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Headless BaaS & API engine, database-first: REST POST-query, GraphQL, cache, hooks, webhooks, RBAC.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/K127Studio/StingRay.git"
+  },
   "bin": {
     "stingray": "bin/stingray.js"
   },

@@ -161,6 +161,82 @@ test("drafts, review, preview, rich text, search, validation, conditions", async
   );
 });
 
+test("translations of a published record wait for publish like any other change", async () => {
+  const fields = [
+    { name: "title", type: "string", translatable: true },
+    { name: "body", type: "richtext", translatable: true },
+  ];
+  const model = { name: "pages", fields, relations: [], drafts: true, i18n: { enabled: true, locales: ["en", "it", "fr"], defaultLocale: "en" } };
+  assert.equal((await call("PUT", "/system/models/pages", { model })).status, 200);
+  const pub = (await call("GET", "/system/roles")).json.find((r: any) => r.name === "public");
+  await call("PUT", "/system/roles/public", { ...pub, permissions: { ...pub.permissions, pages: { read: true } } });
+  const live = async (id: number, locale = "it") => (await call("GET", `/api/pages/${id}?locale=${locale}`, undefined, false)).json.data;
+  const draft = (id: number, body: unknown) => call("POST", `/api/pages/${id}/draft`, body);
+  const publish = (id: number, body = {}) => call("POST", `/api/pages/${id}/publish`, body);
+  const preview = async (id: number, locale: string) => {
+    const { apiUrl } = (await call("POST", `/system/preview/pages/${id}`, {})).json;
+    return (await fetch(`${apiUrl}&locale=${locale}`).then((r) => r.json())).data;
+  };
+
+  const { id } = (await call("POST", "/api/pages", { title: "Hello", _translations: { it: { title: "Ciao" } } })).json.data;
+  await publish(id);
+  assert.equal((await live(id)).title, "Ciao");
+
+  // Two separate saves add up, nothing is live yet, and the preview shows them.
+  let r = await draft(id, { _translations: { it: { title: "Salve", body: doc("Testo") } } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.data._draft.__translations.it.title, "Salve");
+  await draft(id, { title: "Hello v2", _translations: { fr: { title: "Bonjour" } } });
+  assert.equal((await live(id)).title, "Ciao", "live translation unchanged");
+  assert.equal((await live(id)).body, null);
+  assert.equal((await live(id, "fr")).title, "Hello");
+  assert.equal((await live(id)).__translations, undefined);
+  const shown = await preview(id, "it");
+  assert.equal(shown.title, "Salve");
+  assert.equal(shown.__translations, undefined);
+  assert.equal((await preview(id, "fr")).title, "Bonjour");
+  assert.equal((await call("GET", `/system/translations/pages/${id}`)).json.it.title, "Ciao");
+  assert.equal((await call("GET", `/system/translations/pages/${id}?draft=1`)).json.it.title, "Salve");
+
+  // Bad input is refused when the draft is saved, not at publish time.
+  assert.equal((await draft(id, { _translations: { it: { nope: "x" } } })).status, 400);
+  assert.equal((await draft(id, { _translations: { it: { body: { type: "doc", content: [{ type: "script" }] } } } })).status, 400);
+
+  await publish(id);
+  assert.equal((await live(id)).title, "Salve");
+  assert.equal((await live(id)).body.type, "doc");
+  assert.equal((await live(id, "fr")).title, "Bonjour");
+
+  // Discard drops them; clearing one falls back to the default language, in preview and live.
+  await draft(id, { _translations: { it: { title: "Scartato" } } });
+  await call("DELETE", `/api/pages/${id}/draft`);
+  await publish(id);
+  assert.equal((await live(id)).title, "Salve");
+  await draft(id, { _translations: { fr: { title: "" } } });
+  assert.equal((await preview(id, "fr")).title, "Hello v2");
+  assert.equal((await live(id, "fr")).title, "Bonjour");
+
+  // Scheduled publishing applies them, even if a field stopped being translatable meanwhile.
+  await draft(id, { _translations: { it: { title: "Programmato", body: doc("Altro") } } });
+  const narrower = { ...model, fields: [fields[0], { name: "body", type: "richtext" }] };
+  assert.equal((await call("PUT", "/system/models/pages", { model: narrower })).status, 200);
+  await publish(id, { at: new Date(Date.now() + 800).toISOString() });
+  assert.equal((await live(id)).title, "Salve");
+  assert.ok(await until(async () => (await live(id)).title === "Programmato"), "scheduled publish applies translations");
+  assert.equal((await live(id, "fr")).title, "Hello v2");
+});
+
+test("edits made after unpublishing a record with pending changes are not lost", async () => {
+  const { id } = (await call("POST", "/api/pages", { title: "One" })).json.data;
+  await call("POST", `/api/pages/${id}/publish`, {});
+  await call("POST", `/api/pages/${id}/draft`, { title: "Two", _translations: { it: { title: "Due" } } });
+  await call("POST", `/api/pages/${id}/unpublish`, {});
+  await call("POST", `/api/pages/${id}/draft`, { title: "Three", _translations: { it: { title: "Tre" } } });
+  await call("POST", `/api/pages/${id}/publish`, {});
+  assert.equal((await call("GET", `/api/pages/${id}`)).json.data.title, "Three");
+  assert.equal((await call("GET", `/api/pages/${id}?locale=it`)).json.data.title, "Tre");
+});
+
 test("singletons, locks and comments", async () => {
   assert.equal((await call("PUT", "/system/models/site", { model: { name: "site", fields: [{ name: "site_name", type: "string" }], relations: [], singleton: true } })).status, 200);
   await call("PUT", "/api/site/single", { site_name: "Stingray" });

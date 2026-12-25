@@ -1,6 +1,16 @@
 import { randomBytes } from "node:crypto";
+import { checkEnv } from "./configcheck.js";
 
-const env = process.env;
+// An empty variable ("JWT_SECRET=", or an unset one passed through by Docker Compose) counts as unset.
+const env: Record<string, string | undefined> = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ""));
+
+/* Stops here, before the database is opened, rather than run with a secret anyone can guess. */
+const { errors, warnings } = checkEnv(env);
+for (const w of warnings) console.warn(`[stingray] ${w}`);
+if (errors.length) {
+  for (const e of errors) console.error(`[stingray] refusing to start: ${e}`);
+  process.exit(1);
+}
 
 export const config = {
   port: Number(env.STINGRAY_PORT ?? 4000),
@@ -8,6 +18,13 @@ export const config = {
   dbPath: env.STINGRAY_DB ?? "data/stingray.db",
   mediaDir: env.STINGRAY_MEDIA_DIR ?? "data/media",
   migrationsDir: env.STINGRAY_MIGRATIONS_DIR ?? "migrations",
+  /** Apps installed from the online catalog. */
+  appsDir: env.STINGRAY_APPS_DIR ?? "data/apps",
+  /** Catalogs of apps, the first one first; "none" turns the online catalog off. */
+  appRegistries: (env.STINGRAY_APP_REGISTRIES ?? "https://raw.githubusercontent.com/K127Studio/StingRayApps/main/registry.json")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s && s !== "none"),
   extensionsDir: env.STINGRAY_EXTENSIONS_DIR ?? "extensions",
   jwtSecret: env.JWT_SECRET ?? randomBytes(32).toString("hex"),
   accessTokenTtl: Number(env.ACCESS_TOKEN_TTL ?? 15 * 60),
@@ -15,7 +32,11 @@ export const config = {
   adminEmail: env.ADMIN_EMAIL,
   adminPassword: env.ADMIN_PASSWORD,
   publicUrl: env.PUBLIC_URL ?? `http://localhost:${env.STINGRAY_PORT ?? 4000}`,
-  isProduction: env.NODE_ENV === "production",
+  isProduction: env.NODE_ENV === "production" || env.STINGRAY_ENV === "production",
+  /** Proxies in front of the server whose X-Forwarded-For entry is believed (0 = none, direct). */
+  trustProxy: env.STINGRAY_TRUST_PROXY === "true" ? 1 : Number(env.STINGRAY_TRUST_PROXY) || 0,
+  /** How long a stopping server waits for requests, webhooks, automations and backups (ms). */
+  shutdownTimeoutMs: Number(env.STINGRAY_SHUTDOWN_TIMEOUT_MS) || 8_000,
   /** Sites allowed to call the API from a browser (comma-separated origins); empty = any site. */
   corsOrigins: (env.STINGRAY_CORS_ORIGINS ?? "")
     .split(",")
@@ -24,5 +45,3 @@ export const config = {
   /** How often scheduled publishing and scheduled automations are checked (ms). Lower it in tests. */
   schedulerIntervalMs: Math.max(Number(env.STINGRAY_SCHEDULER_INTERVAL_MS) || 30_000, 200),
 };
-
-if (!env.JWT_SECRET) console.warn("[stingray] JWT_SECRET not set: tokens will not survive a restart.");

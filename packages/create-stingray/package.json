@@ -16,5 +16,10 @@
   "scripts": {
     "test": "node --test test/*.test.js"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/K127Studio/StingRay.git",
+    "directory": "packages/create-stingray"
+  }
 }

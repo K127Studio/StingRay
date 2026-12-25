@@ -1,18 +1,53 @@
 import type { Context, MiddlewareHandler } from "hono";
+import { randomUUID } from "node:crypto";
 import { getConnInfo } from "@hono/node-server/conninfo";
+import { config } from "../config.js";
+import { clientAddress } from "./ip.js";
 import { resolveContext } from "../core/auth.js";
 import { isAdmin } from "../core/permissions.js";
+import { replyStore, requestStore, safeHeaders, type RequestInfo } from "../core/requestinfo.js";
 import { checkRateLimit } from "../core/ratelimit.js";
 import { HttpError, type RequestContext } from "../core/types.js";
 
 export type AppEnv = { Variables: { ctx: RequestContext } };
 
+let warnedProxy = false;
+
+/** The caller's address, for rate limits, sign-in limits, API key allowlists and the activity log. */
 export function clientIp(c: Context) {
+  let socket: string | undefined;
   try {
-    return getConnInfo(c).remote.address;
+    socket = getConnInfo(c).remote.address;
   } catch {
-    return undefined;
+    /* no socket (in-process request) */
   }
+  const forwarded = c.req.header("x-forwarded-for");
+  if (forwarded && !config.trustProxy && !warnedProxy) {
+    warnedProxy = true;
+    console.warn("[stingray] requests carry X-Forwarded-For but STINGRAY_TRUST_PROXY is not set: behind a proxy every visitor shares one address, and its limits. Set it to the number of proxies.");
+  }
+  return clientAddress(socket, forwarded, config.trustProxy);
+}
+
+function requestInfo(c: Context, ctx: RequestContext): RequestInfo {
+  const header = (name: string) => c.req.header(name) ?? null;
+  // Without the query string of the page it came from: it may hold tokens.
+  const referer = header("referer");
+  return {
+    id: randomUUID(),
+    at: new Date().toISOString(),
+    method: c.req.method,
+    path: c.req.path,
+    host: header("host"),
+    ip: ctx.ip ?? null,
+    country: config.trustProxy ? header("cf-ipcountry") : null,
+    userAgent: header("user-agent"),
+    language: header("accept-language"),
+    origin: header("origin"),
+    referer: referer && referer.split(/[?#]/)[0],
+    headers: { ...safeHeaders(c.req.header() as Record<string, string>), ...(referer ? { referer: referer.split(/[?#]/)[0] } : {}) },
+    user: { kind: ctx.kind, id: ctx.user?.id ?? null, email: ctx.user?.email ?? null, role: ctx.role, apiKey: ctx.apiKey?.name ?? null },
+  };
 }
 
 /** Resolves who is calling (JWT, API key or public) once per request. */
@@ -28,7 +63,7 @@ export const withContext: MiddlewareHandler<AppEnv> = async (c, next) => {
   const locale = c.req.header("x-locale");
   if (locale) ctx.locale = locale;
   c.set("ctx", ctx);
-  await next();
+  await requestStore.run(requestInfo(c, ctx), () => replyStore.run({}, next));
 };
 
 export const rateLimit: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -58,7 +93,7 @@ export function auditMeta(c: Context<AppEnv>, actor?: { id?: number | null; emai
   const ctx = c.get("ctx");
   return {
     actor: actor !== undefined ? actor : ctx?.user ? { id: ctx.user.id, email: ctx.user.email, role: ctx.user.role } : ctx?.apiKey ? { email: `api-key:${ctx.apiKey.name}`, id: ctx.apiKey.id, role: ctx.role } : null,
-    ip: c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || clientIp(c) || null,
+    ip: clientIp(c) ?? null,
     userAgent: c.req.header("user-agent") ?? null,
   };
 }

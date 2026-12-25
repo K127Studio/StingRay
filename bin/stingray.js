@@ -40,7 +40,8 @@ function dev() {
   let restarting = false;
   let stopping = false;
   const run = () => {
-    child = spawn(process.execPath, [self, "start"], { stdio: "inherit" });
+    // The ipc channel carries the stop request on Windows, where a signal would just kill the server.
+    child = spawn(process.execPath, [self, "start"], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
     child.on("exit", (code) => {
       child = null;
       if (stopping) process.exit(0);
@@ -50,6 +51,10 @@ function dev() {
       } else if (code) console.error(`[stingray] server exited with code ${code}: waiting for a change to restart.`);
     });
   };
+  const stopChild = () => {
+    if (process.platform === "win32" && child.connected) child.send("shutdown");
+    else child.kill();
+  };
   let timer = null;
   const restart = (why) => {
     clearTimeout(timer);
@@ -57,7 +62,7 @@ function dev() {
       console.log(`[stingray] ${why} changed: restarting`);
       if (child) {
         restarting = true;
-        child.kill();
+        stopChild();
       } else run();
     }, 150);
   };
@@ -82,7 +87,7 @@ function dev() {
   watchExtensions();
   const stop = () => {
     stopping = true;
-    if (child) child.kill();
+    if (child) stopChild();
     else process.exit(0);
   };
   process.on("SIGINT", stop);

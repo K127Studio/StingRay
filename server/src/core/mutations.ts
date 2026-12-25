@@ -132,7 +132,7 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
     if ((DRAFT_COLUMNS as readonly string[]).includes(key)) continue;
     if (key === "_translations") {
       if (!model.i18n.enabled) throw new HttpError(400, `Model ${model.name} has no i18n`);
-      translations = value ?? {};
+      translations = checkTranslations(model, value ?? {});
       continue;
     }
     if (key === model.primaryKey && mode === "create" && model.primaryKeyType === "TEXT") {
@@ -236,21 +236,41 @@ function writeLinks(model: ModelDef, id: string | number, links: Prepared["links
   }
 }
 
-function writeTranslations(model: ModelDef, id: string | number, translations: Prepared["translations"]) {
+/** Validated translations, ready to store: unknown fields are refused, rich text is checked like the field itself. */
+function checkTranslations(model: ModelDef, translations: Prepared["translations"]): Prepared["translations"] {
   const translatable = new Set(model.fields.filter((f) => f.translatable).map((f) => f.name));
+  const out: Prepared["translations"] = {};
   for (const [locale, values] of Object.entries(translations)) {
     if (!/^[a-z]{2}(-[A-Z]{2})?$/.test(locale)) throw new HttpError(400, `Invalid locale: ${locale}`);
     if (locale === model.i18n.defaultLocale) continue;
-    const prev = get<{ data: string }>(`SELECT data FROM _sr_translations WHERE model = ? AND record_id = ? AND locale = ?`, [model.name, String(id), locale]);
-    const merged = { ...(prev ? JSON.parse(prev.data) : {}) };
+    out[locale] = {};
     for (const [k, v] of Object.entries(values ?? {})) {
       if (!translatable.has(k)) throw new HttpError(400, `Field "${k}" is not translatable`);
-      // Rich text translations get the same checks as the field itself.
-      merged[k] = v !== null && v !== "" && model.fields.find((f) => f.name === k)?.type === "richtext" ? toRichText(v, `${k} (${locale})`) : v;
+      out[locale][k] = v !== null && v !== "" && model.fields.find((f) => f.name === k)?.type === "richtext" ? toRichText(v, `${k} (${locale})`) : v;
     }
+  }
+  return out;
+}
+
+/** Field by field, `over` on top of `base`. */
+export function mergeTranslations(base: Prepared["translations"] | undefined, over: Prepared["translations"] | undefined): Prepared["translations"] {
+  const out = { ...(base ?? {}) };
+  for (const [locale, values] of Object.entries(over ?? {})) out[locale] = { ...out[locale], ...values };
+  return out;
+}
+
+/** The live translations of a record, by locale. */
+export function readTranslations(model: ModelDef, id: string | number): Prepared["translations"] {
+  return Object.fromEntries(all<{ locale: string; data: string }>(`SELECT locale, data FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]).map((r) => [r.locale, JSON.parse(r.data)]));
+}
+
+function storeTranslations(model: ModelDef, id: string | number, translations: Prepared["translations"]) {
+  if (!Object.keys(translations).length) return;
+  const merged = mergeTranslations(readTranslations(model, id), translations);
+  for (const locale of Object.keys(translations)) {
     run(
       `INSERT INTO _sr_translations (model, record_id, locale, data) VALUES (?, ?, ?, ?) ON CONFLICT(model, record_id, locale) DO UPDATE SET data = excluded.data`,
-      [model.name, String(id), locale, merged],
+      [model.name, String(id), locale, merged[locale]],
     );
   }
 }
@@ -328,7 +348,7 @@ function applyCreate(ctx: RequestContext, plan: CreatePlan) {
       : run(`INSERT INTO ${q(model.table)} DEFAULT VALUES`);
     const id = model.primaryKeyType === "TEXT" ? prepared.columns[model.primaryKey] : Number(res.lastInsertRowid);
     writeLinks(model, id, prepared.links);
-    writeTranslations(model, id, prepared.translations);
+    storeTranslations(model, id, prepared.translations);
     const record = rawRecord(model, id);
     saveRevision(model, id, "create", record, ctx);
     return { id, record };
@@ -369,7 +389,7 @@ function applyUpdate(ctx: RequestContext, plan: UpdatePlan) {
     saveRevision(model, id, "update", previous, ctx);
     if (cols.length) run(`UPDATE ${q(model.table)} SET ${cols.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...cols.map((c) => prepared.columns[c]), id]);
     writeLinks(model, id, prepared.links);
-    writeTranslations(model, id, prepared.translations);
+    storeTranslations(model, id, prepared.translations);
     return rawRecord(model, id);
   } catch (error) {
     translateSqlError(error);
@@ -567,23 +587,26 @@ function setColumns(model: ModelDef, id: string | number, cols: Data) {
 
 /**
  * Saves changes as a draft. A record that was never published is simply updated (nothing is live yet);
- * a published one keeps its live values and stores the changes in _draft until published.
+ * a published one keeps its live values and stores the changes in _draft (translations in
+ * _draft.__translations) until published. Changes still pending after an unpublish stay in _draft
+ * too: publish applies it on top, so writing the row directly would bring the older values back.
  */
 export async function saveDraft(ctx: RequestContext, modelName: string, id: string | number, input: Data) {
   const model = draftModel(modelName);
   const current = editable(ctx, model, id);
-  if (current._status !== "published") {
+  if (current._status !== "published" && !current._draft) {
     const { _status, ...rest } = input ?? {};
     return updateRecord(ctx, modelName, id, rest);
   }
   const plan = await planUpdate(ctx, model, id, input ?? {});
   const { updated_at, _status, _published_at, _publish_at, ...cols } = plan.prepared.columns;
   const previousDraft = (current._draft ?? {}) as Data;
-  const draft = { ...previousDraft, ...cols, __links: { ...(previousDraft.__links ?? {}), ...plan.prepared.links } };
+  const draft: Data = { ...previousDraft, ...cols, __links: { ...(previousDraft.__links ?? {}), ...plan.prepared.links } };
+  const translations = mergeTranslations(previousDraft.__translations, plan.prepared.translations);
+  if (Object.keys(translations).length) draft.__translations = translations;
   const record = tx(() => {
     saveRevision(model, id, "draft", current, ctx);
     setColumns(model, id, { _draft: draft });
-    writeTranslations(model, id, plan.prepared.translations);
     return rawRecord(model, id);
   });
   finalize(ctx, model, "update", id, record, current);
@@ -616,7 +639,14 @@ export function publishRecord(ctx: RequestContext, modelName: string, id: string
       return redact(ctx, model, structuredClone(record));
     }
   }
-  const { __links, ...draftCols } = (current._draft ?? {}) as Data;
+  const { __links, __translations, ...draftCols } = (current._draft ?? {}) as Data;
+  // The schema may have changed since the draft was saved: fields no longer translatable are left out.
+  const translatable = new Set(model.i18n.enabled ? model.fields.filter((f) => f.translatable).map((f) => f.name) : []);
+  const translations = Object.fromEntries(
+    Object.entries((__translations ?? {}) as Prepared["translations"])
+      .map(([locale, values]) => [locale, Object.fromEntries(Object.entries(values).filter(([k]) => translatable.has(k)))] as const)
+      .filter(([, values]) => Object.keys(values).length),
+  );
   const live = new Set(all(`PRAGMA table_info(${q(model.table)})`).map((c) => c.name));
   const cols: Data = Object.fromEntries(Object.entries(draftCols).filter(([k]) => live.has(k) && k !== model.primaryKey));
   const record = tx(() => {
@@ -627,6 +657,7 @@ export function publishRecord(ctx: RequestContext, modelName: string, id: string
       translateSqlError(error);
     }
     writeLinks(model, id, __links ?? {});
+    storeTranslations(model, id, translations);
     return rawRecord(model, id);
   });
   finalize(ctx, model, "publish", id, record, current);

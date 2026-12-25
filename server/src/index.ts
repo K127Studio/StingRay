@@ -10,8 +10,10 @@ import { config } from "./config.js";
 import { ADMIN_DIST } from "./paths.js";
 import { seedAdmin } from "./core/auth.js";
 import { cache } from "./core/cache.js";
-import { all, get, run } from "./core/db.js";
-import { publish, startWebhookWorker } from "./core/events.js";
+import { flushAudit } from "./core/audit.js";
+import { all, db, get, run } from "./core/db.js";
+import { bus, publish, startWebhookWorker } from "./core/events.js";
+import { beginStop, drain, isStopping, pendingWork } from "./core/lifecycle.js";
 import { loadHookFiles } from "./core/hooks.js";
 import { readMedia } from "./core/media.js";
 import { bulkCreate, bulkDelete, bulkUpdate, createRecord, deleteRecord, updateRecord } from "./core/mutations.js";
@@ -25,6 +27,10 @@ import { previewRecord, verifyPreviewToken } from "./core/preview.js";
 import { syncAllSearch } from "./core/search.js";
 import { bootstrapBackupTables, runScheduledBackup } from "./core/backup.js";
 import { bootstrapAutomationTables, startAutomations } from "./core/automations.js";
+import { appAsset } from "./core/apps/catalog.js";
+import { finishConnect } from "./core/apps/connect.js";
+import { startApps } from "./core/apps/runner.js";
+import { bootstrapAppTables } from "./core/apps/store.js";
 import { HttpError, SYSTEM_CTX } from "./core/types.js";
 import { buildOpenApi } from "./api/openapi.js";
 import { authRoutes } from "./http/auth.js";
@@ -36,12 +42,14 @@ bootstrapSystemTables();
 bootstrapCollabTables();
 bootstrapBackupTables();
 bootstrapAutomationTables();
+bootstrapAppTables();
 loadRegistry();
 syncAllSearch();
 loadRoles();
 seedAdmin();
 onSchemaChange(() => cache.clear());
 await loadHookFiles(config.extensionsDir);
+startApps();
 
 const app = new Hono<AppEnv>();
 
@@ -98,7 +106,16 @@ for (const prefix of ["/api", "/graphql", "/auth", "/custom"]) {
   app.use(`${prefix}/*`, bodyLimit({ maxSize: 5 * 1024 * 1024, onError: tooLarge("5 MB") }));
 }
 
-app.get("/health", (c) => c.json({ ok: true, env: config.env }));
+/* For load balancers and containers: 503 while stopping, or when the database does not answer. */
+app.get("/health", (c) => {
+  if (isStopping()) return c.json({ ok: false, stopping: true }, 503);
+  try {
+    get("SELECT 1");
+  } catch {
+    return c.json({ ok: false }, 503);
+  }
+  return c.json({ ok: true, env: config.env });
+});
 app.get("/openapi.json", (c) => c.json(buildOpenApi()));
 
 for (const prefix of ["/api", "/graphql", "/realtime", "/auth", "/system", "/custom"]) {
@@ -152,6 +169,19 @@ app.get("/preview/:model/:id", (c) => {
   return c.json({ data: previewRecord(model, id, { locale: c.req.query("locale"), richText: c.req.query("richText") }) });
 });
 
+/* Icons and screenshots of apps, for <img> in the admin. An SVG opened on its own cannot run scripts. */
+app.get("/app-assets/:id/*", async (c) => {
+  const id = c.req.param("id");
+  const { body, mime } = await appAsset(id, decodeURIComponent(c.req.path.slice(`/app-assets/${id}/`.length)));
+  return c.body(new Uint8Array(body), 200, { "content-type": mime, "cache-control": "public, max-age=300", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" });
+});
+
+/* Where a vendor's site sends the admin back after "Connect": see core/apps/connect.ts. */
+app.get("/app-connect/callback", async (c) => {
+  c.header("cache-control", "no-store");
+  return c.redirect(await finishConnect(c.req.query() as Record<string, string>));
+});
+
 /* Custom endpoints: every file in extensions/endpoints default-exports (router, services) => void */
 const custom = new Hono<AppEnv>();
 const services = { query, findOne, createRecord, updateRecord, deleteRecord, bulkCreate, bulkUpdate, bulkDelete, db: { all, get, run }, cache, publish, HttpError, SYSTEM_CTX };
@@ -184,6 +214,7 @@ app.get("/", (c) => c.redirect(existsSync(dist) ? "/admin/" : "/openapi.json"));
 startWebhookWorker();
 // Scheduled publishing: every 30 s, records whose _publish_at has passed go live.
 setInterval(() => {
+  if (isStopping()) return;
   try {
     runScheduledPublishing();
   } catch (error) {
@@ -194,6 +225,40 @@ setInterval(() => {
 setInterval(() => runScheduledBackup().catch((error) => console.error("[stingray] scheduled backup:", error)), 5 * 60_000).unref();
 startAutomations();
 
-serve({ fetch: app.fetch, port: config.port }, (info) => {
+const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`[stingray] API on http://localhost:${info.port} (${config.env}) · db ${config.dbPath}`);
 });
+
+/**
+ * Clean stop: no new connections, realtime streams closed, open requests and background work
+ * finished (up to STINGRAY_SHUTDOWN_TIMEOUT_MS), then the database is closed.
+ */
+async function shutdown(why: string) {
+  if (isStopping()) return;
+  beginStop();
+  console.log(`[stingray] ${why}: stopping`);
+  const http = server as import("node:http").Server;
+  const closed = new Promise<void>((done) => http.close(() => done()));
+  // Kept-alive connections count as open: close each one as soon as it has nothing in flight.
+  const idle = setInterval(() => http.closeIdleConnections(), 100);
+  bus.emit("shutdown");
+  const finished = await Promise.race([closed.then(drain).then(() => true), new Promise<false>((r) => setTimeout(() => r(false), config.shutdownTimeoutMs))]);
+  clearInterval(idle);
+  if (!finished) {
+    console.warn(`[stingray] still busy after ${config.shutdownTimeoutMs} ms (${pendingWork()} background task(s)): stopping anyway`);
+    http.closeAllConnections();
+  }
+  await Promise.race([flushAudit(), new Promise((r) => setTimeout(r, 1000))]);
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.close();
+  } catch (error) {
+    console.error("[stingray] closing the database:", (error as Error).message);
+  }
+  console.log("[stingray] stopped");
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
+// Windows has no signals to catch: `stingray dev` and PM2 send this message instead.
+if (process.send) process.on("message", (m) => void (m === "shutdown" && shutdown("shutdown requested")));

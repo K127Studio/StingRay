@@ -107,7 +107,7 @@ export function buildOpenApi() {
       post: { tags: tag, summary: `Create ${m.name}`, operationId: `create_${m.name}`, requestBody: { required: true, content: json(inputRef) }, responses: { 201: { description: "Created", content: json({ type: "object", properties: { data: ref } }) }, 400: err } },
     };
     paths[`/api/${m.name}/{id}`] = {
-      get: { tags: tag, summary: `Get one ${m.name}`, operationId: `get_${m.name}`, parameters: idParam, responses: { 200: { description: "Record", content: json({ type: "object", properties: { data: ref } }) }, 404: err } },
+      get: { tags: tag, summary: `Get one ${m.name}`, operationId: `get_${m.name}`, parameters: [...idParam, { name: "locale", in: "query", schema: { type: "string" } }, { name: "richText", in: "query", schema: { type: "string", enum: ["json", "html"] } }], responses: { 200: { description: "Record", content: json({ type: "object", properties: { data: ref } }) }, 404: err } },
       patch: { tags: tag, summary: `Update ${m.name}`, operationId: `update_${m.name}`, parameters: idParam, requestBody: { required: true, content: json(inputRef) }, responses: { 200: { description: "Updated", content: json({ type: "object", properties: { data: ref } }) }, 404: err } },
       delete: { tags: tag, summary: `Delete ${m.name}${m.softDelete ? " (soft)" : ""}`, operationId: `delete_${m.name}`, parameters: idParam, responses: { 200: { description: "Deleted" }, 404: err } },
     };
@@ -128,7 +128,7 @@ export function buildOpenApi() {
         post: {
           tags: tag,
           summary: "Save changes as a draft",
-          description: "On a published record the changes are kept aside (_draft) and the live version does not change until publish. On a draft they are saved directly.",
+          description: "On a published record the changes are kept aside (_draft) and the live version, translations included, does not change until publish. On a draft they are saved directly.",
           operationId: `saveDraft_${m.name}`,
           parameters: idParam,
           requestBody: { required: true, content: json(inputRef) },

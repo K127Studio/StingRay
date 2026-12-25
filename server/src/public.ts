@@ -4,6 +4,11 @@
  */
 export { HttpError, SYSTEM_CTX } from "./core/types.js";
 export { defineHooks } from "./core/hooks.js";
+export { defineApp } from "./core/apps/services.js";
+export type { AppConnectContext, AppContext, AppModule, AppServices } from "./core/apps/services.js";
+export type { RequestInfo } from "./core/requestinfo.js";
+export type { AppAction, AppResult } from "./core/apps/actions.js";
+export type { AppEvent, AppInput, AppManifest, AppPermissions } from "./core/apps/manifest.js";
 export type { ModelDef, FieldDef, RelationDef, RequestContext, User } from "./core/types.js";
 export type { HookModule, HookEvent, HookFn, HookName } from "./core/hooks.js";
 export type { AppEnv } from "./http/env.js";

@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { config } from "../config.js";
 import { cache } from "./cache.js";
 import { all, db, get, q, run, now } from "./db.js";
+import { isStopping, track } from "./lifecycle.js";
 import { adapterFor } from "./media.js";
 import { loadRoles } from "./permissions.js";
 import { emitSchemaChange, listModels, loadRegistry } from "./registry.js";
@@ -43,7 +44,14 @@ const NAME = /^stingray-\d{8}-\d{6}-(auto|manual|safety)(\.db|-media\.tar\.gz|-f
 // Never restored: the list of backups itself must survive a restore.
 const KEEP_LIVE = new Set(["_sr_backups"]);
 
+/** Temporary files of a backup, download or restore that a crash or forced stop cut short. */
+function removeLeftovers() {
+  if (!existsSync(localDir())) return;
+  for (const f of readdirSync(localDir())) if (/^\.(partial|download|restore)-/.test(f)) rmSync(join(localDir(), f), { force: true });
+}
+
 export function bootstrapBackupTables() {
+  removeLeftovers();
   db.exec(`CREATE TABLE IF NOT EXISTS _sr_backups (
     name TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -123,15 +131,25 @@ async function writeArchive(file: string, content: BackupContent) {
  * Makes a backup now. kind: manual (from the admin), auto (timer), safety (before a restore).
  * content: database, media files or both (default: the automatic backup setting).
  */
-export async function createBackup(kind: "manual" | "auto" | "safety" = "manual", contentInput?: BackupContent) {
+export const createBackup = (kind: "manual" | "auto" | "safety" = "manual", contentInput?: BackupContent) => track(makeBackup(kind, contentInput));
+
+async function makeBackup(kind: "manual" | "auto" | "safety", contentInput?: BackupContent) {
   const settings = loadBackupSettings();
   const content = contentInput ? contentOf(contentInput) : settings.content;
   const name = `stingray-${stamp()}-${kind}${content === "db" ? ".db" : content === "media" ? "-media.tar.gz" : "-full.tar.gz"}`;
   mkdirSync(localDir(), { recursive: true });
   const file = join(localDir(), name);
-  rmSync(file, { force: true });
-  if (content === "db") vacuumInto(file);
-  else await writeArchive(file, content);
+  // Written under a temporary name: a file with a backup's name is always a complete one.
+  const partial = join(localDir(), `.partial-${name}`);
+  rmSync(partial, { force: true });
+  try {
+    if (content === "db") vacuumInto(partial);
+    else await writeArchive(partial, content);
+    renameSync(partial, file);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  }
   const size = statSync(file).size;
   let driver = "local";
   let key = name;
@@ -244,7 +262,9 @@ const safeKey = (key: string) => !!key && !key.startsWith("/") && !key.includes(
  * Replaces the live data with a backup's: the database, the media files or both, as the backup
  * holds. A safety backup of the same content is taken first.
  */
-export async function restoreBackup(name: string) {
+export const restoreBackup = (name: string) => track(restoreNow(name));
+
+async function restoreNow(name: string) {
   const row = rowOf(name);
   const content: BackupContent = row.content ?? "db";
   mkdirSync(localDir(), { recursive: true });
@@ -309,7 +329,7 @@ export async function restoreBackup(name: string) {
 /** Timer: an automatic backup when the interval has passed since the last one. */
 export async function runScheduledBackup() {
   const s = loadBackupSettings();
-  if (!s.enabled) return null;
+  if (!s.enabled || isStopping()) return null;
   const last = get<{ created_at: string }>(`SELECT created_at FROM _sr_backups WHERE kind = 'auto' ORDER BY created_at DESC LIMIT 1`);
   if (last && Date.now() - new Date(last.created_at).getTime() < s.intervalHours * 3600_000) return null;
   return createBackup("auto");

@@ -1,0 +1,306 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { config } from "../../config.js";
+import { all, get, now, run } from "../db.js";
+import { bus, type ChangeEvent } from "../events.js";
+import { registerHooks, type HookEvent } from "../hooks.js";
+import { isStopping, track } from "../lifecycle.js";
+import { mergeTranslations } from "../mutations.js";
+import { rawRecord } from "../query.js";
+import { getModel, hasModel, onSchemaChange } from "../registry.js";
+import { currentRequest, requestStore, type RequestInfo } from "../requestinfo.js";
+import { HttpError } from "../types.js";
+import { perform } from "./actions.js";
+import { findApp, loadModule } from "./catalog.js";
+import type { AppEvent } from "./manifest.js";
+import { AppRejection, AppStop, createServices, type AppContext } from "./services.js";
+import { bootstrapAppTables, cleanOptions, connectionsFor, getConnection, getInstalled, resolveSettings, type AppConnection } from "./store.js";
+
+/**
+ * Runs apps on data events.
+ *   before*  inside the request: may change the data or refuse the operation. No retries.
+ *   after*   from a queue in the database: survives a restart, retried with growing waits, one
+ *            at a time per record so results land in order. A run can happen twice (a crash after
+ *            the work but before it was recorded), so apps should be safe to repeat.
+ */
+
+const AFTER: Record<ChangeEvent["event"], AppEvent> = { create: "afterCreate", update: "afterUpdate", delete: "afterDelete", publish: "afterPublish", unpublish: "afterUnpublish" };
+const MAX_ATTEMPTS = 5;
+const MAX_PARALLEL = 4;
+const MAX_CHAIN = 5;
+const BEFORE_TIMEOUT_MS = 30_000;
+const KEEP_RUNS = 500;
+/** 15 s, 1 min, 4 min, 16 min (shorter when tests lower the scheduler interval). */
+const retryDelay = (attempt: number) => Math.min(15_000, config.schedulerIntervalMs) * 4 ** (attempt - 1);
+
+/** Connections whose work caused the current one: an app is never triggered by its own writes. */
+const chainStore = new AsyncLocalStorage<number[]>();
+
+type Data = Record<string, any>;
+interface Payload {
+  record: Data | null;
+  previous: Data | null;
+  at: string;
+  request: RequestInfo | null;
+}
+
+const COLUMNS = new Set(["updated_at", "_draft"]);
+function changedFields(next: Data | null, previous: Data | null) {
+  return Object.keys(next ?? {}).filter((k) => !COLUMNS.has(k) && JSON.stringify(next![k] ?? null) !== JSON.stringify(previous?.[k] ?? null));
+}
+
+interface Work extends Payload {
+  connection: AppConnection;
+  event: AppContext["event"];
+  id: string | number | null;
+  data: Data | null;
+  attempt: number;
+  chain: number[];
+  log: string[];
+}
+
+/** What an app writes counts as done by the request that triggered it, not by whichever one woke the queue. */
+const inOrigin = <T>(work: Work, fn: () => Promise<T>) => requestStore.run(work.request, () => chainStore.run([...work.chain, work.connection.id], fn));
+
+/** Loads the app, runs it and does what it returned, all within a time limit. Secrets are removed from the log and from errors. */
+async function execute(work: Work): Promise<Data[]> {
+  const { connection: c, log } = work;
+  const entry = findApp(c.app_id);
+  const { manifest } = entry;
+  const installed = getInstalled(c.app_id);
+  const model = getModel(c.model);
+  const { values, missing, secrets } = resolveSettings(manifest, installed.settings);
+  const redact = (s: string) => secrets.reduce((text, secret) => text.replaceAll(secret, "•••"), s);
+  if (missing.length) throw new AppStop(`Not set up yet: ${missing.join(", ")}`);
+  const app = await loadModule(entry);
+
+  const timeout = work.event.startsWith("before") ? Math.min(manifest.timeoutMs, BEFORE_TIMEOUT_MS) : manifest.timeoutMs;
+  const abort = new AbortController();
+  const ctx: AppContext = {
+    app: { id: manifest.id, version: manifest.version },
+    event: work.event,
+    model: structuredClone(model),
+    id: work.id,
+    record: structuredClone(work.record),
+    previous: structuredClone(work.previous),
+    data: structuredClone(work.data),
+    changed: work.data ? changedFields(work.data, work.record) : changedFields(work.record, work.previous),
+    settings: values,
+    options: cleanOptions(manifest, model, c.options, c.events, false),
+    at: work.at,
+    request: installed.granted.request ? structuredClone(work.request) : null,
+    attempt: work.attempt,
+    signal: abort.signal,
+    services: createServices(c.app_id, installed.granted, abort.signal, values, secrets),
+    log: (message) => void (log.length < 100 && log.push(redact(String(message)).slice(0, 500))),
+    reject: (message) => {
+      throw new AppRejection(message);
+    },
+  };
+  let timer: NodeJS.Timeout;
+  const late = new Promise<never>((_, no) => {
+    timer = setTimeout(() => {
+      const error = new Error(`Took longer than ${timeout / 1000} s`);
+      no(error);
+      abort.abort(error);
+    }, timeout);
+  });
+  try {
+    return await Promise.race([inOrigin(work, async () => perform(await app.run(ctx), ctx)), late]);
+  } catch (error) {
+    const message = redact((error as Error)?.message ?? String(error)).slice(0, 1000);
+    if (error instanceof AppRejection) throw new AppRejection(message);
+    // HttpError: Stingray itself refused what the app wrote, and would again.
+    throw error instanceof AppStop || error instanceof HttpError || (error as any)?.retry === false ? new AppStop(message) : new Error(message);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
+/* ----------------------------------------------------------------- before* */
+
+async function runBefore(event: AppEvent, e: HookEvent) {
+  const chain = chainStore.getStore() ?? [];
+  if (chain.length >= MAX_CHAIN) return;
+  let data = e.data;
+  let changed = false;
+  for (const c of connectionsFor(e.model.name, event)) {
+    if (chain.includes(c.id)) continue;
+    const log: string[] = [];
+    const started = performance.now();
+    const record = e.previous ?? null;
+    let error: Error | null = null;
+    try {
+      // beforeDelete has no incoming data.
+      const changes = await execute({ connection: c, event, id: e.id ?? null, record, previous: null, at: now(), request: currentRequest(), data: event === "beforeDelete" ? null : (data ?? {}), attempt: 1, chain, log });
+      for (const { _translations, ...rest } of changes) {
+        data = { ...data, ...rest };
+        if (_translations) data._translations = mergeTranslations(data._translations, _translations);
+        changed = true;
+      }
+    } catch (err) {
+      error = err as Error;
+    }
+    try {
+      run(
+        `INSERT INTO _sr_app_runs (app_id, connection_id, model, record_id, event, status, attempts, log, error, duration_ms, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+        [c.app_id, c.id, c.model, e.id === undefined ? null : String(e.id), event, error ? "failed" : "success", log, error?.message ?? null, Math.round(performance.now() - started), now(), now()],
+      );
+      prune(c.app_id);
+    } catch {
+      /* the app was removed while it ran */
+    }
+    // ctx.reject() always refuses the operation; other failures only when the connection says so.
+    if (error && (c.on_error === "block" || error instanceof AppRejection)) throw new HttpError(422, error.message);
+  }
+  return changed ? data : undefined;
+}
+
+/* ----------------------------------------------------------------- after*: queue */
+
+function enqueue(c: AppConnection, event: AppContext["event"], id: string | number, change: Omit<Payload, "request">, chain: number[]) {
+  // Addresses and devices are personal data: kept in the queue only for apps allowed to see them.
+  const payload: Payload = { ...change, request: getInstalled(c.app_id).granted.request ? currentRequest() : null };
+  const res = run(
+    `INSERT INTO _sr_app_runs (app_id, connection_id, model, record_id, event, status, next_attempt_at, payload, chain, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+    [c.app_id, c.id, c.model, String(id), event, now(), payload, chain, now(), now()],
+  );
+  setImmediate(processRuns);
+  return Number(res.lastInsertRowid);
+}
+
+function onChange(change: ChangeEvent) {
+  const chain = chainStore.getStore() ?? [];
+  if (chain.length >= MAX_CHAIN) return;
+  try {
+    for (const c of connectionsFor(change.model, AFTER[change.event])) {
+      if (!chain.includes(c.id)) enqueue(c, AFTER[change.event], change.id, { record: change.record, previous: change.previous ?? null, at: change.at }, chain);
+    }
+  } catch (error) {
+    // The record is saved already: a queue problem must not fail the request.
+    console.error("[stingray] apps:", error);
+  }
+}
+
+const running = new Set<number>();
+
+async function runOne(row: any) {
+  const attempt = row.attempts + 1;
+  const log: string[] = [];
+  const started = performance.now();
+  const finish = (status: string, error: string | null, next: string | null = null) =>
+    run(`UPDATE _sr_app_runs SET status = ?, error = ?, next_attempt_at = ?, log = ?, duration_ms = ?, payload = CASE WHEN ? = 'success' THEN NULL ELSE payload END, updated_at = ? WHERE id = ?`, [
+      status,
+      error,
+      next,
+      log,
+      Math.round(performance.now() - started),
+      status,
+      now(),
+      row.id,
+    ]);
+  run(`UPDATE _sr_app_runs SET status = 'running', attempts = ?, updated_at = ? WHERE id = ?`, [attempt, now(), row.id]);
+  try {
+    const connection = getConnection(row.connection_id);
+    if (row.event !== "manual" && (!connection.enabled || !getInstalled(row.app_id).enabled)) return void finish("skipped", "Turned off before it could run");
+    const { record, previous, at = row.created_at, request = null } = JSON.parse(row.payload) as Payload;
+    const id = getModel(row.model).primaryKeyType === "TEXT" ? row.record_id : Number(row.record_id);
+    await execute({ connection, event: row.event, id, record, previous, at, request, data: null, attempt, chain: JSON.parse(row.chain), log });
+    finish("success", null);
+  } catch (error) {
+    const giveUp = error instanceof AppRejection || error instanceof AppStop || error instanceof HttpError || attempt >= MAX_ATTEMPTS;
+    finish(giveUp ? "failed" : "retrying", (error as Error).message, giveUp ? null : new Date(Date.now() + retryDelay(attempt)).toISOString());
+  }
+  prune(row.app_id);
+}
+
+export function processRuns() {
+  // Stopping: queued runs stay in the database and go on after the restart.
+  if (isStopping() || running.size >= MAX_PARALLEL) return;
+  const due = all(
+    `SELECT * FROM _sr_app_runs r WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ?
+       AND NOT EXISTS (SELECT 1 FROM _sr_app_runs p WHERE p.connection_id = r.connection_id AND p.record_id = r.record_id AND p.id < r.id AND p.status IN ('pending', 'retrying', 'running'))
+     ORDER BY id LIMIT ?`,
+    [now(), MAX_PARALLEL - running.size],
+  );
+  for (const row of due) {
+    if (running.has(row.id)) continue;
+    running.add(row.id);
+    // Outside any app's context: the chain of a run is the one stored with it.
+    chainStore.run([], () =>
+      track(runOne(row))
+        .catch((error) => console.error("[stingray] apps:", error))
+        .finally(() => {
+          running.delete(row.id);
+          setImmediate(processRuns);
+        }),
+    );
+  }
+}
+
+function prune(appId: string) {
+  run(`DELETE FROM _sr_app_runs WHERE app_id = ? AND status IN ('success', 'failed', 'skipped') AND id <= (SELECT id FROM _sr_app_runs WHERE app_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`, [appId, appId, KEEP_RUNS]);
+}
+
+/* ----------------------------------------------------------------- admin operations */
+
+export function runOnRecord(appId: string, connectionId: number, recordId: unknown) {
+  const c = getConnection(connectionId);
+  if (c.app_id !== appId) throw new HttpError(404, "Connection not found");
+  if (!hasModel(c.model)) throw new HttpError(400, "This model no longer exists");
+  const model = getModel(c.model);
+  const record = recordId === undefined || recordId === "" ? null : rawRecord(model, recordId as string);
+  if (!record) throw new HttpError(404, `${c.model} ${recordId ?? ""} not found`);
+  return { runId: enqueue(c, "manual", record[model.primaryKey], { record, previous: null, at: now() }, []) };
+}
+
+export function retryRun(appId: string, id: number) {
+  const row = get(`SELECT * FROM _sr_app_runs WHERE id = ? AND app_id = ?`, [id, appId]);
+  if (!row) throw new HttpError(404, "Run not found");
+  if (row.status !== "failed" || !row.payload) throw new HttpError(409, "Only failed after-save runs can be retried");
+  run(`UPDATE _sr_app_runs SET status = 'pending', attempts = 0, error = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?`, [now(), now(), id]);
+  setImmediate(processRuns);
+}
+
+export function listAppRuns(appId: string) {
+  return all(`SELECT id, connection_id, model, record_id, event, status, attempts, next_attempt_at, log, error, duration_ms, created_at, payload IS NOT NULL AS retryable FROM _sr_app_runs WHERE app_id = ? ORDER BY id DESC LIMIT 100`, [appId]).map((r) => ({
+    ...r,
+    log: JSON.parse(r.log),
+    retryable: !!r.retryable && r.status === "failed",
+  }));
+}
+
+export async function testApp(id: string) {
+  const entry = findApp(id);
+  const installed = getInstalled(id);
+  const { values, missing, secrets } = resolveSettings(entry.manifest, installed.settings);
+  if (missing.length) throw new HttpError(400, `Not set up yet: ${missing.join(", ")}`);
+  const app = await loadModule(entry);
+  if (!app.test) return { message: "Settings are complete" };
+  const signal = AbortSignal.timeout(BEFORE_TIMEOUT_MS);
+  try {
+    return { message: String((await app.test({ settings: values, signal, services: createServices(id, installed.granted, signal, values, secrets) })) ?? "It works") };
+  } catch (error) {
+    throw new HttpError(
+      502,
+      secrets.reduce((text, s) => text.replaceAll(s, "•••"), (error as Error).message),
+    );
+  }
+}
+
+export function startApps() {
+  // Runs cut off by a crash or a forced stop start again.
+  run(`UPDATE _sr_app_runs SET status = 'pending', next_attempt_at = ? WHERE status = 'running'`, [now()]);
+  registerHooks(
+    {
+      model: "*",
+      beforeCreate: (e) => runBefore("beforeCreate", e) as any,
+      beforeUpdate: (e) => runBefore("beforeUpdate", e) as any,
+      beforeDelete: async (e) => void (await runBefore("beforeDelete", e)),
+    },
+    "apps",
+  );
+  bus.on("change", onChange);
+  // Restoring a backup made before apps existed drops these tables, and every save looks them up.
+  onSchemaChange(bootstrapAppTables);
+  setInterval(processRuns, Math.min(2000, config.schedulerIntervalMs)).unref();
+}

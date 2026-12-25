@@ -2,6 +2,7 @@ node_modules
 web/dist
 data/*.db*
 data/media
+data/apps
 .env
 data/*.log
 data/logs

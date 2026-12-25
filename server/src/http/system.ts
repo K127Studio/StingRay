@@ -14,7 +14,7 @@ import { backupFile, createBackup, deleteBackup, listBackups, loadBackupSettings
 import { createReadStream, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import { deleteAutomation, getAutomation, listAutomations, listRuns, runAutomation, saveAutomation } from "../core/automations.js";
-import { listRevisions, purgeRecord, restoreRecord, rollbackRevision } from "../core/mutations.js";
+import { listRevisions, mergeTranslations, purgeRecord, readTranslations, restoreRecord, rollbackRevision } from "../core/mutations.js";
 import { deleteRole, listRoles, saveRole } from "../core/permissions.js";
 import { getComponent, getModel, listComponents, listModels } from "../core/registry.js";
 import { applySchema, deleteComponent, deleteModel, exportSchema, listMigrations, saveComponent, saveModel } from "../core/schema.js";
@@ -22,6 +22,9 @@ import { allSettings, setSetting } from "../core/system.js";
 import { BUILTIN_PAGINATION, effectivePagination, globalPagination, HARD_MAX_LIMIT, saveGlobalPagination } from "../core/pagination.js";
 import { activeDatabase, DEFAULT_PORTS, maskDatabase, saveDatabase, testDatabase } from "../core/database.js";
 import { exportModel, importModel } from "../core/transfer.js";
+import { connectResult, disconnect, startConnect } from "../core/apps/connect.js";
+import { listAppRuns, retryRun, runOnRecord, testApp } from "../core/apps/runner.js";
+import { deleteConnection, getAppDetails, installApp, listApps, removeApp, saveConnection, saveSettings, setAppEnabled, updateApp } from "../core/apps/store.js";
 import { HttpError } from "../core/types.js";
 import { generateClient, generateTypes } from "../api/typegen.js";
 import { getSDL } from "../api/graphql.js";
@@ -277,13 +280,13 @@ export const systemRoutes = new Hono<AppEnv>()
   .post("/revisions/:id/rollback", (c) => c.json({ data: rollbackRevision(c.get("ctx"), Number(c.req.param("id"))) }))
   .post("/trash/:model/:id/restore", (c) => c.json({ data: restoreRecord(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
   .delete("/trash/:model/:id", (c) => c.json(purgeRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"))))
-  .get("/translations/:model/:id", (c) =>
-    c.json(
-      Object.fromEntries(
-        all(`SELECT locale, data FROM _sr_translations WHERE model = ? AND record_id = ?`, [c.req.param("model"), c.req.param("id")]).map((r) => [r.locale, JSON.parse(r.data)]),
-      ),
-    ),
-  )
+  /* Live translations by locale; ?draft=1 puts the pending ones on top, as the editor sees them. */
+  .get("/translations/:model/:id", (c) => {
+    const model = getModel(c.req.param("model"));
+    const live = readTranslations(model, c.req.param("id"));
+    if (!c.req.query("draft") || !model.drafts) return c.json(live);
+    return c.json(mergeTranslations(live, rawRecord(model, c.req.param("id"))?._draft?.__translations));
+  })
 
   /* ---------- preview, locks, comments, review */
   .post("/preview/:model/:id", async (c) => {
@@ -354,6 +357,49 @@ export const systemRoutes = new Hono<AppEnv>()
   })
   .delete("/backups/:name", async (c) => {
     await deleteBackup(c.req.param("name"));
+    return c.json({ ok: true });
+  })
+
+  /* ---------- apps */
+  .get("/apps", async (c) => c.json(await listApps(c.req.query("refresh") === "1")))
+  .get("/apps/:id", async (c) => c.json(await getAppDetails(c.req.param("id"))))
+  .post("/apps/:id/install", async (c) => {
+    await installApp(c.req.param("id"), (await body(c)).version);
+    return c.json(await getAppDetails(c.req.param("id")), 201);
+  })
+  .post("/apps/:id/update", async (c) => {
+    await updateApp(c.req.param("id"), (await body(c)).version);
+    return c.json(await getAppDetails(c.req.param("id")));
+  })
+  .delete("/apps/:id", (c) => {
+    removeApp(c.req.param("id"));
+    return c.json({ ok: true });
+  })
+  .put("/apps/:id/enabled", async (c) => {
+    setAppEnabled(c.req.param("id"), (await body(c)).enabled === true);
+    return c.json({ ok: true });
+  })
+  .put("/apps/:id/settings", async (c) => {
+    saveSettings(c.req.param("id"), await body(c));
+    return c.json(await getAppDetails(c.req.param("id")));
+  })
+  .post("/apps/:id/connect", (c) => c.json(startConnect(c.req.param("id"))))
+  .get("/apps/:id/connect/:result", (c) => c.json(connectResult(c.req.param("id"), c.req.param("result"))))
+  .delete("/apps/:id/connect", (c) => {
+    disconnect(c.req.param("id"));
+    return c.json({ ok: true });
+  })
+  .post("/apps/:id/test", async (c) => c.json(await testApp(c.req.param("id"))))
+  .post("/apps/:id/connections", async (c) => c.json(saveConnection(c.req.param("id"), null, await body(c)), 201))
+  .put("/apps/:id/connections/:connection", async (c) => c.json(saveConnection(c.req.param("id"), Number(c.req.param("connection")), await body(c))))
+  .delete("/apps/:id/connections/:connection", (c) => {
+    deleteConnection(c.req.param("id"), Number(c.req.param("connection")));
+    return c.json({ ok: true });
+  })
+  .post("/apps/:id/connections/:connection/run", async (c) => c.json(runOnRecord(c.req.param("id"), Number(c.req.param("connection")), (await body(c)).recordId), 202))
+  .get("/apps/:id/runs", (c) => c.json(listAppRuns(c.req.param("id"))))
+  .post("/apps/:id/runs/:run/retry", (c) => {
+    retryRun(c.req.param("id"), Number(c.req.param("run")));
     return c.json({ ok: true });
   })
 

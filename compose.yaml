@@ -1,0 +1,38 @@
+# Stingray behind Caddy, which gets and renews the HTTPS certificate for DOMAIN.
+# Put DOMAIN, JWT_SECRET, ADMIN_EMAIL and ADMIN_PASSWORD in .env, then: docker compose up -d --build
+services:
+  stingray:
+    build: .
+    restart: unless-stopped
+    # Longer than STINGRAY_SHUTDOWN_TIMEOUT_MS, so a stop is never cut short.
+    stop_grace_period: 20s
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
+      STINGRAY_CORS_ORIGINS: ${STINGRAY_CORS_ORIGINS:-}
+      PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
+      # Caddy is the one proxy in front. The port is not published, so nobody can go around it.
+      STINGRAY_TRUST_PROXY: "1"
+    volumes:
+      - data:/app/data
+      - migrations:/app/migrations
+      - ./extensions:/app/extensions:ro
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN} --to stingray:4000
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+    depends_on:
+      - stingray
+
+volumes:
+  data:
+  migrations:
+  caddy:
