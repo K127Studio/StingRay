@@ -2,9 +2,13 @@ import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+/** On Windows the server can hold its folder open for a moment after `dev` has exited, so deleting is retried. */
+const removeDir = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const bin = join(root, "bin", "stingray.js");
@@ -79,7 +83,7 @@ test("dev restarts when an extension changes, and stops cleanly", async () => {
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGTERM");
     await exited;
-    rmSync(dir, { recursive: true, force: true });
+    await removeDir(dir);
   }
   // The server must be gone with the watcher: nothing may keep the port.
   await new Promise((r) => setTimeout(r, 500));
@@ -110,7 +114,7 @@ function devIn(setup: (dir: string) => void = () => {}) {
       child.kill("SIGTERM");
       await exited;
     }
-    rmSync(dir, { recursive: true, force: true });
+    await removeDir(dir);
   };
   return { dir, port, out, waitFor, stop };
 }
