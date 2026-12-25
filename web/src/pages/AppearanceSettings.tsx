@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Input, Select, Switch } from "@dem-ui/core/base";
+import { Badge, Box, Button, Card, Input, Paragraph, Select, Switch, Text } from "@dem-ui/core/base";
 import { GranularBgColorPicker, GranularColorPicker } from "@dem-ui/core/functional";
 import { PALETTE, colorClasses, colorFromClasses } from "../lib/colors";
 import { RotateCcw, Save } from "lucide-react";
 import { api } from "../lib/api";
 import { COLOR_KEYS, DEFAULT_APPEARANCE, GLASS_COLORS, useAppearance, type Appearance, type ColorKey, type FontChoice } from "../lib/appearance";
-import { Panel, useAction } from "../lib/ui";
+import { Panel, preview, useAction } from "../lib/ui";
 
 const GOOGLE_FONTS = ["Geist", "DM Sans", "Manrope", "Plus Jakarta Sans", "Space Grotesk", "IBM Plex Sans", "Outfit", "Sora", "Figtree", "Work Sans", "Lexend", "Poppins", "Roboto", "Nunito Sans", "Fraunces", "Playfair Display", "Instrument Serif", "JetBrains Mono"];
 const CUSTOM = "__custom";
@@ -44,7 +44,7 @@ function FontPicker({ label, description, value, onChange }: { label: string; de
   const [custom, setCustom] = useState(fontValue(value) === CUSTOM);
   const selected = custom ? CUSTOM : fontValue(value);
   return (
-    <div className="flex flex-col gap-3">
+    <Box className="flex flex-col gap-3">
       <Select
         label={label}
         value={selected}
@@ -59,12 +59,14 @@ function FontPicker({ label, description, value, onChange }: { label: string; de
           }
         }}
       />
-      <div className="-mt-1 text-xs text-foreground-muted">{description}</div>
+      <Paragraph size="xs" isMuted className="-mt-1">{description}</Paragraph>
       {custom && <Input label="Google font family" value={value.family} placeholder="e.g. Albert Sans" description="Exact name as on fonts.google.com" onChange={(v) => onChange({ family: v, source: "google" })} />}
-      <div className="rounded-lg border border-border bg-foreground/[0.03] px-4 py-3 text-lg text-foreground" style={{ fontFamily: value.source === "system" ? "system-ui" : `"${value.family}", sans-serif` }}>
-        The quick brown fox jumps over the lazy dog · 0123456789
-      </div>
-    </div>
+      <Card variant="inset" className="px-4 py-3">
+        <Paragraph size="lg" style={{ fontFamily: value.source === "system" ? "system-ui" : `"${value.family}", sans-serif` }}>
+          The quick brown fox jumps over the lazy dog · 0123456789
+        </Paragraph>
+      </Card>
+    </Box>
   );
 }
 
@@ -72,17 +74,17 @@ function FontPicker({ label, description, value, onChange }: { label: string; de
 function ColorField({ label, value, fallback, onChange }: { label: string; value?: string; fallback: string; onChange: (v: string | undefined) => void }) {
   const shown = value ?? fallback;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <Box className="flex min-w-0 flex-col gap-1.5">
       <GranularColorPicker label={label} palette={PALETTE} value={colorClasses(shown)} onChange={(next) => onChange(colorFromClasses(next, shown))} />
-      <div className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
-        <span className="font-mono">{value ? value : `${fallback} · default`}</span>
+      <Box className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
+        <Text isMono>{value ? value : `${fallback} · default`}</Text>
         {value && (
-          <button type="button" className="hover:text-foreground" onClick={() => onChange(undefined)}>
+          <Button variant="text" size="text" onClick={() => onChange(undefined)}>
             Reset
-          </button>
+          </Button>
         )}
-      </div>
-    </div>
+      </Box>
+    </Box>
   );
 }
 
@@ -106,21 +108,21 @@ export function AppearanceSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <Panel
         title="Fonts"
         subtitle="Google fonts are loaded from fonts.googleapis.com by each admin's browser; bundled and system fonts need no download."
         actions={
-          <div className="flex gap-2">
-            {dirty && <Badge size="sm" variant="warning">Unsaved · previewing</Badge>}
+          <Box className="flex gap-2">
+            {dirty && <Badge variant="warning">Unsaved · previewing</Badge>}
             <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={save} disabled={!dirty}>Save</Button>
-          </div>
+          </Box>
         }
       >
-        <div className="grid items-start gap-6 lg:grid-cols-2">
+        <Box className="grid items-start gap-6 lg:grid-cols-2">
           <FontPicker label="Primary font" description="Body text, buttons, inputs, tables" value={a.primaryFont} onChange={(f) => setA({ ...a, primaryFont: f })} />
           <FontPicker label="Secondary font" description="Headings and titles" value={a.secondaryFont} onChange={(f) => setA({ ...a, secondaryFont: f })} />
-        </div>
+        </Box>
       </Panel>
 
       <Panel
@@ -132,42 +134,36 @@ export function AppearanceSettings() {
           </Button>
         }
       >
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-wrap gap-2">
+        <Box className="flex flex-col gap-6">
+          <Box className="flex flex-wrap gap-2">
             {PRESETS.map((p) => (
-              <button
-                key={p.name}
-                type="button"
-                onClick={() => setA({ ...a, colors: p.colors, glow: { ...a.glow, colors: p.glow } })}
-                className="flex items-center gap-2 rounded-full border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:border-border-strong"
-              >
-                <span className="h-3 w-3 rounded-full" style={{ background: p.colors.accent ?? GLASS_COLORS.accent }} />
+              <Button key={p.name} variant="chip" size="sm" roundness="full" className="text-foreground" onClick={() => setA({ ...a, colors: p.colors, glow: { ...a.glow, colors: p.glow } })} icon={<Box className="h-3 w-3 rounded-full" style={{ background: p.colors.accent ?? GLASS_COLORS.accent }} />}>
                 {p.name}
-              </button>
+              </Button>
             ))}
-          </div>
-          <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          </Box>
+          <Box className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {COLOR_KEYS.map((k) => (
               <ColorField key={k} label={COLOR_LABEL[k]} value={a.colors[k]} fallback={GLASS_COLORS[k]} onChange={(v) => setColor(k, v)} />
             ))}
-          </div>
-        </div>
+          </Box>
+        </Box>
       </Panel>
 
       <Panel title="Background and shape" subtitle="Page background (solid or gradient), the blurred glow on top of it, and how round the corners are">
-        <div className="flex flex-col gap-5">
-          <div className="grid items-start gap-4 sm:grid-cols-3 mb-4">
-            <div className="flex min-w-0 flex-col gap-1.5">
+        <Box className="flex flex-col gap-5">
+          <Box className="grid items-start gap-4 sm:grid-cols-3 mb-4">
+            <Box className="flex min-w-0 flex-col gap-1.5">
               <GranularBgColorPicker label="Page background" palette={PALETTE} themeMode="dark" value={a.background} onChange={(v) => setA({ ...a, background: v })} />
-              <div className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
-                <span>{a.background ? (/bg-(linear|gradient)-to/.test(a.background) ? "Gradient" : "Solid colour") : "Theme background"}</span>
+              <Box className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
+                <Text>{a.background ? (/bg-(linear|gradient)-to/.test(a.background) ? "Gradient" : "Solid colour") : "Theme background"}</Text>
                 {a.background && (
-                  <button type="button" className="hover:text-foreground" onClick={() => setA({ ...a, background: "" })}>
+                  <Button variant="text" size="text" onClick={() => setA({ ...a, background: "" })}>
                     Reset
-                  </button>
+                  </Button>
                 )}
-              </div>
-            </div>
+              </Box>
+            </Box>
             <Select
               label="Corners"
               value={a.radius}
@@ -179,18 +175,18 @@ export function AppearanceSettings() {
               onChange={(v) => setA({ ...a, radius: v as Appearance["radius"] })}
             />
             {/* Laid out like the fields beside it: label, a control-high row, a helper line. */}
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <span className="text-sm font-medium text-foreground">Stingray</span>
-              <div className="flex h-(--ui-control-md) items-center rounded-control border border-border bg-white/[0.02] px-3">
+            <Box className="flex min-w-0 flex-col gap-1.5">
+              <Text size="sm" weight="medium">Stingray</Text>
+              <Box className="flex h-(--ui-control-md) items-center rounded-control border border-border bg-white/[0.02] px-3">
                 <Switch size="sm" checked={a.animateStingray !== false} onChange={(v) => setA({ ...a, animateStingray: v })} label="Animate on save and load" />
-              </div>
-            </div>
-          </div>
+              </Box>
+            </Box>
+          </Box>
           <Switch checked={a.glow.enabled} onChange={(v) => setA({ ...a, glow: { ...a.glow, enabled: v } })} label="Background glow" />
           {a.glow.enabled && (
             <>
-              <p className="-mt-3 text-xs text-foreground-muted">Each colour's opacity sets how strong its glow is.</p>
-              <div className="grid items-start gap-4 sm:grid-cols-3">
+              <Paragraph size="xs" isMuted className="-mt-3">Each colour's opacity sets how strong its glow is.</Paragraph>
+              <Box className="grid items-start gap-4 sm:grid-cols-3">
                 {a.glow.colors.map((c, i) => (
                   <ColorField
                     key={i}
@@ -204,14 +200,14 @@ export function AppearanceSettings() {
                     }}
                   />
                 ))}
-              </div>
+              </Box>
             </>
           )}
-        </div>
+        </Box>
       </Panel>
 
       <Panel title="Preview" subtitle="The whole admin already shows your changes; save to keep them">
-        <div className="flex flex-wrap items-center gap-3">
+        <Box className="flex flex-wrap items-center gap-3">
           <Button>Primary</Button>
           <Button variant="secondary">Secondary</Button>
           <Button variant="outline">Outline</Button>
@@ -220,8 +216,8 @@ export function AppearanceSettings() {
           <Badge variant="success">success</Badge>
           <Badge variant="warning">warning</Badge>
           <Badge variant="danger">danger</Badge>
-        </div>
+        </Box>
       </Panel>
-    </div>
+    </Box>
   );
 }

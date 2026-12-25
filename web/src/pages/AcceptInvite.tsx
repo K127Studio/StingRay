@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Button, Card, CardContent, Input } from "@dem-ui/core/base";
+import { FormNote } from "@dem-ui/core/ui";
+import { Box, Button, Card, CardContent, Form, Heading, Input, Paragraph, Strong } from "@dem-ui/core/base";
 import { api } from "../lib/api";
 import { navigate } from "../lib/router";
 import { Logo } from "../components/Logo";
@@ -36,28 +37,27 @@ export function AcceptInvite() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-4">
+    <Box className="flex min-h-screen items-center justify-center p-4">
       <Card className="w-full max-w-md">
         <CardContent className="flex flex-col gap-5 py-8">
-          <div className="flex flex-col items-center gap-3 text-center">
+          <Box className="flex flex-col items-center gap-3 text-center">
             <Logo />
-            <div className="font-display text-xl font-semibold text-foreground">{done ? "You're all set" : "Accept your invitation"}</div>
+            <Heading level={1} size="xl">{done ? "You're all set" : "Accept your invitation"}</Heading>
             {info && !done && (
-              <div className="text-sm text-foreground-muted">
-                Choose a password for <strong className="text-foreground">{info.email}</strong> ({info.role}).
-              </div>
+              <Paragraph size="sm" isMuted>
+                Choose a password for <Strong className="text-foreground">{info.email}</Strong> ({info.role}).
+              </Paragraph>
             )}
-          </div>
-          {error && <div className="rounded-control border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">{error}</div>}
+          </Box>
+          {error && <FormNote tone="danger">{error}</FormNote>}
           {done ? (
             <>
-              <div className="text-center text-sm text-foreground-muted">Your password is saved. {info?.role === "admin" ? "Sign in to the admin panel." : "You can now sign in to the apps that use Stingray."}</div>
+              <Paragraph align="center" size="sm" isMuted>Your password is saved. {info?.role === "admin" ? "Sign in to the admin panel." : "You can now sign in to the apps that use Stingray."}</Paragraph>
               {info?.role === "admin" && <Button onClick={() => navigate("/", true)}>Sign in</Button>}
             </>
           ) : (
             info && (
-              <form
-                className="flex flex-col gap-4"
+              <Form
                 onSubmit={(e) => {
                   e.preventDefault();
                   submit();
@@ -68,11 +68,11 @@ export function AcceptInvite() {
                 <Button type="submit" isLoading={busy} disabled={password.length < 8 || password !== confirm}>
                   Set password
                 </Button>
-              </form>
+              </Form>
             )
           )}
         </CardContent>
       </Card>
-    </div>
+    </Box>
   );
 }

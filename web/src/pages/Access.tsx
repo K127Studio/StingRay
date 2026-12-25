@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Button, Checkbox, Input, Select, Switch } from "@dem-ui/core/base";
-import { DataTable, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
-import { ChevronRight, Copy, MailPlus, Plus, Save, ShieldCheck, ShieldOff, Trash2, UserPlus } from "lucide-react";
+import { FormNote, TabHeading } from "@dem-ui/core/ui";
+import { Badge, Box, Button, Checkbox, Input, Paragraph, Select, Strong, Switch, Text } from "@dem-ui/core/base";
+import { DataTable, DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
+import { ChevronRight, MailPlus, Plus, Save, ShieldCheck, ShieldOff, Trash2, UserPlus } from "lucide-react";
 import { useSchema } from "../App";
 import { api } from "../lib/api";
-import { CodeArea, Collapse, fmtDate, Panel, useAction, useAsync } from "../lib/ui";
+import { CodeArea, Collapse, Copyable, fmtDate, Loading, Panel, useAction, useAsync, useToast } from "../lib/ui";
 
 type Op = "create" | "read" | "update" | "delete";
 const OPS: Op[] = ["create", "read", "update", "delete"];
@@ -13,7 +13,7 @@ const OP_LABEL: Record<Op, string> = { create: "Create", read: "Read", update: "
 
 export function AccessPage() {
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="Roles & users" subtitle="Per-model RBAC, Row-Level Security and field permissions" />
       <Tabs defaultValue="roles" variant="enclosed">
         <TabsList>
@@ -21,17 +21,13 @@ export function AccessPage() {
           <TabsTrigger value="users">Users</TabsTrigger>
         </TabsList>
         <TabsContent value="roles">
-          <div className="pt-5">
-            <Roles />
-          </div>
+          <Roles />
         </TabsContent>
         <TabsContent value="users">
-          <div className="pt-5">
-            <Users />
-          </div>
+          <Users />
         </TabsContent>
       </Tabs>
-    </div>
+    </Box>
   );
 }
 
@@ -43,115 +39,113 @@ function Roles() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [newRole, setNewRole] = useState("");
   const act = useAction();
+  const toast = useToast();
 
   useEffect(() => {
     const r = roles?.find((x) => x.name === current);
     if (r) setDraft(structuredClone(r));
   }, [roles, current]);
 
-  if (!roles || !draft) return <div className="text-foreground-muted">Loading…</div>;
+  if (!roles || !draft) return <Loading />;
   const isAdminRole = draft.name === "admin";
   const perms = draft.permissions as Record<string, any>;
   const setPerm = (model: string, patch: any) => setDraft((d: any) => ({ ...d, permissions: { ...d.permissions, [model]: { ...(d.permissions[model] ?? {}), ...patch } } }));
   const toggle = (model: string, op: Op, on: boolean) => setPerm(model, { [op]: on ? (perms[model]?.[op] && perms[model][op] !== true ? perms[model][op] : true) : false });
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+    <Box className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
       <Panel title="Roles">
-        <div className="-mx-2 flex flex-col gap-0.5">
+        <Box className="-mx-2 flex flex-col gap-0.5">
           {roles.map((r) => (
-            <button key={r.name} onClick={() => setCurrent(r.name)} className={`flex items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm ${r.name === current ? "bg-white/10 text-foreground" : "text-foreground-muted hover:bg-white/5"}`}>
-              <ShieldCheck className="h-3.5 w-3.5" />
+            <Button key={r.name} variant="nav" size="row" aria-current={r.name === current || undefined} onClick={() => setCurrent(r.name)} icon={<ShieldCheck className="h-3.5 w-3.5" />}>
               {r.name}
-            </button>
+            </Button>
           ))}
-        </div>
-        <div className="mt-4 flex items-center gap-2">
+        </Box>
+        <Box className="mt-4 flex items-center gap-2">
           <Input size="sm" placeholder="new-role" value={newRole} onChange={(v) => setNewRole(v.replace(/[^a-z0-9_-]/gi, ""))} />
-          <Button size="icon" variant="secondary" aria-label="Add role" className="h-(--ui-control-sm) w-(--ui-control-sm)" disabled={!newRole} icon={<Plus className="h-4 w-4" />} onClick={async () => {
+          <Button size="icon-sm" variant="secondary" aria-label="Add role" disabled={!newRole} icon={<Plus className="h-4 w-4" />} onClick={async () => {
             if (await act(() => api.put(`/system/roles/${newRole}`, { description: "", permissions: {} }), "Role created")) {
               await reload();
               setCurrent(newRole);
               setNewRole("");
             }
           }} />
-        </div>
+        </Box>
       </Panel>
 
-      <div className="flex flex-col gap-4">
+      <Box className="flex flex-col gap-4">
         <Panel
           title={`Role ${draft.name}`}
           subtitle={isAdminRole ? "Full access: not configurable." : "Filter variables: $user.id, $user.email, $user.role, $now"}
           actions={
             !isAdminRole && (
-              <div className="flex gap-2">
+              <Box className="flex gap-2">
                 {!["authenticated", "public"].includes(draft.name) && (
-                  <Button size="sm" variant="ghost" icon={<Trash2 className="h-4 w-4" />} onClick={async () => (await act(() => api.del(`/system/roles/${draft.name}`), "Role deleted")) && (setCurrent("authenticated"), reload())}>
+                  <DeleteButton question={`Delete the role "${draft.name}"?`} buttonProps={{ size: "sm" }} onDelete={() => api.del(`/system/roles/${draft.name}`)} onDeleted={() => (toast("ok", "Role deleted"), setCurrent("authenticated"), reload())}>
                     Delete
-                  </Button>
+                  </DeleteButton>
                 )}
                 <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={async () => (await act(() => api.put(`/system/roles/${draft.name}`, draft), "Permissions saved")) && reload()}>
                   Save
                 </Button>
-              </div>
+              </Box>
             )
           }
         >
-          <div className="grid items-end gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+          <Box className="grid items-end gap-4 sm:grid-cols-2 2xl:grid-cols-3">
             <Input label="Description" value={draft.description ?? ""} disabled={isAdminRole} onChange={(v) => setDraft({ ...draft, description: v })} />
             <Input label="Rate limit (req.)" type="number" disabled={isAdminRole} value={draft.rate_limit?.max ? String(draft.rate_limit.max) : ""} placeholder="default" onChange={(v) => setDraft({ ...draft, rate_limit: v ? { windowMs: draft.rate_limit?.windowMs ?? 60000, max: Number(v) } : null })} />
             <Input label="Window (ms)" type="number" disabled={isAdminRole || !draft.rate_limit} value={String(draft.rate_limit?.windowMs ?? 60000)} onChange={(v) => setDraft({ ...draft, rate_limit: { ...draft.rate_limit, windowMs: Number(v) } })} />
-          </div>
+          </Box>
         </Panel>
 
         {!isAdminRole && (
           <Panel title="Model permissions" subtitle="Expand a model for RLS filters, presets and field permissions · a dot marks a filtered operation">
-            <div className="overflow-x-auto">
-              <div className="min-w-[420px] text-sm">
-                <div className={`${GRID} border-b border-border pb-2 text-xs font-medium tracking-wide text-foreground-muted uppercase`}>
-                  <span>Model</span>
+            <Box className="overflow-x-auto">
+              <Text as="div" size="sm" className="min-w-[420px]">
+                <Box className={`${GRID} border-b border-border pb-2 text-xs font-medium tracking-wide text-foreground-muted uppercase`}>
+                  <Text>Model</Text>
                   {OPS.map((op) => (
-                    <span key={op} className="text-center">
+                    <Text key={op} align="center">
                       {OP_LABEL[op]}
-                    </span>
+                    </Text>
                   ))}
-                  <span />
-                </div>
+                  <Text />
+                </Box>
                 {["*", ...models.map((m) => m.name)].map((name) => {
                   const p = perms[name] ?? {};
                   const model = models.find((m) => m.name === name);
                   const open = expanded === name;
                   return (
-                    <div key={name} className={`border-b border-border/60 transition-colors ${open ? "bg-white/[0.03]" : ""}`}>
-                      <div className={`${GRID} h-12 rounded-control hover:bg-white/[0.03]`}>
-                        <button className="truncate text-left font-medium text-foreground" onClick={() => setExpanded(open ? null : name)}>
-                          {name === "*" ? <span className="text-foreground-muted">* all models</span> : name}
-                        </button>
+                    <Box key={name} className={`border-b border-border/60 transition-colors ${open ? "bg-white/[0.03]" : ""}`}>
+                      <Box className={`${GRID} h-12 rounded-control hover:bg-white/[0.03]`}>
+                        <Button variant="text" size="text" className="shrink justify-start truncate text-sm [font-weight:500] text-foreground" onClick={() => setExpanded(open ? null : name)}>
+                          {name === "*" ? <Text isMuted>* all models</Text> : name}
+                        </Button>
                         {OPS.map((op) => {
                           const rls = p[op] && p[op] !== true && (p[op].filter || p[op].presets);
                           return (
-                            <div key={op} className="relative flex justify-center">
+                            <Box key={op} className="relative flex justify-center">
                               <Checkbox aria-label={`${name} ${op}`} checked={!!p[op]} onChange={(v) => toggle(name, op, v)} />
-                              {rls && <span title={op === "create" ? "Create presets" : "RLS filter"} className="pointer-events-none absolute top-1/2 left-1/2 ml-4 h-2 w-2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_8px_rgb(139_140_248/0.8)]" />}
-                            </div>
+                              {rls && <Text title={op === "create" ? "Create presets" : "RLS filter"} className="pointer-events-none absolute top-1/2 left-1/2 ml-4 h-2 w-2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_8px_rgb(139_140_248/0.8)]" />}
+                            </Box>
                           );
                         })}
-                        <button className="flex justify-end text-foreground-muted hover:text-foreground" onClick={() => setExpanded(open ? null : name)} aria-label="Details" aria-expanded={open}>
-                          <ChevronRight className={`h-4 w-4 transition-transform duration-300 ${open ? "rotate-90" : ""}`} />
-                        </button>
-                      </div>
+                        <Button variant="text" size="text" className="justify-end" aria-label="Details" aria-expanded={open} onClick={() => setExpanded(open ? null : name)} icon={<ChevronRight className={`h-4 w-4 transition-transform duration-300 ${open ? "rotate-90" : ""}`} />} />
+                      </Box>
                       <Collapse open={open} className="px-3 pt-1 pb-4">
                         <PermissionDetail perm={p} fields={model ? [...model.fields.map((f) => f.name), ...model.relations.filter((r) => r.type === "belongsTo").map((r) => r.foreignKey!)] : []} onChange={(np) => setDraft((d: any) => ({ ...d, permissions: { ...d.permissions, [name]: np } }))} />
                       </Collapse>
-                    </div>
+                    </Box>
                   );
                 })}
-              </div>
-            </div>
+              </Text>
+            </Box>
           </Panel>
         )}
-      </div>
-    </div>
+      </Box>
+    </Box>
   );
 }
 
@@ -180,25 +174,27 @@ function PermissionDetail({ perm, fields, onChange }: { perm: any; fields: strin
     }
   };
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid gap-4 md:grid-cols-2">
+    <Box className="flex flex-col gap-4">
+      <Box className="grid gap-4 md:grid-cols-2">
         {(["read", "update", "delete", "create"] as Op[]).map((op) => (
-          <div key={op} className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-foreground">
-              {op === "create" ? "Create presets" : `RLS filter · ${OP_LABEL[op]}`} {!perm[op] && <span className="text-foreground-muted">(operation not allowed)</span>}
-            </span>
-            <CodeArea rows={3} value={texts[op]} onChange={(t) => apply(op, t)} placeholder={op === "create" ? '{ "owner_id": "$user.id" }' : '{ "owner_id": { "_eq": "$user.id" } }'} />
-          </div>
+          <CodeArea
+            key={op}
+            label={
+              <Text size="xs">
+              {op === "create" ? "Create presets" : `RLS filter · ${OP_LABEL[op]}`} {!perm[op] && <Text isMuted>(operation not allowed)</Text>}
+              </Text>
+            }
+            rows={3} value={texts[op]} onChange={(t) => apply(op, t)} placeholder={op === "create" ? '{ "owner_id": "$user.id" }' : '{ "owner_id": { "_eq": "$user.id" } }'} />
         ))}
-      </div>
-      {err && <div className="text-xs text-danger">{err}</div>}
+      </Box>
+      {err && <Paragraph size="xs" className="text-danger">{err}</Paragraph>}
       {fields.length > 0 && (
-        <div className="grid gap-4 md:grid-cols-2">
+        <Box className="grid gap-4 md:grid-cols-2">
           <Select multiple label="Hidden fields (read)" value={perm.fields?.hidden ?? []} onChange={(v) => onChange({ ...perm, fields: { ...perm.fields, hidden: v } })} options={fields.map((f) => ({ value: f, label: f }))} placeholder="None" />
           <Select multiple label="Read-only fields (write)" value={perm.fields?.readonly ?? []} onChange={(v) => onChange({ ...perm, fields: { ...perm.fields, readonly: v } })} options={fields.map((f) => ({ value: f, label: f }))} placeholder="None" />
-        </div>
+        </Box>
       )}
-    </div>
+    </Box>
   );
 }
 
@@ -211,17 +207,18 @@ function Users() {
   const [inviteResult, setInviteResult] = useState<{ email: string; link: string; emailed: boolean; emailError?: string } | null>(null);
   const [form, setForm] = useState({ email: "", password: "", role: "authenticated" });
   const act = useAction();
+  const toast = useToast();
   const roleOptions = (roles ?? []).map((r) => ({ value: r.name, label: r.name }));
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex justify-end gap-2">
+    <Box className="flex flex-col gap-4">
+      <Box className="flex justify-end gap-2">
         <Button size="sm" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>
           New user
         </Button>
         <Button size="sm" icon={<MailPlus className="h-4 w-4" />} onClick={() => setInviting(true)}>
           Invite
         </Button>
-      </div>
+      </Box>
       <DataTable
         data={data ?? []}
         keyExtractor={(u: any) => String(u.id)}
@@ -232,32 +229,33 @@ function Users() {
             key: "email",
             header: "Email",
             render: (u: any) => (
-              <span className="flex items-center gap-2">
+              <Text className="flex items-center gap-2">
                 {u.email}
                 {u.invite_pending && (
-                  <Badge size="sm" variant="warning" title={`Invited ${fmtDate(u.invited_at)}`}>
+                  <Badge variant="warning" title={`Invited ${fmtDate(u.invited_at)}`}>
                     invited
                   </Badge>
                 )}
-              </span>
+              </Text>
             ),
           },
-          { key: "role", header: "Role", render: (u: any) => <div className="w-44"><Select size="sm" value={u.role} options={roleOptions} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { role: v }), "Role updated")) && reload()} /></div> },
-          { key: "provider", header: "Provider", render: (u: any) => <Badge size="sm">{u.provider ?? "local"}</Badge> },
-          { key: "two_factor_method", header: "2FA", render: (u: any) => (u.two_factor_method ? <Badge size="sm" variant="success">{u.two_factor_method === "totp" ? "app" : "email"}</Badge> : <span className="text-foreground-muted">off</span>) },
+          { key: "role", header: "Role", render: (u: any) => <Box className="w-44"><Select size="sm" value={u.role} options={roleOptions} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { role: v }), "Role updated")) && reload()} /></Box> },
+          { key: "provider", header: "Provider", render: (u: any) => <Badge>{u.provider ?? "local"}</Badge> },
+          { key: "two_factor_method", header: "2FA", render: (u: any) => (u.two_factor_method ? <Badge variant="success">{u.two_factor_method === "totp" ? "app" : "email"}</Badge> : <Text isMuted>off</Text>) },
           { key: "last_login_at", header: "Last login", render: (u: any) => fmtDate(u.last_login_at) },
           { key: "disabled", header: "Active", render: (u: any) => <Switch size="sm" checked={!u.disabled} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { disabled: !v }))) && reload()} aria-label="Active" /> },
         ]}
         rowActions={(u: any) => (
-          <div className="flex items-center gap-1">
+          <Box className="flex items-center gap-1">
             {u.two_factor_method && (
-              <Button
-                size="xs"
-                variant="ghost"
-                icon={<ShieldOff className="h-3.5 w-3.5" />}
-                aria-label="Reset 2FA"
-                title="Reset 2FA (lost device): removes the user's second factor and signs them out everywhere"
-                onClick={async () => confirm(`Reset two-factor authentication for ${u.email}? They will be signed out and must enrol again if 2FA is required.`) && (await act(() => api.post(`/system/users/${u.id}/2fa/reset`), "2FA reset · user signed out")) && reload()}
+              <DeleteButton
+                title="Reset two-factor authentication?"
+                question={`${u.email} loses the second factor (for a lost device) and is signed out everywhere.`}
+                detail="They must enrol again if two-factor authentication is required."
+                confirmLabel="Reset"
+                buttonProps={{ size: "xs", "aria-label": "Reset 2FA", title: "Reset 2FA", icon: <ShieldOff className="h-3.5 w-3.5" /> }}
+                onDelete={() => api.post(`/system/users/${u.id}/2fa/reset`)}
+                onDeleted={() => (toast("ok", "2FA reset · user signed out"), reload())}
               />
             )}
             {u.invite_pending && (
@@ -273,18 +271,18 @@ function Users() {
                 }}
               />
             )}
-            <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} aria-label="Delete" onClick={async () => (await act(() => api.del(`/system/users/${u.id}`), "User deleted")) && reload()} />
-          </div>
+            <DeleteButton question={`Delete ${u.email}?`} buttonProps={{ size: "xs", icon: <Trash2 className="h-3.5 w-3.5" /> }} onDelete={() => api.del(`/system/users/${u.id}`)} onDeleted={() => (toast("ok", "User deleted"), reload())} />
+          </Box>
         )}
       />
       <Modal isOpen={inviting} onClose={() => setInviting(false)} size="md">
         <ModalHeader>Invite a user</ModalHeader>
         <ModalBody>
-          <div className="flex flex-col gap-4">
+          <Box className="flex flex-col gap-4">
             <Input label="Email" type="email" value={invite.email} onChange={(v) => setInvite({ ...invite, email: v })} autoFocus />
             <Select label="Role" value={invite.role} options={roleOptions} onChange={(v) => setInvite({ ...invite, role: v })} />
-            <div className="text-xs text-foreground-muted">They get an email with a link (valid 7 days) to choose their password. Without email configured you get the link to send yourself.</div>
-          </div>
+            <Paragraph size="xs" isMuted>They get an email with a link (valid 7 days) to choose their password. Without email configured you get the link to send yourself.</Paragraph>
+          </Box>
         </ModalBody>
         <ModalFooter>
           <Button variant="secondary" onClick={() => setInviting(false)}>
@@ -310,24 +308,19 @@ function Users() {
       <Modal isOpen={!!inviteResult} onClose={() => setInviteResult(null)} size="lg">
         <ModalHeader>{inviteResult?.emailed ? "Invitation sent" : "Invitation link"}</ModalHeader>
         <ModalBody>
-          <div className="flex flex-col gap-3 text-sm">
+          <Box className="flex flex-col gap-3 text-sm">
             {inviteResult?.emailed ? (
-              <div className="text-foreground-muted">
-                An email is on its way to <strong className="text-foreground">{inviteResult.email}</strong>. You can also share the link below.
-              </div>
+              <Text as="div" isMuted>
+                An email is on its way to <Strong className="text-foreground">{inviteResult.email}</Strong>. You can also share the link below.
+              </Text>
             ) : (
-              <div className="rounded-control border border-warning/40 bg-warning/10 px-3 py-2 text-foreground">
-                {inviteResult?.emailError ?? "The email could not be sent."} Link for <strong>{inviteResult?.email}</strong>:
-              </div>
+              <FormNote tone="warning">
+                {inviteResult?.emailError ?? "The email could not be sent."} Link for <Strong>{inviteResult?.email}</Strong>:
+              </FormNote>
             )}
-            <div className="flex items-center gap-2">
-              <code className="sr-code min-w-0 flex-1 truncate rounded-control border border-border bg-black/30 px-2.5 py-2 text-xs">{inviteResult?.link}</code>
-              <Button size="sm" variant="secondary" icon={<Copy className="h-4 w-4" />} onClick={() => act(() => navigator.clipboard.writeText(inviteResult!.link), "Link copied")}>
-                Copy
-              </Button>
-            </div>
-            <div className="text-xs text-foreground-muted">Anyone with the link can set the password: share it only with this person. It works once and expires in 7 days.</div>
-          </div>
+            <Copyable value={inviteResult?.link ?? ""} />
+            <Paragraph size="xs" isMuted>Anyone with the link can set the password: share it only with this person. It works once and expires in 7 days.</Paragraph>
+          </Box>
         </ModalBody>
         <ModalFooter>
           <Button onClick={() => setInviteResult(null)}>Done</Button>
@@ -336,11 +329,11 @@ function Users() {
       <Modal isOpen={creating} onClose={() => setCreating(false)} size="md">
         <ModalHeader>New user</ModalHeader>
         <ModalBody>
-          <div className="flex flex-col gap-4">
+          <Box className="flex flex-col gap-4">
             <Input label="Email" type="email" value={form.email} onChange={(v) => setForm({ ...form, email: v })} />
             <Input label="Password (min 8)" type="password" value={form.password} onChange={(v) => setForm({ ...form, password: v })} />
             <Select label="Role" value={form.role} options={roleOptions} onChange={(v) => setForm({ ...form, role: v })} />
-          </div>
+          </Box>
         </ModalBody>
         <ModalFooter>
           <Button variant="secondary" onClick={() => setCreating(false)}>
@@ -357,6 +350,6 @@ function Users() {
           </Button>
         </ModalFooter>
       </Modal>
-    </div>
+    </Box>
   );
 }

@@ -1,3 +1,4 @@
+import { Box, Text } from "@dem-ui/core/base";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { onLoadingChange } from "../lib/api";
 import { useAppearance } from "../lib/appearance";
@@ -98,7 +99,7 @@ export function MantaOverlay() {
   }, [busy]);
 
   return (
-    <div
+    <Box
       aria-hidden="true"
       className="pointer-events-none fixed -right-24 -bottom-28 -z-10 h-[34rem] w-[34rem] transition-[opacity,filter] duration-700 ease-out max-sm:h-80 max-sm:w-80"
       style={{
@@ -118,7 +119,7 @@ export function MantaOverlay() {
         {/* Where the snout is on screen: the sidebar logo turns towards it. */}
         <circle data-manta-snout cx="16" cy="4" r="0.01" fill="none" />
       </svg>
-    </div>
+    </Box>
   );
 }
 
@@ -136,8 +137,8 @@ export function FacingLogo({ children }: { children: (rotation: number) => React
     setRotation((Math.atan2(dy, dx) * 180) / Math.PI + 90);
   };
   return (
-    <span ref={ref} className="inline-flex" onMouseEnter={face} onMouseLeave={() => setRotation(0)} onFocus={face} onBlur={() => setRotation(0)}>
+    <Text ref={ref} className="inline-flex" onMouseEnter={face} onMouseLeave={() => setRotation(0)} onFocus={face} onBlur={() => setRotation(0)}>
       {children(rotation)}
-    </span>
+    </Text>
   );
 }

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Input, Select } from "@dem-ui/core/base";
+import { FormNote } from "@dem-ui/core/ui";
+import { Badge, Box, Button, Code, Heading, Input, Paragraph, Section, Select, Text } from "@dem-ui/core/base";
 import { CheckCircle2, Database, Plug, Plus, Save, Trash2, XCircle } from "lucide-react";
 import { api } from "../lib/api";
-import { CodeArea, Panel, useAction, useAsync } from "../lib/ui";
+import { CodeArea, Loading, Panel, useAction, useAsync } from "../lib/ui";
 
 type Driver = "postgres" | "mysql" | "sqlite";
 interface TestResult {
@@ -46,7 +47,7 @@ export function DatabaseSettings() {
       setPassword("");
     }
   }, [data]);
-  if (!data || !s) return <div className="text-foreground-muted">Loading…</div>;
+  if (!data || !s) return <Loading />;
 
   const set = (patch: any) => (setS((x: any) => ({ ...x, ...patch })), setTest(null));
   const setPool = (patch: any) => set({ pool: { ...s.pool, ...patch } });
@@ -69,50 +70,50 @@ export function DatabaseSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <Panel title="Active database" subtitle="The engine currently runs on this database (STINGRAY_DB in .env)">
-        <div className="flex flex-col gap-3 text-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-2 flex items-center gap-2 font-medium text-foreground">
+        <Box className="flex flex-col gap-3 text-sm">
+          <Box className="flex flex-wrap items-center gap-2">
+            <Text weight="medium" className="mr-2 flex items-center gap-2 text-foreground">
               <Database className="h-4 w-4 text-accent" />
               SQLite {active.version}
-            </span>
-            <Badge size="sm">{size(active.size)}</Badge>
-            <Badge size="sm">journal {active.journalMode}</Badge>
-            <Badge size="sm">{active.tables} tables</Badge>
-          </div>
-          <code className="block truncate text-xs text-foreground-muted" title={active.file}>{active.file}</code>
-        </div>
+            </Text>
+            <Badge>{size(active.size)}</Badge>
+            <Badge>journal {active.journalMode}</Badge>
+            <Badge>{active.tables} tables</Badge>
+          </Box>
+          <Code isTruncated size="xs" isMuted className="block" title={active.file}>{active.file}</Code>
+        </Box>
       </Panel>
 
       <Panel
         title="External database connection"
         subtitle="Stored and testable here. The engine keeps using the local SQLite file until a PostgreSQL / MySQL adapter is enabled."
         actions={
-          <div className="flex gap-2">
+          <Box className="flex gap-2">
             <Button size="sm" variant="secondary" icon={<Plug className="h-4 w-4" />} isLoading={testing} onClick={runTest}>
               Test connection
             </Button>
             <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={save}>
               Save
             </Button>
-          </div>
+          </Box>
         }
       >
-        <div className="flex flex-col gap-6">
+        <Box className="flex flex-col gap-6">
           {test && (
-            <div className={`flex items-start gap-3 rounded-control border px-4 py-3 text-sm ${test.ok ? "border-success/40 bg-success/10" : "border-danger/40 bg-danger/10"}`}>
+            <FormNote tone={test.ok ? "info" : "danger"} className={`flex items-start gap-3 px-4 py-3 ${test.ok ? "border-success/40 bg-success/10" : ""}`}>
               {test.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />}
-              <div className="min-w-0 flex-1">
-                <div className="font-medium text-foreground">{test.ok ? `Connected · ${test.server}` : "Connection failed"}</div>
-                <div className="break-words text-foreground-muted">{test.ok ? test.detail : test.error}</div>
-              </div>
-              <span className="shrink-0 text-xs text-foreground-muted">{test.ms} ms</span>
-            </div>
+              <Box className="min-w-0 flex-1">
+                <Text as="div" weight="medium" className="text-foreground">{test.ok ? `Connected · ${test.server}` : "Connection failed"}</Text>
+                <Text as="div" isMuted className="break-words">{test.ok ? test.detail : test.error}</Text>
+              </Box>
+              <Text size="xs" isMuted className="shrink-0">{test.ms} ms</Text>
+            </FormNote>
           )}
 
-          <Section title="Connection" first>
-            <div className="grid items-start gap-4 md:grid-cols-2">
+          <FormSection title="Connection" first>
+            <Box className="grid items-start gap-4 md:grid-cols-2">
               <Select label="Driver" value={s.driver} options={DRIVERS} onChange={(v) => set({ driver: v, port: data.defaultPorts[v] || s.port })} />
               {isSql && (
                 <Select
@@ -126,23 +127,23 @@ export function DatabaseSettings() {
                 />
               )}
               {!isSql && <Input label="Database file" value={s.file} placeholder="data/external.db" onChange={(v) => set({ file: v })} description="Absolute path or relative to the project root; opened read-only by the test" />}
-            </div>
+            </Box>
             {isSql && s.mode === "url" && (
               <Input label="Connection URL" type="text" value={s.url} placeholder={URL_HINT[s.driver as Driver]} onChange={(v) => set({ url: v })} description="The password inside the URL is masked once saved; leave the mask to keep it" />
             )}
             {isSql && s.mode === "fields" && (
-              <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_140px]">
+              <Box className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_140px]">
                 <Input label="Host" value={s.host} placeholder="db.example.com" onChange={(v) => set({ host: v })} />
                 <Input label="Port" type="number" value={String(s.port)} onChange={(v) => set({ port: Number(v) })} />
                 <Input label="Database" value={s.database} onChange={(v) => set({ database: v })} />
-                {s.driver === "postgres" ? <Input label="Schema" value={s.schema} placeholder="public" onChange={(v) => set({ schema: v })} /> : <div />}
-              </div>
+                {s.driver === "postgres" ? <Input label="Schema" value={s.schema} placeholder="public" onChange={(v) => set({ schema: v })} /> : <Box />}
+              </Box>
             )}
-          </Section>
+          </FormSection>
 
           {isSql && s.mode === "fields" && (
-            <Section title="Credentials">
-              <div className="grid items-start gap-4 md:grid-cols-2">
+            <FormSection title="Credentials">
+              <Box className="grid items-start gap-4 md:grid-cols-2">
                 <Input label="User" value={s.user} autoComplete="off" onChange={(v) => set({ user: v })} />
                 <Input
                   label="Password"
@@ -152,74 +153,70 @@ export function DatabaseSettings() {
                   placeholder={s.hasPassword ? "•••••••• saved · type to replace" : ""}
                   onChange={(v) => (setPassword(v), setTest(null))}
                 />
-              </div>
+              </Box>
               {s.hasPassword && (
-                <div>
+                <Box>
                   <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.put("/system/database", { clearPassword: true }), "Password removed")) && reload()}>
                     Remove saved password
                   </Button>
-                </div>
+                </Box>
               )}
-            </Section>
+            </FormSection>
           )}
 
           {isSql && (
-            <Section title="TLS / SSL">
-              <div className="grid items-start gap-4 md:grid-cols-2">
+            <FormSection title="TLS / SSL">
+              <Box className="grid items-start gap-4 md:grid-cols-2">
                 <Select label="SSL mode" value={s.ssl.mode} options={SSL_MODES} onChange={(v) => setSsl({ mode: v })} />
-              </div>
+              </Box>
               {(s.ssl.mode === "verify-ca" || s.ssl.mode === "verify-full") && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-sm font-medium text-foreground">CA certificate (PEM)</span>
-                  <CodeArea rows={5} value={s.ssl.ca} onChange={(v) => setSsl({ ca: v })} placeholder="-----BEGIN CERTIFICATE-----" />
-                  <span className="text-xs text-foreground-muted">Leave empty to use the system trust store</span>
-                </div>
+                <CodeArea label="CA certificate (PEM)" description="Leave empty to use the system trust store" rows={5} value={s.ssl.ca} onChange={(v) => setSsl({ ca: v })} placeholder="-----BEGIN CERTIFICATE-----" />
               )}
-            </Section>
+            </FormSection>
           )}
 
           {isSql && (
-            <Section title="Pool & timeouts">
-              <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-5">
+            <FormSection title="Pool & timeouts">
+              <Box className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-5">
                 <Input label="Min connections" type="number" value={String(s.pool.min)} onChange={(v) => setPool({ min: Number(v) })} />
                 <Input label="Max connections" type="number" value={String(s.pool.max)} onChange={(v) => setPool({ max: Number(v) })} />
                 <Input label="Idle timeout (ms)" type="number" value={String(s.pool.idleTimeoutMs)} onChange={(v) => setPool({ idleTimeoutMs: Number(v) })} />
                 <Input label="Connect timeout (ms)" type="number" value={String(s.pool.connectionTimeoutMs)} onChange={(v) => setPool({ connectionTimeoutMs: Number(v) })} />
                 <Input label="Statement timeout (ms)" type="number" value={String(s.statementTimeoutMs)} onChange={(v) => set({ statementTimeoutMs: Number(v) })} />
-              </div>
-            </Section>
+              </Box>
+            </FormSection>
           )}
 
           {isSql && (
-            <Section title="Read replicas" hint="Same driver and credentials; reads are spread across them once the adapter is active">
+            <FormSection title="Read replicas" hint="Same driver and credentials; reads are spread across them once the adapter is active">
               {s.replicas.map((r: any, i: number) => (
-                <div key={i} className="grid grid-cols-[minmax(0,1fr)_120px_auto] items-end gap-2">
+                <Box key={i} className="grid grid-cols-[minmax(0,1fr)_120px_auto] items-end gap-2">
                   <Input size="sm" label={i === 0 ? "Host" : undefined} aria-label="Replica host" value={r.host} onChange={(v) => set({ replicas: s.replicas.map((x: any, j: number) => (j === i ? { ...x, host: v } : x)) })} />
                   <Input size="sm" label={i === 0 ? "Port" : undefined} aria-label="Replica port" type="number" value={String(r.port)} onChange={(v) => set({ replicas: s.replicas.map((x: any, j: number) => (j === i ? { ...x, port: Number(v) } : x)) })} />
-                  <Button size="icon" variant="ghost" aria-label="Remove replica" className="h-(--ui-control-sm) w-(--ui-control-sm)" icon={<Trash2 className="h-4 w-4" />} onClick={() => set({ replicas: s.replicas.filter((_: any, j: number) => j !== i) })} />
-                </div>
+                  <Button size="icon-sm" variant="ghost" aria-label="Remove replica" icon={<Trash2 className="h-4 w-4" />} onClick={() => set({ replicas: s.replicas.filter((_: any, j: number) => j !== i) })} />
+                </Box>
               ))}
-              <div>
+              <Box>
                 <Button size="sm" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => set({ replicas: [...s.replicas, { host: "", port: s.port }] })}>
                   Add replica
                 </Button>
-              </div>
-            </Section>
+              </Box>
+            </FormSection>
           )}
-        </div>
+        </Box>
       </Panel>
-    </div>
+    </Box>
   );
 }
 
-function Section({ title, hint, first, children }: { title: string; hint?: string; first?: boolean; children: React.ReactNode }) {
+function FormSection({ title, hint, first, children }: { title: string; hint?: string; first?: boolean; children: React.ReactNode }) {
   return (
-    <div className={`flex flex-col gap-4 ${first ? "" : "border-t border-border pt-5"}`}>
-      <div>
-        <div className="text-sm font-semibold text-foreground">{title}</div>
-        {hint && <div className="mt-0.5 text-xs text-foreground-muted">{hint}</div>}
-      </div>
+    <Section className={`flex flex-col gap-4 ${first ? "" : "border-t border-border pt-5"}`}>
+      <Box>
+        <Heading level={4} size="sm">{title}</Heading>
+        {hint && <Paragraph size="xs" isMuted className="mt-0.5">{hint}</Paragraph>}
+      </Box>
       {children}
-    </div>
+    </Section>
   );
 }

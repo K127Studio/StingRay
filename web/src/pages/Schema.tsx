@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Button, Checkbox, Input, Select, Switch } from "@dem-ui/core/base";
-import { ConfirmModal, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
+import { Badge, Box, Button, Card, Checkbox, Code, Fieldset, Heading, Input, Nav, Paragraph, Select, Switch, Text } from "@dem-ui/core/base";
+import { DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { ArrowDownToLine, Boxes, Database, GripVertical, Layers, Link2, Plus, Puzzle, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
 import { api, type ComponentDef, type FieldCondition, type FieldDef, type FieldValidation, type FieldType, type ModelDef, type ModelPagination, type RelationDef, type RelationType } from "../lib/api";
 import { COUNT_OPTIONS, MODE_OPTIONS } from "./PaginationSettings";
-import { navigate, RouterLink } from "../lib/router";
-import { Empty, Panel, useAction, useAsync } from "../lib/ui";
+import { navigate } from "../lib/router";
+import { Empty, Panel, preview, useAction, useAsync, useToast } from "../lib/ui";
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "string", label: "Short text" },
@@ -68,67 +68,57 @@ export function SchemaPage({ selected }: { selected?: string }) {
   const current = models.find((m) => m.name === selected);
 
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="Schema" subtitle="Visual schema builder · every save generates a SQL migration + declarative JSON" buttonLabel="New model" onButtonClick={() => setCreating(true)} />
-      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)]">
-        <div className="flex flex-col gap-4">
+      <Box className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)]">
+        <Box className="flex flex-col gap-4">
           <Panel title="Models">
             {models.length === 0 ? (
-              <div className="text-sm text-foreground-muted">No models.</div>
+              <Paragraph size="sm" isMuted>No models.</Paragraph>
             ) : (
-              <nav className="-mx-2 flex flex-col gap-0.5">
+              <Nav className="-mx-2 flex flex-col gap-0.5">
                 {models.map((m) => (
-                  <RouterLink
-                    key={m.name}
-                    href={`/schema/${m.name}`}
-                    className={`flex items-center justify-between rounded-control px-2 py-1.5 text-sm ${m.name === selected ? "bg-white/10 text-foreground" : "text-foreground-muted hover:bg-white/5 hover:text-foreground"}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Boxes className="h-3.5 w-3.5" />
-                      {m.name}
-                    </span>
-                    <span className="text-[11px] opacity-70">{m.fields.length + m.relations.length}</span>
-                  </RouterLink>
+                  <Button key={m.name} variant="nav" size="row" href={`/schema/${m.name}`} aria-current={m.name === selected ? "page" : undefined} icon={<Boxes className="h-3.5 w-3.5" />}>
+                    {m.name}
+                    <Text className="ml-auto text-[11px] opacity-70">{m.fields.length + m.relations.length}</Text>
+                  </Button>
                 ))}
-              </nav>
+              </Nav>
             )}
           </Panel>
           <Panel
             title="Components"
             actions={
-              <Button size="xs" variant="ghost" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setComponentEdit({ name: "", fields: [{ name: "label", type: "string" }] })}>
+              <Button size="xs" variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setComponentEdit({ name: "", fields: [{ name: "label", type: "string" }] })}>
                 New
               </Button>
             }
           >
             {components.length === 0 ? (
-              <div className="text-sm text-foreground-muted">Reusable field groups (SEO, addresses…).</div>
+              <Paragraph size="sm" isMuted>Reusable field groups (SEO, addresses…).</Paragraph>
             ) : (
-              <div className="-mx-2 flex flex-col gap-0.5">
+              <Box className="-mx-2 flex flex-col gap-0.5">
                 {components.map((c) => (
-                  <button key={c.name} onClick={() => setComponentEdit(c)} className="flex items-center justify-between rounded-control px-2 py-1.5 text-left text-sm text-foreground-muted hover:bg-white/5 hover:text-foreground">
-                    <span className="flex items-center gap-2">
-                      <Puzzle className="h-3.5 w-3.5" />
-                      {c.name}
-                    </span>
-                    <span className="text-[11px] opacity-70">{c.fields.length}</span>
-                  </button>
+                  <Button key={c.name} variant="nav" size="row" onClick={() => setComponentEdit(c)} icon={<Puzzle className="h-3.5 w-3.5" />}>
+                    {c.name}
+                    <Text className="ml-auto text-[11px] opacity-70">{c.fields.length}</Text>
+                  </Button>
                 ))}
-              </div>
+              </Box>
             )}
           </Panel>
           <IntrospectionPanel onDone={reload} />
-        </div>
-        <div>
+        </Box>
+        <Box>
           {current ? (
             <ModelEditor key={current.name + JSON.stringify(current).length} initial={current} isNew={false} />
           ) : (
             <Empty icon={Layers} title="Select or create a model">
-              Models become SQLite tables, REST endpoints <code>POST /api/&lt;model&gt;/query</code>, GraphQL types and TypeScript interfaces.
+              Models become SQLite tables, REST endpoints <Code>POST /api/&lt;model&gt;/query</Code>, GraphQL types and TypeScript interfaces.
             </Empty>
           )}
-        </div>
-      </div>
+        </Box>
+      </Box>
       <Modal isOpen={creating} onClose={() => setCreating(false)} size="6xl">
         <ModalHeader>New model</ModalHeader>
         <ModalBody>
@@ -139,7 +129,7 @@ export function SchemaPage({ selected }: { selected?: string }) {
         <ModalHeader>{componentEdit?.name ? `Component ${componentEdit.name}` : "New component"}</ModalHeader>
         <ModalBody>{componentEdit && <ComponentEditor initial={componentEdit} onDone={() => setComponentEdit(null)} />}</ModalBody>
       </Modal>
-    </div>
+    </Box>
   );
 }
 
@@ -150,16 +140,16 @@ function IntrospectionPanel({ onDone }: { onDone: () => Promise<void> }) {
   return (
     <Panel title="Introspection" subtitle="Unmanaged SQLite tables">
       {tables.length === 0 ? (
-        <div className="text-sm text-foreground-muted">No external tables to import.</div>
+        <Paragraph size="sm" isMuted>No external tables to import.</Paragraph>
       ) : (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap gap-1.5">
+        <Box className="flex flex-col gap-3">
+          <Box className="flex flex-wrap gap-1.5">
             {tables.map((t) => (
-              <Badge key={t} size="sm" icon={<Database className="h-3 w-3" />}>
+              <Badge key={t} icon={<Database className="h-3 w-3" />}>
                 {t}
               </Badge>
             ))}
-          </div>
+          </Box>
           <Button
             size="sm"
             variant="secondary"
@@ -174,7 +164,7 @@ function IntrospectionPanel({ onDone }: { onDone: () => Promise<void> }) {
           >
             Import without altering
           </Button>
-        </div>
+        </Box>
       )}
     </Panel>
   );
@@ -192,9 +182,9 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
   });
   const [inverse, setInverse] = useState(true);
   const [openRules, setOpenRules] = useState<Record<number, boolean>>({});
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const act = useAction();
+  const toast = useToast();
   const ro = !!m.introspected;
 
   const set = (patch: Partial<ModelDef>) => setM((x) => ({ ...x, ...patch }));
@@ -238,51 +228,62 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
   const targetOptions = models.filter((x) => x.name !== m.name || true).map((x) => ({ value: x.name, label: x.name }));
 
   return (
-    <div className="flex flex-col gap-5">
+    <Box className="flex flex-col gap-5">
       {!isNew && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 font-display text-xl font-semibold text-foreground">
+        <Box className="flex flex-wrap items-center justify-between gap-3">
+          <Box>
+            <Heading level={2} size="xl" className="flex items-center gap-2">
               {m.name}
-              {ro && <Badge size="sm">introspected · structure read-only</Badge>}
-            </div>
-            <div className="text-sm text-foreground-muted">
-              table <code>{m.table}</code> · pk <code>{m.primaryKey}</code>
-            </div>
-          </div>
-          <div className="flex gap-2">
+              {ro && <Badge>introspected · structure read-only</Badge>}
+            </Heading>
+            <Paragraph size="sm" isMuted>
+              table <Code>{m.table}</Code> · pk <Code>{m.primaryKey}</Code>
+            </Paragraph>
+          </Box>
+          <Box className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" href={`/content/${m.name}`}>
               Open content
             </Button>
-            <Button variant="danger" size="sm" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>
+            <DeleteButton
+              title={`Delete ${m.name}?`}
+              question={m.introspected ? "The model is removed from the APIs. The table stays intact." : "The table and all its data will be deleted (DROP TABLE)."}
+              detail="The migration is recorded."
+              buttonProps={{ size: "sm", variant: "danger" }}
+              onDelete={() => api.del(`/system/models/${m.name}`)}
+              onDeleted={async () => {
+                toast("ok", "Model deleted");
+                await reload();
+                navigate("/schema");
+              }}
+            >
               Delete
-            </Button>
+            </DeleteButton>
             <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={save} isLoading={busy} disabled={!m.name}>
               Save & migrate
             </Button>
-          </div>
-        </div>
+          </Box>
+        </Box>
       )}
 
       <Panel title="Settings">
-        <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+        <Box className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
           <Input label="Model name" value={m.name} disabled={!isNew} placeholder="posts" onChange={(v) => set({ name: v.replace(/[^a-zA-Z0-9_]/g, "") })} description="API, GraphQL and table name" />
           <Input label="Description" value={m.description ?? ""} onChange={(v) => set({ description: v })} />
           <Input label="Cache TTL (seconds)" type="number" value={String(m.cache.ttl)} onChange={(v) => set({ cache: { ...m.cache, ttl: Number(v) || 60 } })} disabled={!m.cache.enabled} />
-        </div>
-        <div className="mt-5 grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+        </Box>
+        <Box className="mt-5 grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
           <Switch checked={m.cache.enabled} onChange={(v) => set({ cache: { ...m.cache, enabled: v } })} label="Caching" description="Deterministic hash + tag invalidation" />
           <Switch checked={m.softDelete} onChange={(v) => set({ softDelete: v })} label="Soft delete" description="deleted_at, trash and restore" disabled={ro} />
           <Switch checked={m.revisions} onChange={(v) => set({ revisions: v })} label="Revision history" description="Snapshot before every change" />
           <Switch checked={m.timestamps} onChange={(v) => set({ timestamps: v })} label="Timestamps" description="created_at / updated_at" disabled={ro} />
           <Switch checked={m.realtime} onChange={(v) => set({ realtime: v })} label="Realtime" description="SSE events on /realtime" />
           <Switch checked={m.i18n.enabled} onChange={(v) => set({ i18n: { ...m.i18n, enabled: v } })} label="i18n" description="Per-locale variants with fallback" />
-        </div>
+        </Box>
         {m.i18n.enabled && (
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <Box className="mt-4 grid gap-4 md:grid-cols-2">
             <Input label="Locales" value={m.i18n.locales.join(", ")} onChange={(v) => set({ i18n: { ...m.i18n, locales: v.split(",").map((s) => s.trim()).filter(Boolean) } })} />
             <Select label="Default locale" value={m.i18n.defaultLocale} onChange={(v) => set({ i18n: { ...m.i18n, defaultLocale: v } })} options={m.i18n.locales.map((l) => ({ value: l, label: l }))} />
-          </div>
+          </Box>
         )}
       </Panel>
 
@@ -301,15 +302,13 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
           )
         }
       >
-        <div className="flex flex-col gap-3">
+        <Box className="flex flex-col gap-3">
           {m.fields.map((f, i) => (
-            <div key={i} className="rounded-control border border-border bg-white/[0.02] p-3">
-              <div className="grid items-end gap-3 sm:grid-cols-[auto_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
-                <div className="flex flex-col pb-1">
-                  <button disabled={ro} className="text-foreground-muted hover:text-foreground disabled:opacity-30" onClick={() => move(i, -1)} aria-label="Move up">
-                    <GripVertical className="h-4 w-4" />
-                  </button>
-                </div>
+            <Card key={i} variant="inset" className="p-3">
+              <Box className="grid items-end gap-3 sm:grid-cols-[auto_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+                <Box className="flex flex-col pb-1">
+                  <Button variant="text" size="text" disabled={ro} onClick={() => move(i, -1)} aria-label="Move up" icon={<GripVertical className="h-4 w-4" />} />
+                </Box>
                 <Input size="sm" label="Name" value={f.name} disabled={ro} onChange={(v) => setField(i, { name: v.replace(/[^a-zA-Z0-9_]/g, "") })} />
                 <Select size="sm" label="Type" value={f.type} disabled={ro} onChange={(v) => setField(i, { type: v as FieldType })} options={FIELD_TYPES} />
                 {f.type === "enum" ? (
@@ -321,27 +320,26 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                 ) : (
                   <Input size="sm" label="Default" value={f.default === undefined || f.default === null ? "" : String(f.default)} disabled={ro} placeholder={f.type === "datetime" ? "$now" : f.type === "uuid" ? "$uuid" : ""} onChange={(v) => setField(i, { default: v === "" ? undefined : ["integer", "float"].includes(f.type) && !v.startsWith("$") ? Number(v) : f.type === "boolean" ? v === "true" : v })} />
                 )}
-                <Button size="icon" variant="ghost" disabled={ro} aria-label="Remove field" className="h-(--ui-control-sm) w-(--ui-control-sm)" icon={<Trash2 className="h-4 w-4" />} onClick={() => removeField(i)} />
-              </div>
+                <Button size="icon-sm" variant="ghost" disabled={ro} aria-label="Remove field" icon={<Trash2 className="h-4 w-4" />} onClick={() => removeField(i)} />
+              </Box>
               {f.type !== "virtual" && (
-                <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 pl-7">
+                <Box className="mt-3 flex flex-wrap gap-x-5 gap-y-2 pl-7">
                   <Checkbox label="NOT NULL" checked={!!f.required} disabled={ro} onChange={(v) => setField(i, { required: v })} />
                   <Checkbox label="UNIQUE" checked={!!f.unique} disabled={ro} onChange={(v) => setField(i, { unique: v })} />
                   {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v })} />}
                   {f.type === "component" && <Checkbox label="Repeatable" checked={!!f.repeatable} disabled={ro} onChange={(v) => setField(i, { repeatable: v })} />}
-                  <button type="button" className="inline-flex items-center gap-1 text-sm text-foreground-muted hover:text-foreground" onClick={() => setOpenRules((o) => ({ ...o, [i]: !o[i] }))}>
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <Button variant="text" size="text" className="gap-1 text-sm" aria-expanded={!!openRules[i]} onClick={() => setOpenRules((o) => ({ ...o, [i]: !o[i] }))} icon={<SlidersHorizontal className="h-3.5 w-3.5" />}>
                     Rules{(f.validation && Object.keys(f.validation).length) || f.condition ? " ·" : ""}
                     {f.validation && Object.keys(f.validation).length ? " validated" : ""}
                     {f.condition ? " conditional" : ""}
-                  </button>
-                </div>
+                  </Button>
+                </Box>
               )}
               {f.type !== "virtual" && openRules[i] && <FieldRules f={f} others={m.fields.filter((o, j) => j !== i && o.type !== "virtual")} onChange={(patch) => setField(i, patch)} />}
-            </div>
+            </Card>
           ))}
-          {m.fields.length === 0 && <div className="text-sm text-foreground-muted">No fields.</div>}
-        </div>
+          {m.fields.length === 0 && <Paragraph size="sm" isMuted>No fields.</Paragraph>}
+        </Box>
       </Panel>
 
       <Panel
@@ -353,10 +351,10 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
           </Button>
         }
       >
-        <div className="flex flex-col gap-3">
+        <Box className="flex flex-col gap-3">
           {m.relations.map((r, i) => (
-            <div key={i} className="rounded-control border border-border bg-white/[0.02] p-3">
-              <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto]">
+            <Card key={i} variant="inset" className="p-3">
+              <Box className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto]">
                 <Input size="sm" label="Name" value={r.name} onChange={(v) => setRel(i, { name: v.replace(/[^a-zA-Z0-9_]/g, "") })} placeholder="author" />
                 <Select size="sm" label="Type" value={r.type} onChange={(v) => setRel(i, { type: v as RelationType, foreignKey: undefined })} options={RELATION_TYPES} />
                 {r.type === "morphTo" ? (
@@ -364,52 +362,35 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                 ) : (
                   <Select size="sm" label="Target model" value={r.target ?? ""} onChange={(v) => setRel(i, { target: v })} options={targetOptions} />
                 )}
-                <Button size="icon" variant="ghost" aria-label="Remove relation" className="h-(--ui-control-sm) w-(--ui-control-sm)" icon={<Trash2 className="h-4 w-4" />} onClick={() => set({ relations: m.relations.filter((_, j) => j !== i) })} />
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-foreground-muted">
+                <Button size="icon-sm" variant="ghost" aria-label="Remove relation" icon={<Trash2 className="h-4 w-4" />} onClick={() => set({ relations: m.relations.filter((_, j) => j !== i) })} />
+              </Box>
+              <Box className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-foreground-muted">
                 {r.type === "belongsTo" && (
                   <>
                     <Checkbox label="Required" checked={!!r.required} onChange={(v) => setRel(i, { required: v })} />
                     <Checkbox label="Unique (1:1)" checked={!!r.unique} onChange={(v) => setRel(i, { unique: v })} />
-                    <span>column: <code className="text-foreground">{r.foreignKey || `${r.name || "rel"}_id`}</code></span>
+                    <Text>column: <Code className="text-foreground">{r.foreignKey || `${r.name || "rel"}_id`}</Code></Text>
                   </>
                 )}
-                {(r.type === "hasMany" || r.type === "hasOne") && <span>column on target: <code className="text-foreground">{r.foreignKey || `${m.name}_id`}</code></span>}
-                {r.type === "manyToMany" && <span>join table: <code className="text-foreground">{r.through || [m.name, r.target].sort().join("_") + "_links"}</code></span>}
-                {r.type === "morphTo" && <span>columns: <code className="text-foreground">{r.name || "rel"}_type, {r.name || "rel"}_id</code></span>}
-              </div>
-            </div>
+                {(r.type === "hasMany" || r.type === "hasOne") && <Text>column on target: <Code className="text-foreground">{r.foreignKey || `${m.name}_id`}</Code></Text>}
+                {r.type === "manyToMany" && <Text>join table: <Code className="text-foreground">{r.through || [m.name, r.target].sort().join("_") + "_links"}</Code></Text>}
+                {r.type === "morphTo" && <Text>columns: <Code className="text-foreground">{r.name || "rel"}_type, {r.name || "rel"}_id</Code></Text>}
+              </Box>
+            </Card>
           ))}
-          {m.relations.length === 0 && <div className="text-sm text-foreground-muted">No relations.</div>}
+          {m.relations.length === 0 && <Paragraph size="sm" isMuted>No relations.</Paragraph>}
           {m.relations.length > 0 && <Checkbox label="Automatically create the inverse relation on the target (hasMany / manyToMany)" checked={inverse} onChange={setInverse} />}
-        </div>
+        </Box>
       </Panel>
 
       {/* Static, not sticky: a sticky bar sat on top of the fields while scrolling. Existing models also have Save in the header. */}
-      <div className="flex justify-end gap-2 pt-1">
+      <Box className="flex justify-end gap-2 pt-1">
         <Button icon={<Save className="h-4 w-4" />} onClick={save} isLoading={busy} disabled={!m.name}>
           {isNew ? "Create model" : "Save & migrate"}
         </Button>
-      </div>
+      </Box>
 
-      <ConfirmModal
-        isOpen={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
-        tone="danger"
-        title={`Delete ${m.name}?`}
-        question={m.introspected ? "The model is removed from the APIs. The table stays intact." : "The table and all its data will be deleted (DROP TABLE)."}
-        detail="The migration is recorded."
-        confirmLabel="Delete"
-        onConfirm={async () => {
-          const ok = await act(() => api.del(`/system/models/${m.name}`), "Model deleted");
-          setConfirmDelete(false);
-          if (ok) {
-            await reload();
-            navigate("/schema");
-          }
-        }}
-      />
-    </div>
+    </Box>
   );
 }
 
@@ -419,31 +400,32 @@ function ComponentEditor({ initial, onDone }: { initial: ComponentDef; onDone: (
   const { reload } = useSchema();
   const [c, setC] = useState<ComponentDef>(() => structuredClone(initial));
   const act = useAction();
+  const toast = useToast();
   const isNew = !initial.name;
   const types = useMemo(() => FIELD_TYPES.filter((t) => !["component", "virtual", "media"].includes(t.value)), []);
   const setField = (i: number, patch: Partial<FieldDef>) => setC((x) => ({ ...x, fields: x.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) }));
   useEffect(() => setC(structuredClone(initial)), [initial]);
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid gap-4 md:grid-cols-2">
+    <Box className="flex flex-col gap-4">
+      <Box className="grid gap-4 md:grid-cols-2">
         <Input label="Name" value={c.name} disabled={!isNew} onChange={(v) => setC({ ...c, name: v.replace(/[^a-zA-Z0-9_]/g, "") })} placeholder="seo" />
         <Input label="Description" value={c.description ?? ""} onChange={(v) => setC({ ...c, description: v })} />
-      </div>
+      </Box>
       {c.fields.map((f, i) => (
-        <div key={i} className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
+        <Box key={i} className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
           <Input size="sm" label="Field" value={f.name} onChange={(v) => setField(i, { name: v.replace(/[^a-zA-Z0-9_]/g, "") })} />
           <Select size="sm" label="Type" value={f.type} onChange={(v) => setField(i, { type: v as FieldType })} options={types} />
-          <div className="pb-2">
+          <Box className="pb-2">
             <Checkbox label="Required" checked={!!f.required} onChange={(v) => setField(i, { required: v })} />
-          </div>
-          <Button size="icon" variant="ghost" aria-label="Remove" className="h-(--ui-control-sm) w-(--ui-control-sm)" icon={<Trash2 className="h-4 w-4" />} onClick={() => setC({ ...c, fields: c.fields.filter((_, j) => j !== i) })} />
-        </div>
+          </Box>
+          <Button size="icon-sm" variant="ghost" aria-label="Remove" icon={<Trash2 className="h-4 w-4" />} onClick={() => setC({ ...c, fields: c.fields.filter((_, j) => j !== i) })} />
+        </Box>
       ))}
       <ModalFooter>
         {!isNew && (
-          <Button variant="danger" onClick={async () => (await act(() => api.del(`/system/components/${c.name}`), "Component deleted")) && (await reload(), onDone())}>
+          <DeleteButton question={`Delete the component "${c.name}"?`} buttonProps={{ variant: "danger" }} onDelete={() => api.del(`/system/components/${c.name}`)} onDeleted={async () => (toast("ok", "Component deleted"), await reload(), onDone())}>
             Delete
-          </Button>
+          </DeleteButton>
         )}
         <Button variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => setC({ ...c, fields: [...c.fields, { name: "", type: "string" }] })}>
           Field
@@ -461,7 +443,7 @@ function ComponentEditor({ initial, onDone }: { initial: ComponentDef; onDone: (
           Save
         </Button>
       </ModalFooter>
-    </div>
+    </Box>
   );
 }
 
@@ -494,13 +476,13 @@ function ModelPaginationPanel({ m, set }: { m: ModelDef; set: (patch: Partial<Mo
         ) : undefined
       }
     >
-      <div className="flex flex-col gap-4">
-        <div className="grid items-start gap-4 md:grid-cols-3">
+      <Box className="flex flex-col gap-4">
+        <Box className="grid items-start gap-4 md:grid-cols-3">
           <Input label="Default limit" type="number" value={p.defaultLimit == null ? "" : String(p.defaultLimit)} placeholder={g ? `${g.defaultLimit} (inherited)` : ""} onChange={num("defaultLimit")} />
           <Input label="Max limit" type="number" value={p.maxLimit == null ? "" : String(p.maxLimit)} placeholder={g ? `${g.maxLimit} (inherited)` : ""} onChange={num("maxLimit")} />
           <Input label="Include limit" type="number" value={p.includeLimit == null ? "" : String(p.includeLimit)} placeholder={g ? `${g.includeLimit} (inherited)` : ""} onChange={num("includeLimit")} description="When this model is loaded through include" />
-        </div>
-        <div className="grid items-start gap-4 md:grid-cols-2 2xl:grid-cols-4">
+        </Box>
+        <Box className="grid items-start gap-4 md:grid-cols-2 2xl:grid-cols-4">
           <Select label="Total count" value={p.countTotal ?? "inherit"} options={[{ ...INHERIT, label: `Inherit · ${label(COUNT_OPTIONS, g?.countTotal) ?? ""}` }, ...COUNT_OPTIONS]} onChange={(v) => patch({ countTotal: (v === "inherit" ? undefined : v) as any })} />
           <Select label="Pagination mode" value={p.mode ?? "inherit"} options={[{ ...INHERIT, label: `Inherit · ${label(MODE_OPTIONS, g?.mode) ?? ""}` }, ...MODE_OPTIONS]} onChange={(v) => patch({ mode: (v === "inherit" ? undefined : v) as any })} />
           <Select
@@ -519,11 +501,11 @@ function ModelPaginationPanel({ m, set }: { m: ModelDef; set: (patch: Partial<Mo
             ]}
             onChange={(v) => p.defaultOrder && patch({ defaultOrder: { ...p.defaultOrder, direction: v as "asc" | "desc" } })}
           />
-        </div>
-        <div className="text-xs text-foreground-muted">
+        </Box>
+        <Paragraph size="xs" isMuted>
           Typical overrides: event logs → max 100, count never, cursor only. Small lookup tables → default 250. Saved with the model (no SQL migration needed).
-        </div>
-      </div>
+        </Paragraph>
+      </Box>
     </Panel>
   );
 }
@@ -537,7 +519,7 @@ function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<Mod
   const roleOptions = (roles.data ?? []).map((r) => r.name).filter((r) => r !== "admin" && r !== "public");
   return (
     <Panel title="Publishing & search" subtitle={ro ? "Drafts and singletons need a managed table" : "Drafts, approval, preview links and full-text search"}>
-      <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+      <Box className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
         <Switch checked={!!m.drafts} disabled={ro} onChange={(v) => set({ drafts: v, workflow: v ? workflow : { ...workflow, enabled: false } })} label="Drafts & publishing" description="Draft, scheduled and published states; the public API sees published only" />
         <Switch checked={workflow.enabled} disabled={ro || !m.drafts} onChange={(v) => set({ workflow: { ...workflow, enabled: v } })} label="Approval workflow" description="Editors submit for review; approvers publish" />
         <Switch checked={!!m.singleton} disabled={ro} onChange={(v) => set({ singleton: v })} label="Singleton" description="A single record, e.g. site settings or the home page" />
@@ -548,11 +530,10 @@ function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<Mod
           description="SQLite FTS5 index, ranked results, prefix matching"
           disabled={!searchable.length}
         />
-      </div>
+      </Box>
       {workflow.enabled && (
-        <div className="mt-5">
-          <div className="mb-2 text-sm font-medium text-foreground">Who can publish</div>
-          <div className="flex flex-wrap gap-x-5 gap-y-2">
+        <Fieldset legend="Who can publish" className="mt-5">
+          <Box className="flex flex-wrap gap-x-5 gap-y-2">
             <Checkbox label="admin" checked disabled onChange={() => {}} />
             {roleOptions.map((r) => (
               <Checkbox
@@ -562,14 +543,13 @@ function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<Mod
                 onChange={(v) => set({ workflow: { ...workflow, publishRoles: v ? [...workflow.publishRoles, r] : workflow.publishRoles.filter((x) => x !== r) } })}
               />
             ))}
-          </div>
-          <div className="mt-1 text-xs text-foreground-muted">Other roles with update access can save drafts and submit them for review.</div>
-        </div>
+          </Box>
+          <Paragraph size="xs" isMuted className="mt-1">Other roles with update access can save drafts and submit them for review.</Paragraph>
+        </Fieldset>
       )}
       {search.enabled && (
-        <div className="mt-5">
-          <div className="mb-2 text-sm font-medium text-foreground">Indexed fields</div>
-          <div className="flex flex-wrap gap-x-5 gap-y-2">
+        <Fieldset legend="Indexed fields" className="mt-5">
+          <Box className="flex flex-wrap gap-x-5 gap-y-2">
             {searchable.map((f) => (
               <Checkbox
                 key={f.name}
@@ -578,11 +558,11 @@ function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<Mod
                 onChange={(v) => set({ search: { ...search, fields: v ? [...search.fields, f.name] : search.fields.filter((x) => x !== f.name) } })}
               />
             ))}
-          </div>
-        </div>
+          </Box>
+        </Fieldset>
       )}
       {m.drafts && (
-        <div className="mt-5">
+        <Box className="mt-5">
           <Input
             label="Preview URL"
             value={m.previewUrl ?? ""}
@@ -590,7 +570,7 @@ function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<Mod
             onChange={(v) => set({ previewUrl: v || undefined })}
             description="Your site's page for this record. {field} takes a record value, {token} a signed preview token your site passes to GET /preview/:model/:id."
           />
-        </div>
+        </Box>
       )}
     </Panel>
   );
@@ -610,9 +590,9 @@ function FieldRules({ f, others, onChange }: { f: FieldDef; others: FieldDef[]; 
   const target = others.find((o) => o.name === c?.field);
   const needsValue = c && (c.op === "eq" || c.op === "neq" || c.op === "in");
   return (
-    <div className="mt-3 grid gap-4 border-t border-border pt-3 pl-7">
+    <Box className="mt-3 grid gap-4 border-t border-border pt-3 pl-7">
       {(isNumber || isText) && (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Box className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {isNumber ? (
             <>
               <Input size="sm" label="Minimum" type="number" value={v.min === undefined ? "" : String(v.min)} onChange={(x) => setV({ min: num(x) })} />
@@ -642,14 +622,14 @@ function FieldRules({ f, others, onChange }: { f: FieldDef; others: FieldDef[]; 
               <Input size="sm" label="Pattern (regex)" value={v.pattern ?? ""} placeholder="^[A-Z]{3}$" onChange={(x) => setV({ pattern: x })} />
             </>
           ) : (
-            <div className="hidden xl:block xl:col-span-2" />
+            <Box className="hidden xl:block xl:col-span-2" />
           )}
-          <div className="sm:col-span-2 xl:col-span-4">
+          <Box className="sm:col-span-2 xl:col-span-4">
             <Input size="sm" label="Error message" value={v.message ?? ""} placeholder="Shown instead of the default error" onChange={(x) => setV({ message: x })} />
-          </div>
-        </div>
+          </Box>
+        </Box>
       )}
-      <div className="grid items-end gap-3 sm:grid-cols-3">
+      <Box className="grid items-end gap-3 sm:grid-cols-3">
         <Select
           size="sm"
           label="Show only when"
@@ -672,8 +652,8 @@ function FieldRules({ f, others, onChange }: { f: FieldDef; others: FieldDef[]; 
               onChange={(x) => onChange({ condition: { ...c, value: c.op === "in" ? x.split(",").map((y) => y.trim()).filter(Boolean) : target && ["integer", "float"].includes(target.type) && x !== "" ? Number(x) : x } })}
             />
           ))}
-      </div>
-      {c && f.required && <div className="text-xs text-foreground-muted">Required only while the condition holds (checked by the API, no NOT NULL in the table).</div>}
-    </div>
+      </Box>
+      {c && f.required && <Paragraph size="xs" isMuted>Required only while the condition holds (checked by the API, no NOT NULL in the table).</Paragraph>}
+    </Box>
   );
 }

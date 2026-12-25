@@ -1,67 +1,66 @@
 import { useEffect, useMemo, useState } from "react";
-import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Button, Card, CardContent, Input, Select, Switch } from "@dem-ui/core/base";
-import { ConfirmModal, DataTable, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
-import { ArchiveRestore, CalendarClock, Check, ChevronLeft, ChevronRight, Download, Eye, Filter, History, Languages, Lock, MessageSquare, Plus, RotateCcw, Search, Send, Table2, Trash2, Undo2, Upload } from "lucide-react";
+import { FormNote, LocaleTabs, TabHeading } from "@dem-ui/core/ui";
+import { Badge, Box, Button, Card, CardContent, Code, Del, Fieldset, Heading, Image, Input, Ins, Link, Paragraph, Select, Strong, Switch, Table, TableBody, TableCell, TableHead, TableHeaderCell, TableRow, Text, Textarea, Time } from "@dem-ui/core/base";
+import { Accordion, DataTable, DeleteButton, FilterButton, ListToolbar, Modal, ModalBody, ModalFooter, ModalHeader, Pagination, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
+import { ArchiveRestore, CalendarClock, Check, Download, Eye, History, Languages, Lock, MessageSquare, Plus, RotateCcw, Search, Send, Table2, Trash2, Undo2, Upload } from "lucide-react";
 import { useSchema } from "../App";
 import { api, download, session, type FieldCondition, type FieldDef, type ModelDef } from "../lib/api";
 import { RichTextEditor } from "../components/RichTextEditor";
-import { RouterLink } from "../lib/router";
-import { Code, CodeArea, Empty, fmtDate, preview, useAction, useAsync } from "../lib/ui";
+import { CodeArea, Empty, FileButton, fmtDate, JsonField, Loading, useAction, useAsync, useToast, preview } from "../lib/ui";
 
 export function ContentIndex() {
   const { models } = useSchema();
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="Content" subtitle="Browse, filter, create and edit the records of every table" />
       {models.length === 0 ? (
         <Empty icon={Table2} title="No models yet">
-          Create a model in the <RouterLink href="/schema" className="text-accent">schema builder</RouterLink>.
+          Create a model in the <Link href="/schema">schema builder</Link>.
         </Empty>
       ) : (
-        <div className="grid auto-rows-fr gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <Box className="grid auto-rows-fr gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {models.map((m) => (
-            <RouterLink key={m.name} href={`/content/${m.name}`} className="block h-full">
+            <Link key={m.name} href={`/content/${m.name}`} variant="inherit" className="block h-full">
               {/* h-full + flex column: every card in a row has the same height, the feature row sits at the bottom. */}
               <Card interactive className="h-full">
                 <CardContent className="flex h-full flex-col gap-4">
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-foreground/5">
+                  <Box className="flex items-start gap-3">
+                    <Box className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-foreground/5">
                       <Table2 className="h-4 w-4 text-foreground-muted" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-display text-lg leading-tight font-semibold text-foreground">{m.name}</div>
-                      <div className="mt-0.5 truncate font-mono text-xs text-foreground-muted">{m.description || `table ${m.table} · pk ${m.primaryKey}`}</div>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
+                    </Box>
+                    <Box className="min-w-0 flex-1">
+                      <Heading level={3} isTruncated size="lg" className="leading-tight">{m.name}</Heading>
+                      <Paragraph isTruncated isMono size="xs" isMuted className="mt-0.5">{m.description || `table ${m.table} · pk ${m.primaryKey}`}</Paragraph>
+                    </Box>
+                  </Box>
+                  <Box className="grid grid-cols-2 gap-2">
                     {[
                       [m.fields.length, m.fields.length === 1 ? "field" : "fields"],
                       [m.relations.length, m.relations.length === 1 ? "relation" : "relations"],
                     ].map(([n, label]) => (
-                      <div key={label as string} className="px-3 py-2 flex flex-col items-center">
-                        <div className="font-display text-lg leading-none font-semibold text-foreground">{n}</div>
-                        <div className="mt-1 text-md text-foreground-muted">{label}</div>
-                      </div>
+                      <Box key={label as string} className="px-3 py-2 flex flex-col items-center">
+                        <Paragraph size="lg" weight="semibold" className="font-display leading-none text-foreground">{n}</Paragraph>
+                        <Text as="div" isMuted className="mt-1 text-md">{label}</Text>
+                      </Box>
                     ))}
-                  </div>
-                  <div className="mt-auto flex min-h-6 flex-wrap items-center gap-1.5">
-                    {m.cache.enabled && <Badge size="sm" variant="primary">cache {m.cache.ttl}s</Badge>}
-                    {m.softDelete && <Badge size="sm">soft delete</Badge>}
-                    {m.i18n.enabled && <Badge size="sm">i18n</Badge>}
-                    {m.singleton && <Badge size="sm" variant="primary">singleton</Badge>}
-                    {m.drafts && <Badge size="sm">{m.workflow?.enabled ? "drafts · approval" : "drafts"}</Badge>}
-                    {m.search?.enabled && <Badge size="sm">search</Badge>}
-                    {m.introspected && <Badge size="sm" variant="warning">introspected</Badge>}
-                    {!m.cache.enabled && !m.softDelete && !m.i18n.enabled && !m.introspected && !m.singleton && !m.drafts && !m.search?.enabled && <span className="text-xs text-foreground-muted">Standard table</span>}
-                  </div>
+                  </Box>
+                  <Box className="mt-auto flex min-h-6 flex-wrap items-center gap-1.5">
+                    {m.cache.enabled && <Badge variant="primary">cache {m.cache.ttl}s</Badge>}
+                    {m.softDelete && <Badge>soft delete</Badge>}
+                    {m.i18n.enabled && <Badge>i18n</Badge>}
+                    {m.singleton && <Badge variant="primary">singleton</Badge>}
+                    {m.drafts && <Badge>{m.workflow?.enabled ? "drafts · approval" : "drafts"}</Badge>}
+                    {m.search?.enabled && <Badge>search</Badge>}
+                    {m.introspected && <Badge variant="warning">introspected</Badge>}
+                    {!m.cache.enabled && !m.softDelete && !m.i18n.enabled && !m.introspected && !m.singleton && !m.drafts && !m.search?.enabled && <Text size="xs" isMuted>Standard table</Text>}
+                  </Box>
                 </CardContent>
               </Card>
-            </RouterLink>
+            </Link>
           ))}
-        </div>
+        </Box>
       )}
-    </div>
+    </Box>
   );
 }
 
@@ -95,21 +94,21 @@ const STATUS_BADGE: Record<string, { label: string; variant: any }> = {
 function StatusBadge({ row }: { row: any }) {
   const st = STATUS_BADGE[row._status] ?? STATUS_BADGE.draft;
   return (
-    <span className="flex flex-wrap items-center gap-1">
-      <Badge size="sm" variant={st.variant}>
+    <Text className="flex flex-wrap items-center gap-1">
+      <Badge variant={st.variant}>
         {st.label}
       </Badge>
       {row._publish_at && (
-        <Badge size="sm" variant="primary" title={`Publishes ${fmtDate(row._publish_at)}`}>
+        <Badge variant="primary" title={`Publishes ${fmtDate(row._publish_at)}`}>
           scheduled
         </Badge>
       )}
       {row._status === "published" && row._draft && (
-        <Badge size="sm" variant="warning">
+        <Badge variant="warning">
           {row._draft.__review ? "changes in review" : "unpublished changes"}
         </Badge>
       )}
-    </span>
+    </Text>
   );
 }
 
@@ -131,9 +130,9 @@ export function ContentPage({ model: name }: { model: string }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [editing, setEditing] = useState<Record<string, any> | null>(null);
   const [importing, setImporting] = useState(false);
-  const [confirmBulk, setConfirmBulk] = useState(false);
   const [status, setStatus] = useState("");
   const act = useAction();
+  const toast = useToast();
   const fts = !!model?.search?.enabled;
 
   const where = useMemo(() => {
@@ -197,7 +196,7 @@ export function ContentPage({ model: name }: { model: string }) {
     if (cursorMode && next) setCursors((c) => (c[page + 1] === next ? c : [...c.slice(0, page + 1), next]));
   }, [data, cursorMode, page]);
 
-  if (!model) return <div className="text-foreground-muted">Model not found.</div>;
+  if (!model) return <Text as="div" isMuted>Model not found.</Text>;
 
   const visible = [
     ...model.fields.filter((f) => f.type !== "json" && f.type !== "component" && f.type !== "text").slice(0, 6),
@@ -211,21 +210,21 @@ export function ContentPage({ model: name }: { model: string }) {
       sortable: true,
       render: (row: any) =>
         f.type === "boolean" ? (
-          <Badge size="sm" variant={row[f.name] ? "success" : "neutral"}>
+          <Badge variant={row[f.name] ? "success" : "neutral"}>
             {row[f.name] ? "yes" : "no"}
           </Badge>
         ) : f.type === "enum" ? (
-          row[f.name] ? <Badge size="sm">{row[f.name]}</Badge> : "—"
+          row[f.name] ? <Badge>{row[f.name]}</Badge> : "—"
         ) : f.type === "datetime" ? (
           fmtDate(row[f.name])
         ) : f.type === "richtext" ? (
-          <span className="block max-w-[280px] truncate">{richPlain(row[f.name]) || "—"}</span>
+          <Text isTruncated className="block max-w-[280px]">{richPlain(row[f.name]) || "—"}</Text>
         ) : (
-          <span className="block max-w-[280px] truncate">{preview(row[f.name])}</span>
+          <Text isTruncated className="block max-w-[280px]">{preview(row[f.name])}</Text>
         ),
     })),
     ...(model.drafts ? [{ key: "_status", header: "status", sortable: true, render: (r: any) => <StatusBadge row={r} /> }] : []),
-    ...(model.timestamps ? [{ key: "updated_at", header: "updated", sortable: true, render: (r: any) => <span className="text-foreground-muted">{fmtDate(r.updated_at)}</span> }] : []),
+    ...(model.timestamps ? [{ key: "updated_at", header: "updated", sortable: true, render: (r: any) => <Text isMuted>{fmtDate(r.updated_at)}</Text> }] : []),
   ];
   const total: number | undefined = data?.meta?.total;
   const pages = total === undefined ? undefined : Math.max(Math.ceil(total / limit), 1);
@@ -233,7 +232,7 @@ export function ContentPage({ model: name }: { model: string }) {
   const countLabel = total === undefined ? "count off" : `${total} ${total === 1 ? "record" : "records"}`;
 
   return (
-    <div className="flex flex-col gap-5">
+    <Box className="flex flex-col gap-5">
       <TabHeading title={model.name} subtitle={`${countLabel}${trash ? " in trash" : ""}${cursorMode ? " · cursor pagination" : ""} · POST /api/${model.name}/query${data?.meta?.cached ? " · from cache" : ""}`}>
         <Button variant="secondary" size="sm" icon={<Upload className="h-4 w-4" />} onClick={() => setImporting(true)}>
           Import
@@ -251,12 +250,9 @@ export function ContentPage({ model: name }: { model: string }) {
         )}
       </TabHeading>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="w-full sm:w-72">
-          <Input size="sm" leftIcon={<Search className="h-4 w-4" />} placeholder={fts ? "Full-text search…" : "Search text fields…"} value={search} onChange={setSearch} />
-        </div>
+      <ListToolbar search={search} onSearchChange={setSearch} searchPlaceholder={fts ? "Full-text search…" : "Search text fields…"}>
         {model.drafts && (
-          <div className="w-40">
+          <Box className="w-40">
             <Select
               size="sm"
               aria-label="Status"
@@ -270,29 +266,34 @@ export function ContentPage({ model: name }: { model: string }) {
                 { value: "scheduled", label: "Scheduled" },
               ]}
             />
-          </div>
+          </Box>
         )}
-        <Button size="sm" variant={showFilter ? "accent" : "outline"} icon={<Filter className="h-4 w-4" />} onClick={() => setShowFilter((s) => !s)}>
-          Advanced filter
-        </Button>
+        <FilterButton size="sm" variant={showFilter ? "accent" : "outline"} label="Advanced filter" aria-expanded={showFilter} onClick={() => setShowFilter((s) => !s)} />
         {model.softDelete && <Switch size="sm" checked={trash} onChange={setTrash} label="Trash" />}
         {selected.length > 0 && !trash && (
-          <Button size="sm" variant="danger" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmBulk(true)}>
+          <DeleteButton
+            title="Bulk delete"
+            question={`Delete ${selected.length} record(s) in a single transaction?`}
+            detail={model.softDelete ? "They will be moved to the trash." : "This cannot be undone."}
+            buttonProps={{ size: "sm", variant: "danger" }}
+            onDelete={() => api.post(`/api/${name}/bulkDelete`, { ids: selected })}
+            onDeleted={() => (toast("ok", `${selected.length} record(s) deleted`), setSelected([]), reload())}
+          >
             Delete {selected.length}
-          </Button>
+          </DeleteButton>
         )}
-      </div>
+      </ListToolbar>
       {showFilter && (
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <Box className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
           <CodeArea value={whereText} onChange={setWhereText} rows={5} placeholder='{ "status": { "_eq": "published" } }' />
-          <div className="text-xs leading-relaxed text-foreground-muted">
-            Operators: <code>_eq _neq _gt _gte _lt _lte _in _nin _contains _startsWith _endsWith _null _between</code>. Combinators <code>_and _or _not</code>. Relation filters:{" "}
-            <code>{`{ "author": { "name": { "_eq": "Ada" } } }`}</code>
-          </div>
-        </div>
+          <Paragraph size="xs" isMuted className="leading-relaxed">
+            Operators: <Code>_eq _neq _gt _gte _lt _lte _in _nin _contains _startsWith _endsWith _null _between</Code>. Combinators <Code>_and _or _not</Code>. Relation filters:{" "}
+            <Code>{`{ "author": { "name": { "_eq": "Ada" } } }`}</Code>
+          </Paragraph>
+        </Box>
       )}
 
-      {error && <div className="rounded-control border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">{error}</div>}
+      {error && <FormNote tone="danger">{error}</FormNote>}
 
       <DataTable
         data={data?.data ?? []}
@@ -306,48 +307,46 @@ export function ContentPage({ model: name }: { model: string }) {
         sortDirection={sort.dir}
         onSortChange={(key, dir) => setSort({ key, dir })}
         onRowClick={(r: any) => !trash && setEditing(r)}
-        emptyState={<div className="py-10 text-center text-sm text-foreground-muted">{trash ? "Trash is empty." : "No records."}</div>}
+        emptyState={trash ? "Trash is empty." : "No records."}
         rowActions={
           trash
             ? (r: any) => (
-                <div className="flex gap-1">
+                <Box className="flex gap-1">
                   <Button size="xs" variant="ghost" icon={<ArchiveRestore className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.post(`/system/trash/${name}/${r[pk]}/restore`), "Restored")) && reload()}>
                     Restore
                   </Button>
                   <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.del(`/system/trash/${name}/${r[pk]}`), "Permanently deleted")) && reload()}>
                     Delete
                   </Button>
-                </div>
+                </Box>
               )
             : undefined
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-foreground-muted">
-        <div className="flex items-center gap-3">
-          <span>{pages === undefined ? `Page ${page + 1}` : `Page ${page + 1} of ${pages}`}</span>
-          <div className="w-28">
-            <Select
-              size="sm"
-              aria-label="Rows per page"
-              value={String(limit)}
-              options={sizes.map((n) => ({ value: String(n), label: `${n} / page` }))}
-              onChange={(v) => {
-                setPageSize(Number(v));
-                localStorage.setItem("stingray:pageSize", v);
-              }}
-            />
-          </div>
-        </div>
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" disabled={page === 0} icon={<ChevronLeft className="h-4 w-4" />} onClick={() => setPage((p) => p - 1)}>
-            Prev
-          </Button>
-          <Button size="sm" variant="outline" disabled={!data?.meta?.hasMore} icon={<ChevronRight className="h-4 w-4" />} iconPosition="right" onClick={() => setPage((p) => p + 1)}>
-            Next
-          </Button>
-        </div>
-      </div>
+      <Pagination
+        page={page + 1}
+        // Without a total only the next page is known.
+        pageCount={pages ?? page + (data?.meta?.hasMore ? 2 : 1)}
+        onPageChange={(n) => setPage(n - 1)}
+        info={
+          <Box className="flex items-center gap-3">
+            <Text>{pages === undefined ? `Page ${page + 1}` : `Page ${page + 1} of ${pages}`}</Text>
+            <Box className="w-28">
+              <Select
+                size="sm"
+                aria-label="Rows per page"
+                value={String(limit)}
+                options={sizes.map((n) => ({ value: String(n), label: `${n} / page` }))}
+                onChange={(v) => {
+                  setPageSize(Number(v));
+                  localStorage.setItem("stingray:pageSize", v);
+                }}
+              />
+            </Box>
+          </Box>
+        }
+      />
 
       {editing && (
         <RecordModal
@@ -361,22 +360,7 @@ export function ContentPage({ model: name }: { model: string }) {
         />
       )}
       {importing && <ImportModal model={model} onClose={() => setImporting(false)} onDone={() => (setImporting(false), reload())} />}
-      <ConfirmModal
-        isOpen={confirmBulk}
-        onClose={() => setConfirmBulk(false)}
-        tone="danger"
-        title="Bulk delete"
-        question={`Delete ${selected.length} record(s) in a single transaction?`}
-        detail={model.softDelete ? "They will be moved to the trash." : "This cannot be undone."}
-        confirmLabel="Delete"
-        onConfirm={async () => {
-          await act(() => api.post(`/api/${name}/bulkDelete`, { ids: selected }), `${selected.length} record(s) deleted`);
-          setConfirmBulk(false);
-          setSelected([]);
-          reload();
-        }}
-      />
-    </div>
+    </Box>
   );
 }
 
@@ -428,14 +412,14 @@ function MediaSelect({ label, value, onChange }: { label: string; value: any; on
     ...(folders ?? []).map((x) => ({ value: String(x.id), label: path(x.id) })).sort((p, q) => p.label.localeCompare(q.label)),
   ];
   return (
-    <div className="flex items-end gap-3">
-      {current?.mime?.startsWith("image/") && <img src={`${current.url}?w=96&h=96&fit=cover&format=webp`} className="h-11 w-11 shrink-0 rounded-control border border-border object-cover" alt={current.alt ?? ""} />}
+    <Box className="flex items-end gap-3">
+      {current?.mime?.startsWith("image/") && <Image src={`${current.url}?w=96&h=96&fit=cover&format=webp`} alt={current.alt ?? ""} roundness="control" className="h-11 w-11 shrink-0 border border-border" />}
       {(folders?.length ?? 0) > 0 && (
-        <div className="w-40 shrink-0">
+        <Box className="w-40 shrink-0">
           <Select label="Folder" value={shownFolder} onChange={setFolder} options={folderOptions} />
-        </div>
+        </Box>
       )}
-      <div className="min-w-0 flex-1">
+      <Box className="min-w-0 flex-1">
         <Select
           searchable
           label={label}
@@ -448,8 +432,8 @@ function MediaSelect({ label, value, onChange }: { label: string; value: any; on
           value={value == null ? "" : String(value)}
           onChange={(v) => onChange(v ? Number(v) : null)}
         />
-      </div>
-    </div>
+      </Box>
+    </Box>
   );
 }
 
@@ -462,7 +446,7 @@ function FieldInput({ f, value, onChange }: { f: FieldDef; value: any; onChange:
     case "float":
       return <Input label={label} type="number" step={f.type === "float" ? "any" : "1"} value={value == null ? "" : String(value)} onChange={(v) => onChange(v === "" ? null : Number(v))} />;
     case "text":
-      return <Input as="textarea" rows={4} label={label} value={value ?? ""} onChange={onChange} />;
+      return <Textarea rows={4} label={label} value={value ?? ""} onChange={onChange} />;
     case "richtext":
       return <RichTextEditor label={label} value={value} onChange={onChange} />;
     case "datetime":
@@ -475,7 +459,11 @@ function FieldInput({ f, value, onChange }: { f: FieldDef; value: any; onChange:
       return <MediaSelect label={label} value={value} onChange={onChange} />;
     case "json":
     case "component":
-      return <JsonField label={`${label}${f.type === "component" ? ` · component ${f.component}${f.repeatable ? "[]" : ""}` : ""}`} value={value} onChange={onChange} />;
+      return (
+        <Box className="md:col-span-2">
+          <JsonField rows={5} label={`${label}${f.type === "component" ? ` · component ${f.component}${f.repeatable ? "[]" : ""}` : ""}`} value={value} onChange={(v, ok) => ok && onChange(v)} />
+        </Box>
+      );
     case "virtual":
       return <Input label={`${f.name} (computed)`} value={preview(value, 200)} disabled />;
     default:
@@ -483,45 +471,17 @@ function FieldInput({ f, value, onChange }: { f: FieldDef; value: any; onChange:
   }
 }
 
-function JsonField({ label, value, onChange }: { label: string; value: any; onChange: (v: any) => void }) {
-  const [text, setText] = useState(() => (value == null ? "" : JSON.stringify(value, null, 2)));
-  const [err, setErr] = useState<string>();
-  return (
-    <div className="flex flex-col gap-1.5 md:col-span-2">
-      <span className="text-sm font-medium text-foreground">{label}</span>
-      <CodeArea
-        value={text}
-        rows={5}
-        onChange={(t) => {
-          setText(t);
-          if (!t.trim()) {
-            setErr(undefined);
-            return onChange(null);
-          }
-          try {
-            onChange(JSON.parse(t));
-            setErr(undefined);
-          } catch {
-            setErr("Invalid JSON");
-          }
-        }}
-      />
-      {err && <span className="text-xs text-danger">{err}</span>}
-    </div>
-  );
-}
-
 function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; record: Record<string, any>; onClose: () => void; onSaved: () => void }) {
   const pk = model.primaryKey;
   const isNew = record[pk] === undefined;
   const id = record[pk];
   const act = useAction();
+  const toast = useToast();
   const [values, setValues] = useState<Record<string, any>>({});
   // The live row as stored (status, schedule, pending draft), for the publishing controls.
   const [row, setRow] = useState<Record<string, any>>(record);
   const [loaded, setLoaded] = useState(isNew);
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [requesting, setRequesting] = useState(false);
   const m2m = model.relations.filter((r) => r.type === "manyToMany");
@@ -538,7 +498,7 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
     for (const rel of m2m) v[rel.name] = (live[rel.name] ?? []).map((x: any) => x[pkOf(rel.target)]);
     // A published record with pending changes: edit the pending version.
     if (model.drafts && live._draft) {
-      const { __links, __review, ...cols } = live._draft;
+      const { __links, __review, __translations, ...cols } = live._draft;
       Object.assign(v, cols);
       for (const [name, ids] of Object.entries(__links ?? {})) v[name] = ids;
     }
@@ -549,6 +509,11 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
   useEffect(() => {
     if (!isNew) load();
   }, []);
+  /** Status and pending draft only: what is being typed in the form stays. */
+  const refreshRow = async () => {
+    const r = await api.post(`/api/${model.name}/query`, { where: { [pk]: id }, limit: 1 });
+    if (r.data[0]) setRow((x) => ({ ...x, ...r.data[0] }));
+  };
 
   const set = (k: string, v: any) => setValues((x) => ({ ...x, [k]: v }));
   const shown = (f: FieldDef) => conditionMet(f.condition, values);
@@ -626,75 +591,69 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
   return (
     <Modal isOpen onClose={onClose} size="4xl">
       <ModalHeader>
-        <span className="flex flex-wrap items-center gap-2">
+        <Text className="flex flex-wrap items-center gap-2">
           {model.singleton ? model.name : isNew ? `New ${model.name}` : `${model.name} #${id}`}
           {model.drafts && loaded && <StatusBadge row={isNew ? { _status: "draft" } : row} />}
-        </span>
+        </Text>
       </ModalHeader>
       <ModalBody>
         {!loaded ? (
-          <div className="text-foreground-muted">Loading…</div>
+          <Loading />
         ) : (
-          <div className="flex flex-col gap-3">
+          <Box className="flex flex-col gap-3">
             {blocked && (
-              <div className="flex flex-wrap items-center gap-3 rounded-control border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
+              <FormNote tone="warning" className="flex flex-wrap items-center gap-3 text-warning">
                 <Lock className="h-4 w-4 shrink-0" />
-                <span className="flex-1">
-                  <strong>{lock.holder}</strong> is editing this record. Saving is off until they close it.
-                </span>
+                <Text className="flex-1">
+                  <Strong>{lock.holder}</Strong> is editing this record. Saving is off until they close it.
+                </Text>
                 <Button size="xs" variant="secondary" onClick={lock.takeOver}>
                   Take over
                 </Button>
-              </div>
+              </FormNote>
             )}
-            {lock.tookOver && <div className="rounded-control border border-border bg-white/[0.03] px-3 py-2 text-sm text-foreground-muted">You took over the editing lock: the other editor can no longer save.</div>}
+            {lock.tookOver && <FormNote className="border-border bg-white/[0.03] text-foreground-muted">You took over the editing lock: the other editor can no longer save.</FormNote>}
             {model.drafts && !isNew && row._publish_at && (
-              <div className="flex flex-wrap items-center gap-3 rounded-control border border-accent/40 bg-accent/10 px-3 py-2 text-sm text-foreground">
+              <FormNote className="flex flex-wrap items-center gap-3">
                 <CalendarClock className="h-4 w-4 shrink-0" />
-                <span className="flex-1">Goes live {fmtDate(row._publish_at)}{pending || status !== "published" ? ", with the changes saved by then" : ""}.</span>
+                <Text className="flex-1">Goes live {fmtDate(row._publish_at)}{pending || status !== "published" ? ", with the changes saved by then" : ""}.</Text>
                 <Button size="xs" variant="secondary" isLoading={busy === "unschedule"} onClick={() => run("unschedule", () => api.del(`/api/${model.name}/${id}/schedule`), "Schedule cancelled", false).then((r) => r && load())}>
                   Cancel schedule
                 </Button>
-              </div>
+              </FormNote>
             )}
             {model.drafts && !isNew && status === "published" && pending && (
-              <div className="flex flex-wrap items-center gap-3 rounded-control border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground">
-                <span className="flex-1">{row._draft.__review ? "These changes are waiting for review." : "You are editing unpublished changes. The live version stays as it is until you publish."}</span>
+              <FormNote tone="warning" className="flex flex-wrap items-center gap-3">
+                <Text className="flex-1">{row._draft.__review ? "These changes are waiting for review." : "You are editing unpublished changes. The live version stays as it is until you publish."}</Text>
                 <Button size="xs" variant="secondary" icon={<Undo2 className="h-3.5 w-3.5" />} isLoading={busy === "discard"} onClick={() => run("discard", () => api.del(`/api/${model.name}/${id}/draft`), "Changes discarded", false).then((r) => r && load())}>
                   Discard changes
                 </Button>
-              </div>
+              </FormNote>
             )}
             <Tabs defaultValue="data" variant="enclosed">
               <TabsList>
                 <TabsTrigger value="data">Data</TabsTrigger>
                 {model.i18n.enabled && !isNew && (
                   <TabsTrigger value="i18n">
-                    <span className="flex items-center gap-1.5">
-                      <Languages className="h-3.5 w-3.5" />
-                      Translations
-                    </span>
+                    <Languages className="h-3.5 w-3.5" />
+                    Translations
                   </TabsTrigger>
                 )}
                 {!isNew && (
                   <TabsTrigger value="comments">
-                    <span className="flex items-center gap-1.5">
-                      <MessageSquare className="h-3.5 w-3.5" />
-                      Comments
-                    </span>
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Comments
                   </TabsTrigger>
                 )}
                 {!isNew && model.revisions && (
                   <TabsTrigger value="history">
-                    <span className="flex items-center gap-1.5">
-                      <History className="h-3.5 w-3.5" />
-                      History
-                    </span>
+                    <History className="h-3.5 w-3.5" />
+                    History
                   </TabsTrigger>
                 )}
               </TabsList>
               <TabsContent value="data" keepMounted>
-                <div className="grid gap-4 pt-4 md:grid-cols-2">
+                <Box className="grid gap-4 md:grid-cols-2">
                   {isNew && model.primaryKeyType === "TEXT" && <Input label={`${pk} (empty = UUID)`} value={values[pk] ?? ""} onChange={(v) => set(pk, v)} />}
                   {model.fields
                     .filter((f) => !(isNew && f.type === "virtual") && shown(f))
@@ -707,17 +666,17 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
                     ) : r.type === "manyToMany" ? (
                       <RelationSelect key={r.name} multiple label={`${r.name} ↔ ${r.target}`} target={r.target!} value={values[r.name]} onChange={(v) => set(r.name, v)} />
                     ) : r.type === "morphTo" ? (
-                      <div key={r.name} className="grid grid-cols-2 gap-3">
+                      <Box key={r.name} className="grid grid-cols-2 gap-3">
                         <Select label={`${r.name} · type`} options={[{ value: "", label: "—" }, ...(r.morphTypes ?? []).map((t) => ({ value: t, label: t }))]} value={values[`${r.name}_type`] ?? ""} onChange={(v) => set(`${r.name}_type`, v || null)} />
                         <Input label={`${r.name} · id`} value={values[`${r.name}_id`] ?? ""} onChange={(v) => set(`${r.name}_id`, v)} />
-                      </div>
+                      </Box>
                     ) : null,
                   )}
-                </div>
+                </Box>
               </TabsContent>
               {model.i18n.enabled && !isNew && (
                 <TabsContent value="i18n">
-                  <Translations model={model} id={id} />
+                  <Translations model={model} id={id} row={row} disabled={blocked} onSaved={refreshRow} />
                 </TabsContent>
               )}
               {!isNew && (
@@ -731,22 +690,28 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
                 </TabsContent>
               )}
             </Tabs>
-          </div>
+          </Box>
         )}
       </ModalBody>
-      <ModalFooter className="flex-wrap [&_button]:whitespace-nowrap">
-        <div className="mr-auto flex gap-2">
+      <ModalFooter className="flex-wrap">
+        <Box className="mr-auto flex gap-2">
           {!isNew && !model.singleton && (
-            <Button variant="danger" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)} disabled={blocked}>
+            <DeleteButton
+              title="Delete this record?"
+              question={model.softDelete ? "The record is moved to the trash and can be restored." : "Deletion is permanent (a snapshot stays in the history)."}
+              buttonProps={{ variant: "danger", disabled: blocked }}
+              onDelete={() => api.del(`/api/${model.name}/${id}`)}
+              onDeleted={() => (toast("ok", "Record deleted"), onSaved())}
+            >
               Delete
-            </Button>
+            </DeleteButton>
           )}
           {model.drafts && (
             <Button variant="ghost" icon={<Eye className="h-4 w-4" />} onClick={preview} isLoading={busy === "preview"} disabled={blocked || !loaded}>
               Preview
             </Button>
           )}
-        </div>
+        </Box>
         <Button variant="secondary" onClick={onClose}>
           {model.drafts ? "Close" : "Cancel"}
         </Button>
@@ -788,19 +753,6 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
           }}
         />
       )}
-      <ConfirmModal
-        isOpen={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
-        tone="danger"
-        title="Delete this record?"
-        question={model.softDelete ? "The record is moved to the trash and can be restored." : "Deletion is permanent (a snapshot stays in the history)."}
-        confirmLabel="Delete"
-        onConfirm={async () => {
-          const ok = await act(() => api.del(`/api/${model.name}/${id}`), "Record deleted");
-          setConfirmDelete(false);
-          if (ok) onSaved();
-        }}
-      />
     </Modal>
   );
 }
@@ -855,10 +807,10 @@ function ScheduleModal({ onClose, onSchedule, current }: { onClose: () => void; 
     <Modal isOpen onClose={onClose} size="md">
       <ModalHeader>Schedule publication</ModalHeader>
       <ModalBody>
-        <div className="flex flex-col gap-3">
+        <Box className="flex flex-col gap-3">
           <Input type="datetime-local" label="Publish on" value={value} onChange={setValue} error={value && !future ? "Pick a time in the future" : undefined} />
-          <div className="text-xs text-foreground-muted">The form is saved as a draft now. At that time the record goes live with its latest saved changes (checked every 30 seconds).</div>
-        </div>
+          <Paragraph size="xs" isMuted>The form is saved as a draft now. At that time the record goes live with its latest saved changes (checked every 30 seconds).</Paragraph>
+        </Box>
       </ModalBody>
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>
@@ -878,7 +830,7 @@ function RequestChangesModal({ onClose, onSend }: { onClose: () => void; onSend:
     <Modal isOpen onClose={onClose} size="md">
       <ModalHeader>Request changes</ModalHeader>
       <ModalBody>
-        <Input as="textarea" rows={4} label="What needs to change" value={text} onChange={setText} autoFocus />
+        <Textarea rows={4} label="What needs to change" value={text} onChange={setText} autoFocus />
       </ModalBody>
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>
@@ -899,38 +851,36 @@ function Comments({ model, id }: { model: string; id: any }) {
   const act = useAction();
   const me = session.get()?.user.email;
   return (
-    <div className="flex flex-col gap-3 pt-4">
+    <Box className="flex flex-col gap-3">
       {!data ? (
-        <div className="text-foreground-muted">Loading…</div>
+        <Loading />
       ) : data.length === 0 ? (
-        <div className="text-sm text-foreground-muted">No comments yet.</div>
+        <Paragraph size="sm" isMuted>No comments yet.</Paragraph>
       ) : (
         data.map((c) => (
-          <div key={c.id} className={`rounded-control border px-3 py-2.5 ${c.kind === "review" ? "border-warning/30 bg-warning/5" : "border-border bg-white/[0.02]"} ${c.resolved ? "opacity-55" : ""}`}>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-              <span className="font-medium text-foreground">{c.author}</span>
+          <Card as="article" key={c.id} variant="inset" className={`px-3 py-2.5 ${c.kind === "review" ? "border-warning/30 bg-warning/5" : ""} ${c.resolved ? "opacity-55" : ""}`}>
+            <Box className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+              <Text weight="medium" className="text-foreground">{c.author}</Text>
               {c.kind === "review" && (
-                <Badge size="sm" variant="warning">
-                  review
-                </Badge>
+                <Badge variant="warning">review</Badge>
               )}
-              <span>{fmtDate(c.created_at)}</span>
-              <span className="ml-auto flex gap-1">
+              <Time dateTime={c.created_at}>{fmtDate(c.created_at)}</Time>
+              <Text className="ml-auto flex gap-1">
                 <Button size="xs" variant="ghost" onClick={async () => (await act(() => api.patch(`/system/comments/${c.id}`, { resolved: !c.resolved }))) && reload()}>
                   {c.resolved ? "Reopen" : "Resolve"}
                 </Button>
                 {c.author === me && (
-                  <Button size="xs" variant="ghost" aria-label="Delete comment" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.del(`/system/comments/${c.id}`))) && reload()} />
+                  <DeleteButton question="Delete this comment?" buttonProps={{ size: "xs", "aria-label": "Delete comment", icon: <Trash2 className="h-3.5 w-3.5" /> }} onDelete={() => api.del(`/system/comments/${c.id}`)} onDeleted={reload} />
                 )}
-              </span>
-            </div>
-            <div className="mt-1 whitespace-pre-wrap text-sm text-foreground">{c.body}</div>
-          </div>
+              </Text>
+            </Box>
+            <Paragraph size="sm" className="mt-1 whitespace-pre-wrap text-foreground">{c.body}</Paragraph>
+          </Card>
         ))
       )}
-      <div className="flex flex-col gap-2">
-        <Input as="textarea" rows={3} label="Add a comment" value={text} onChange={setText} placeholder="Notes for other editors…" />
-        <div>
+      <Box className="flex flex-col gap-2">
+        <Textarea rows={3} label="Add a comment" value={text} onChange={setText} placeholder="Notes for other editors…" />
+        <Box>
           <Button
             size="sm"
             icon={<MessageSquare className="h-4 w-4" />}
@@ -948,48 +898,56 @@ function Comments({ model, id }: { model: string; id: any }) {
           >
             Comment
           </Button>
-        </div>
-      </div>
-    </div>
+        </Box>
+      </Box>
+    </Box>
   );
 }
 
-function Translations({ model, id }: { model: ModelDef; id: any }) {
+function Translations({ model, id, row, disabled, onSaved }: { model: ModelDef; id: any; row: Record<string, any>; disabled: boolean; onSaved: () => void }) {
   const locales = model.i18n.locales.filter((l) => l !== model.i18n.defaultLocale);
   const [locale, setLocale] = useState(locales[0] ?? "");
-  const { data, reload } = useAsync(() => api.get(`/system/translations/${model.name}/${id}`), [id]);
+  const { data, reload } = useAsync(() => api.get(`/system/translations/${model.name}/${id}?draft=1`), [id, JSON.stringify(row._draft?.__translations ?? null)]);
   const [draft, setDraft] = useState<Record<string, any>>({});
   const act = useAction();
   useEffect(() => setDraft(data?.[locale] ?? {}), [data, locale]);
+  // On a published record translations wait for publish, like every other change.
+  const pending = model.drafts && (row._status === "published" || !!row._draft);
+  const save = async () => {
+    const values = { _translations: { [locale]: draft } };
+    const ok = await act(
+      () => (model.drafts ? api.post(`/api/${model.name}/${id}/draft`, values) : api.patch(`/api/${model.name}/${id}`, values)),
+      pending ? "Translation saved as draft: publish to put it live" : "Translation saved",
+    );
+    if (ok) {
+      reload();
+      onSaved();
+    }
+  };
   const fields = model.fields.filter((f) => f.translatable);
-  if (!fields.length) return <div className="pt-4 text-sm text-foreground-muted">No translatable fields: enable them in the schema.</div>;
+  if (!fields.length) return <Paragraph size="sm" isMuted>No translatable fields: enable them in the schema.</Paragraph>;
   return (
-    <div className="flex flex-col gap-4 pt-4">
-      <div className="flex items-center gap-2">
-        {locales.map((l) => (
-          <Button key={l} size="sm" variant={l === locale ? "primary" : "outline"} onClick={() => setLocale(l)}>
-            {l.toUpperCase()}
-            {data?.[l] ? " ✓" : ""}
-          </Button>
-        ))}
-        <span className="text-xs text-foreground-muted">Empty = falls back to {model.i18n.defaultLocale}</span>
-      </div>
+    <Box className="flex flex-col gap-4">
+      <Box className="flex items-center gap-2">
+        <LocaleTabs locales={locales.map((l) => ({ code: l, label: l.toUpperCase(), translated: !!data?.[l] }))} value={locale} onChange={setLocale} />
+        <Text size="xs" isMuted>Empty = falls back to {model.i18n.defaultLocale}</Text>
+      </Box>
       {fields.map((f) =>
         f.type === "richtext" ? (
           // key includes the locale: switching language loads that translation into a fresh editor.
           <RichTextEditor key={`${f.name}:${locale}`} label={`${f.name} (${locale})`} value={draft[f.name] ?? null} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
         ) : f.type === "json" ? (
-          <JsonField key={`${f.name}:${locale}:${data ? "loaded" : "loading"}`} label={`${f.name} (${locale})`} value={draft[f.name] ?? null} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
+          <JsonField key={`${f.name}:${locale}:${data ? "loaded" : "loading"}`} label={`${f.name} (${locale})`} value={draft[f.name] ?? null} rows={5} onChange={(v, ok) => ok && setDraft((d) => ({ ...d, [f.name]: v }))} />
         ) : (
           <Input key={f.name} as={f.type === "text" ? "textarea" : "input"} rows={3} label={`${f.name} (${locale})`} value={draft[f.name] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))} />
         ),
       )}
-      <div>
-        <Button size="sm" onClick={async () => (await act(() => api.patch(`/api/${model.name}/${id}`, { _translations: { [locale]: draft } }), "Translation saved")) && reload()}>
-          Save translation
+      <Box>
+        <Button size="sm" onClick={save} disabled={disabled}>
+          {pending ? "Save translation as draft" : "Save translation"}
         </Button>
-      </div>
-    </div>
+      </Box>
+    </Box>
   );
 }
 
@@ -997,61 +955,65 @@ function Revisions({ model, id, current, onRolledBack }: { model: ModelDef; id: 
   const { data } = useAsync(() => api.get(`/system/revisions/${model.name}/${id}`), [id]);
   const [open, setOpen] = useState<number | null>(null);
   const act = useAction();
-  if (!data) return <div className="pt-4 text-foreground-muted">Loading…</div>;
-  if (!data.length) return <div className="pt-4 text-sm text-foreground-muted">No revisions.</div>;
+  if (!data) return <Loading />;
+  if (!data.length) return <Paragraph size="sm" isMuted>No revisions.</Paragraph>;
   return (
-    <div className="flex flex-col gap-2 pt-4">
+    <Box className="flex flex-col gap-2">
       {data.map((rev: any) => {
         const snap = rev.snapshot ?? {};
         const keys = [...new Set([...Object.keys(snap), ...Object.keys(current)])].filter((k) => !["updated_at", "created_at", "_locale"].includes(k) && !model.fields.some((f) => f.name === k && f.type === "virtual") && typeof current[k] !== "object");
         const changed = keys.filter((k) => JSON.stringify(snap[k] ?? null) !== JSON.stringify(current[k] ?? null));
         return (
-          <div key={rev.id} className="rounded-control border border-border bg-white/[0.02]">
-            <button className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm" onClick={() => setOpen(open === rev.id ? null : rev.id)}>
-              <Badge size="sm" variant={rev.action === "update" ? "primary" : "neutral"}>
+          <Accordion
+            key={rev.id}
+            isOpen={open === rev.id}
+            onToggle={(on) => setOpen(on ? rev.id : null)}
+            icon={<></>}
+            classNames={{ root: "rounded-control border border-border bg-white/[0.02]", trigger: "px-3 py-2 text-sm font-normal", content: "border-t border-border p-3" }}
+            title={
+              <Box className="flex items-center gap-3">
+              <Badge variant={rev.action === "update" ? "primary" : "neutral"}>
                 {rev.action}
               </Badge>
-              <span className="flex-1 text-foreground">{fmtDate(rev.created_at)}</span>
-              <span className="text-xs text-foreground-muted">{rev.actor}</span>
-              <span className="text-xs text-foreground-muted">{changed.length} diff</span>
-            </button>
-            {open === rev.id && (
-              <div className="border-t border-border px-3 py-3">
+              <Text className="flex-1">{fmtDate(rev.created_at)}</Text>
+              <Text size="xs" isMuted>{rev.actor}</Text>
+              <Text size="xs" isMuted>{changed.length} diff</Text>
+              </Box>
+            }
+          >
                 {changed.length === 0 ? (
-                  <div className="text-sm text-foreground-muted">Identical to the current state.</div>
+                  <Paragraph size="sm" isMuted>Identical to the current state.</Paragraph>
                 ) : (
-                  <table className="sr-code w-full">
-                    <thead>
-                      <tr className="text-left text-foreground-muted">
-                        <th className="pb-1 font-normal">field</th>
-                        <th className="pb-1 font-normal">snapshot</th>
-                        <th className="pb-1 font-normal">current</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                  <Table density="compact" className="font-mono text-[12.5px]">
+                    <TableHead>
+                      <TableRow className="text-foreground-muted">
+                        <TableHeaderCell className="font-normal">field</TableHeaderCell>
+                        <TableHeaderCell className="font-normal">snapshot</TableHeaderCell>
+                        <TableHeaderCell className="font-normal">current</TableHeaderCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
                       {changed.map((k) => (
-                        <tr key={k} className="align-top">
-                          <td className="py-0.5 pr-3 text-foreground-muted">{k}</td>
-                          <td className="py-0.5 pr-3 text-danger line-through decoration-danger/40">{preview(snap[k], 80)}</td>
-                          <td className="py-0.5 text-success">{preview(current[k], 80)}</td>
-                        </tr>
+                        <TableRow key={k} className="align-top">
+                          <TableCell className="text-foreground-muted">{k}</TableCell>
+                          <TableCell><Del className="text-danger decoration-danger/40">{preview(snap[k], 80)}</Del></TableCell>
+                          <TableCell><Ins className="text-success no-underline">{preview(current[k], 80)}</Ins></TableCell>
+                        </TableRow>
                       ))}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
                 )}
                 {rev.snapshot && (
-                  <div className="mt-3">
+                  <Box className="mt-3">
                     <Button size="xs" variant="secondary" icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.post(`/system/revisions/${rev.id}/rollback`), "Rolled back")) && onRolledBack()}>
                       Roll back to this version
                     </Button>
-                  </div>
+                  </Box>
                 )}
-              </div>
-            )}
-          </div>
+          </Accordion>
         );
       })}
-    </div>
+    </Box>
   );
 }
 
@@ -1085,38 +1047,40 @@ function ImportModal({ model, onClose, onDone }: { model: ModelDef; onClose: () 
     <Modal isOpen onClose={onClose} size="4xl">
       <ModalHeader>Import into {model.name}</ModalHeader>
       <ModalBody>
-        <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-32"><Select size="sm" value={format} onChange={(v) => setFormat(v as any)} options={[{ value: "csv", label: "CSV" }, { value: "json", label: "JSON" }]} /></div>
-            <label className="cursor-pointer text-sm text-accent">
-              Upload file…
-              <input type="file" accept=".csv,.json,text/csv,application/json" className="hidden" onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
+        <Box className="flex flex-col gap-4">
+          <Box className="flex items-center gap-3">
+            <Box className="w-32"><Select size="sm" value={format} onChange={(v) => setFormat(v as any)} options={[{ value: "csv", label: "CSV" }, { value: "json", label: "JSON" }]} /></Box>
+            <FileButton
+              variant="text"
+              size="text"
+              className="text-sm text-accent hover:text-accent"
+              accept=".csv,.json,text/csv,application/json"
+              onPick={async ([file]) => {
                 setFormat(file.name.endsWith(".json") ? "json" : "csv");
                 setContent(await file.text());
-              }} />
-            </label>
-          </div>
+              }}
+            >
+              Upload file…
+            </FileButton>
+          </Box>
           <CodeArea value={content} onChange={setContent} rows={8} placeholder={format === "csv" ? "title,status\nHello,draft" : '[{ "title": "Hello" }]'} />
           {sourceCols.length > 0 && (
-            <div>
-              <div className="mb-2 text-sm font-medium text-foreground">Field mapping</div>
-              <div className="grid gap-2 sm:grid-cols-2">
+            <Fieldset legend="Field mapping">
+              <Box className="grid gap-2 sm:grid-cols-2">
                 {sourceCols.map((c) => (
-                  <div key={c} className="flex items-center gap-2">
-                    <code className="w-32 truncate text-xs text-foreground-muted">{c}</code>
-                    <span className="text-foreground-muted">→</span>
-                    <div className="flex-1">
+                  <Box key={c} className="flex items-center gap-2">
+                    <Code isTruncated size="xs" isMuted className="w-32">{c}</Code>
+                    <Text isMuted>→</Text>
+                    <Box className="flex-1">
                       <Select size="sm" value={mapping[c] ?? ""} onChange={(v) => setMapping((m) => ({ ...m, [c]: v }))} options={[{ value: "", label: "ignore" }, ...targets.map((t) => ({ value: t, label: t }))]} />
-                    </div>
-                  </div>
+                    </Box>
+                  </Box>
                 ))}
-              </div>
-            </div>
+              </Box>
+            </Fieldset>
           )}
-          <Code className="max-h-24 text-xs">Transactional import: validation, hooks, revisions and webhooks run as for single creates. Any error rolls back everything.</Code>
-        </div>
+          <Code isBlock className="max-h-24">Transactional import: validation, hooks, revisions and webhooks run as for single creates. Any error rolls back everything.</Code>
+        </Box>
       </ModalBody>
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>

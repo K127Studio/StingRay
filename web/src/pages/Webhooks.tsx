@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Button, Checkbox, Input, Select, Switch } from "@dem-ui/core/base";
-import { DataTable, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
-import { Copy, RefreshCw, Send, Trash2, Webhook } from "lucide-react";
+import { Badge, Box, Button, Checkbox, Code, Fieldset, Heading, Input, Paragraph, Select, Switch, Text } from "@dem-ui/core/base";
+import { DataTable, DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
+import { RefreshCw, Send, Webhook } from "lucide-react";
 import { useSchema } from "../App";
 import { api } from "../lib/api";
-import { Code, Empty, fmtDate, Panel, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
+import { Copyable, Empty, fmtDate, Panel, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
 
 const EVENTS = ["create", "update", "delete", "publish", "unpublish"];
 /** Same rule as the server: a webhook on "update" that never chose publish/unpublish also gets them. */
@@ -25,55 +25,61 @@ export function WebhooksPage() {
   const current = hooks?.find((h) => h.id === selected);
 
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="Webhooks" subtitle="Async queue with exponential retry · HMAC-SHA256 signature · inspectable delivery log" buttonLabel="New webhook" onButtonClick={() => setOpen(true)} />
       {hooks && hooks.length === 0 ? (
         <Empty icon={Webhook} title="No webhooks">
           Receive a signed POST on every create, update or delete.
         </Empty>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <Box className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(hooks ?? []).map((h) => (
-            <button key={h.id} onClick={() => setSelected(selected === h.id ? null : h.id)} className={`rounded-card border p-4 text-left transition-colors ${selected === h.id ? "border-accent/60 bg-accent/10" : "border-border bg-white/[0.03] hover:border-border-strong"}`}>
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-foreground">{h.name}</span>
-                <Badge size="sm" variant={h.enabled ? "success" : "neutral"} ping={h.enabled}>
+            <Button key={h.id} variant="tile" size="tile" aria-pressed={selected === h.id} onClick={() => setSelected(selected === h.id ? null : h.id)}>
+              <Box className="flex items-center justify-between">
+                <Text size="md" weight="medium" className="text-foreground">{h.name}</Text>
+                <Badge variant={h.enabled ? "success" : "neutral"} ping={h.enabled}>
                   {h.enabled ? "active" : "off"}
                 </Badge>
-              </div>
-              <div className="mt-1 truncate text-xs text-foreground-muted">{h.url}</div>
-              <div className="mt-3 flex flex-wrap gap-1">
-                <Badge size="sm" variant="primary">{h.model}</Badge>
+              </Box>
+              <Paragraph isTruncated size="xs" isMuted className="mt-1">{h.url}</Paragraph>
+              <Box className="mt-3 flex flex-wrap gap-1">
+                <Badge variant="primary">{h.model}</Badge>
                 {effective(h.events).map((e: string) => (
-                  <Badge key={e} size="sm">{e}</Badge>
+                  <Badge key={e}>{e}</Badge>
                 ))}
-              </div>
-              <div className="mt-3 text-xs text-foreground-muted">
+              </Box>
+              <Paragraph size="xs" isMuted className="mt-3">
                 {h.total} deliveries · {h.failed} failed
-              </div>
-            </button>
+              </Paragraph>
+            </Button>
           ))}
-        </div>
+        </Box>
       )}
 
       {current && (
         <Panel
           title={`Configuration · ${current.name}`}
           actions={
-            <div className="flex gap-2">
+            <Box className="flex gap-2">
               <Button size="sm" variant="secondary" icon={<Send className="h-4 w-4" />} onClick={async () => (await act(() => api.post(`/system/webhooks/${current.id}/test`), "Test event queued")) && setTimeout(deliveries.reload, 1500)}>
                 Test
               </Button>
-              <Button size="sm" variant="ghost" icon={<Trash2 className="h-4 w-4" />} onClick={async () => (await act(() => api.del(`/system/webhooks/${current.id}`), "Webhook deleted")) && (setSelected(null), reload())}>
+              <DeleteButton
+                question={`Delete the webhook "${current.name}"?`}
+                detail="Its delivery log goes with it."
+                buttonProps={{ size: "sm" }}
+                onDelete={() => api.del(`/system/webhooks/${current.id}`)}
+                onDeleted={() => (toast("ok", "Webhook deleted"), setSelected(null), reload())}
+              >
                 Delete
-              </Button>
-            </div>
+              </DeleteButton>
+            </Box>
           }
         >
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-            <div className="flex flex-col gap-3">
+          <Box className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+            <Box className="flex flex-col gap-3">
               <Switch checked={current.enabled} onChange={async (v) => (await act(() => api.patch(`/system/webhooks/${current.id}`, { enabled: v }))) && reload()} label="Enabled" />
-              <div className="flex flex-wrap gap-4">
+              <Box className="flex flex-wrap gap-4">
                 {EVENTS.map((e) => (
                   <Checkbox key={e} label={e} checked={effective(current.events).includes(e)} onChange={async (v) => {
                     const now = effective(current.events);
@@ -81,20 +87,20 @@ export function WebhooksPage() {
                     (await act(() => api.patch(`/system/webhooks/${current.id}`, { events }))) && reload();
                   }} />
                 ))}
-              </div>
-            </div>
-            <div className="flex flex-col gap-2">
-              <span className="text-sm font-medium text-foreground">Signing secret</span>
-              <div className="flex items-center gap-2">
-                <Code className="min-w-0 flex-1 text-xs">{current.secret}</Code>
-                <Button size="icon" variant="secondary" aria-label="Copy" icon={<Copy className="h-4 w-4" />} onClick={() => (navigator.clipboard.writeText(current.secret), toast("ok", "Copied"))} />
+              </Box>
+            </Box>
+            <Fieldset legend="Signing secret" className="flex flex-col gap-2">
+              <Box className="flex items-center gap-2">
+                <Box className="min-w-0 flex-1">
+                  <Copyable value={current.secret} iconOnly />
+                </Box>
                 <Button size="icon" variant="secondary" aria-label="Rotate" icon={<RefreshCw className="h-4 w-4" />} onClick={async () => (await act(() => api.patch(`/system/webhooks/${current.id}`, { rotateSecret: true }), "Secret rotated")) && reload()} />
-              </div>
-              <span className="text-xs text-foreground-muted">
-                Verify: <code>X-Stingray-Signature = sha256=HMAC(secret, timestamp + "." + body)</code>
-              </span>
-            </div>
-          </div>
+              </Box>
+              <Text size="xs" isMuted>
+                Verify: <Code>X-Stingray-Signature = sha256=HMAC(secret, timestamp + "." + body)</Code>
+              </Text>
+            </Fieldset>
+          </Box>
         </Panel>
       )}
 
@@ -112,7 +118,7 @@ export function WebhooksPage() {
           keyExtractor={(d: any) => String(d.id)}
           density="compact"
           onRowClick={setDetail}
-          emptyState={<div className="py-8 text-center text-sm text-foreground-muted">No deliveries.</div>}
+          emptyState="No deliveries."
           columns={[
             { key: "id", header: "#", className: "w-12 text-foreground-muted" },
             { key: "webhook_name", header: "Webhook" },
@@ -138,24 +144,24 @@ export function WebhooksPage() {
         <ModalHeader>Delivery #{detail?.id}</ModalHeader>
         <ModalBody>
           {detail && (
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-wrap gap-2 text-sm">
+            <Box className="flex flex-col gap-4">
+              <Box className="flex flex-wrap gap-2 text-sm">
                 <StatusBadge status={detail.status} />
-                <Badge size="sm">HTTP {detail.response_status ?? "—"}</Badge>
-                <Badge size="sm">{detail.duration_ms ?? "—"} ms</Badge>
-                <Badge size="sm">{detail.attempts} attempts</Badge>
-                {detail.error && <Badge size="sm" variant="danger">{detail.error}</Badge>}
-              </div>
-              <div className="text-xs text-foreground-muted">POST {detail.url}</div>
-              <div>
-                <div className="mb-1 text-sm font-medium text-foreground">Sent payload</div>
-                <Code className="max-h-80">{JSON.stringify(detail.payload, null, 2)}</Code>
-              </div>
-              <div>
-                <div className="mb-1 text-sm font-medium text-foreground">Response</div>
-                <Code className="max-h-48">{detail.response_body || "—"}</Code>
-              </div>
-            </div>
+                <Badge>HTTP {detail.response_status ?? "—"}</Badge>
+                <Badge>{detail.duration_ms ?? "—"} ms</Badge>
+                <Badge>{detail.attempts} attempts</Badge>
+                {detail.error && <Badge variant="danger">{detail.error}</Badge>}
+              </Box>
+              <Paragraph size="xs" isMuted>POST {detail.url}</Paragraph>
+              <Box>
+                <Heading level={3} size="sm" weight="medium" className="mb-1">Sent payload</Heading>
+                <Code isBlock className="max-h-80">{JSON.stringify(detail.payload, null, 2)}</Code>
+              </Box>
+              <Box>
+                <Heading level={3} size="sm" weight="medium" className="mb-1">Response</Heading>
+                <Code isBlock className="max-h-48">{detail.response_body || "—"}</Code>
+              </Box>
+            </Box>
           )}
         </ModalBody>
       </Modal>
@@ -163,16 +169,16 @@ export function WebhooksPage() {
       <Modal isOpen={open} onClose={() => setOpen(false)} size="lg">
         <ModalHeader>New webhook</ModalHeader>
         <ModalBody>
-          <div className="flex flex-col gap-4">
+          <Box className="flex flex-col gap-4">
             <Input label="Name" value={form.name} onChange={(v) => setForm({ ...form, name: v })} />
             <Input label="URL" value={form.url} placeholder="https://example.com/hooks/stingray" onChange={(v) => setForm({ ...form, url: v })} />
             <Select label="Model" value={form.model} placeholder="Choose…" onChange={(v) => setForm({ ...form, model: v })} options={[{ value: "*", label: "* all models" }, ...models.map((m) => ({ value: m.name, label: m.name }))]} />
-            <div className="flex gap-4">
+            <Box className="flex gap-4">
               {EVENTS.map((e) => (
                 <Checkbox key={e} label={e} checked={form.events.includes(e)} onChange={(v) => setForm({ ...form, events: v ? [...form.events, e] : form.events.filter((x) => x !== e) })} />
               ))}
-            </div>
-          </div>
+            </Box>
+          </Box>
         </ModalBody>
         <ModalFooter>
           <Button variant="secondary" onClick={() => setOpen(false)}>
@@ -189,6 +195,6 @@ export function WebhooksPage() {
           </Button>
         </ModalFooter>
       </Modal>
-    </div>
+    </Box>
   );
 }

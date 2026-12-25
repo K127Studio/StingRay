@@ -1,5 +1,5 @@
 import { TabHeading } from "@dem-ui/core/ui";
-import { Badge } from "@dem-ui/core/base";
+import { Badge, Box, Heading, Section, Text } from "@dem-ui/core/base";
 import { DataTable } from "@dem-ui/core/functional";
 import { ClipboardCheck } from "lucide-react";
 import { api } from "../lib/api";
@@ -29,27 +29,27 @@ export function ReviewPage() {
       density="compact"
       keyExtractor={(i: Item) => `${i.model}:${i.id}`}
       onRowClick={open}
-      emptyState={<div className="py-8 text-center text-sm text-foreground-muted">{empty}</div>}
+      emptyState={empty}
       columns={[
-        { key: "model", header: "Model", render: (i: Item) => <Badge size="sm">{i.model}</Badge> },
-        { key: "label", header: "Record", render: (i: Item) => <span className="text-foreground">{i.label ?? `#${i.id}`}</span> },
+        { key: "model", header: "Model", render: (i: Item) => <Badge>{i.model}</Badge> },
+        { key: "label", header: "Record", render: (i: Item) => <Text className="text-foreground">{i.label ?? `#${i.id}`}</Text> },
         {
           key: "status",
           header: "Status",
           render: (i: Item) => (
-            <Badge size="sm" variant={i.status === "published" ? "success" : i.status === "in_review" ? "warning" : "neutral"}>
+            <Badge variant={i.status === "published" ? "success" : i.status === "in_review" ? "warning" : "neutral"}>
               {i.status === "published" ? (i.inReview ? "changes in review" : "published") : i.status.replace("_", " ")}
             </Badge>
           ),
         },
         scheduledView
           ? { key: "publishAt", header: "Goes live", render: (i: Item) => fmtDate(i.publishAt) }
-          : { key: "updatedAt", header: "Updated", render: (i: Item) => <span className="text-foreground-muted">{fmtDate(i.updatedAt)}</span> },
+          : { key: "updatedAt", header: "Updated", render: (i: Item) => <Text isMuted>{fmtDate(i.updatedAt)}</Text> },
       ]}
     />
   );
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="Review" subtitle="Records waiting for approval and scheduled publications" />
       {data && !data.length ? (
         <Empty icon={ClipboardCheck} title="Nothing to review">
@@ -57,16 +57,16 @@ export function ReviewPage() {
         </Empty>
       ) : (
         <>
-          <section className="flex flex-col gap-3">
-            <h2 className="font-display text-lg font-semibold text-foreground">Waiting for approval · {waiting.length}</h2>
+          <Section className="flex flex-col gap-3">
+            <Heading level={2} size="lg" weight="semibold" className="text-foreground">Waiting for approval · {waiting.length}</Heading>
             {table(waiting, "No records are waiting for approval.")}
-          </section>
-          <section className="flex flex-col gap-3">
-            <h2 className="font-display text-lg font-semibold text-foreground">Scheduled · {scheduled.length}</h2>
+          </Section>
+          <Section className="flex flex-col gap-3">
+            <Heading level={2} size="lg" weight="semibold" className="text-foreground">Scheduled · {scheduled.length}</Heading>
             {table(scheduled, "Nothing is scheduled.", true)}
-          </section>
+          </Section>
         </>
       )}
-    </div>
+    </Box>
   );
 }

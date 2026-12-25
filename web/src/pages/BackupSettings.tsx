@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Input, Select, Switch } from "@dem-ui/core/base";
-import { ConfirmModal, DataTable } from "@dem-ui/core/functional";
+import { Badge, Box, Button, Code, Input, Select, Switch, Text } from "@dem-ui/core/base";
+import { ConfirmModal, DataTable, DeleteButton } from "@dem-ui/core/functional";
 import { DatabaseBackup, Download, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, download } from "../lib/api";
-import { fmtDate, Panel, useAction, useAsync } from "../lib/ui";
+import { fmtDate, Panel, useAction, useAsync, useToast } from "../lib/ui";
 
 interface Settings {
   enabled: boolean;
@@ -47,9 +47,9 @@ export function BackupSettings() {
   const [s, setS] = useState<Settings | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<Backup | null>(null);
-  const [deleting, setDeleting] = useState<Backup | null>(null);
   const [now, setNow] = useState<Content>("db");
   const act = useAction();
+  const toast = useToast();
   useEffect(() => {
     if (data && !s) {
       setS(data.settings);
@@ -65,7 +65,7 @@ export function BackupSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <Box className="flex flex-col gap-5">
       <Panel
         title="Automatic backups"
         subtitle="The database, the media files or both, taken while the API keeps running"
@@ -76,9 +76,9 @@ export function BackupSettings() {
         }
       >
         {s && (
-          <div className="flex flex-col gap-5">
+          <Box className="flex flex-col gap-5">
             <Switch checked={s.enabled} onChange={(v) => setS({ ...s, enabled: v })} label="Back up automatically" description="Checked every 5 minutes against the interval" />
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Box className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
               <Input label="Every (hours)" type="number" min={1} value={String(s.intervalHours)} onChange={(v) => setS({ ...s, intervalHours: Number(v) })} disabled={!s.enabled} />
               <Input label="Keep (automatic backups)" type="number" min={1} value={String(s.keep)} onChange={(v) => setS({ ...s, keep: Number(v) })} disabled={!s.enabled} description="Older ones are deleted" />
               <Select label="Back up" value={s.content ?? "db"} onChange={(v) => setS({ ...s, content: v as Content })} options={CONTENT_OPTIONS} />
@@ -91,8 +91,8 @@ export function BackupSettings() {
                   { value: "storage", label: "Media storage (S3 / R2 / local)" },
                 ]}
               />
-            </div>
-          </div>
+            </Box>
+          </Box>
         )}
       </Panel>
 
@@ -100,14 +100,14 @@ export function BackupSettings() {
         title="Backups"
         subtitle="Restoring puts back what the backup holds: the database, the media files or both. A safety backup of the same content is taken first."
         actions={
-          <div className="flex items-center gap-2">
-            <div className="w-44">
+          <Box className="flex items-center gap-2">
+            <Box className="w-44">
               <Select size="sm" aria-label="What to back up" value={now} onChange={(v) => setNow(v as Content)} options={CONTENT_OPTIONS} />
-            </div>
+            </Box>
             <Button size="sm" icon={<DatabaseBackup className="h-4 w-4" />} isLoading={busy === "create"} onClick={async () => (setBusy("create"), await act(() => api.post("/system/backups", { content: now }), "Backup created"), setBusy(null), reload())}>
               Back up now
             </Button>
-          </div>
+          </Box>
         }
       >
         <DataTable
@@ -115,31 +115,37 @@ export function BackupSettings() {
           keyExtractor={(b: Backup) => b.name}
           density="compact"
           isLoading={!data}
-          emptyState={<div className="py-8 text-center text-sm text-foreground-muted">No backups yet.</div>}
+          emptyState="No backups yet."
           columns={[
             { key: "created_at", header: "Taken", render: (b: Backup) => fmtDate(b.created_at) },
             {
               key: "kind",
               header: "Kind",
               render: (b: Backup) => (
-                <Badge size="sm" variant={KIND[b.kind].variant}>
+                <Badge variant={KIND[b.kind].variant}>
                   {KIND[b.kind].label}
                 </Badge>
               ),
             },
-            { key: "content", header: "Contains", render: (b: Backup) => <span className="text-foreground">{CONTENT_LABEL[b.content ?? "db"]}</span> },
-            { key: "size", header: "Size", render: (b: Backup) => <span className="tabular-nums">{size(b.size)}</span> },
-            { key: "destination", header: "Where", render: (b: Backup) => <span className="text-foreground-muted">{b.destination === "local" ? "server disk" : `storage · ${b.driver}`}</span> },
-            { key: "name", header: "File", render: (b: Backup) => <code className="text-xs text-foreground-muted">{b.name}</code> },
+            { key: "content", header: "Contains", render: (b: Backup) => <Text className="text-foreground">{CONTENT_LABEL[b.content ?? "db"]}</Text> },
+            { key: "size", header: "Size", render: (b: Backup) => <Text className="tabular-nums">{size(b.size)}</Text> },
+            { key: "destination", header: "Where", render: (b: Backup) => <Text isMuted>{b.destination === "local" ? "server disk" : `storage · ${b.driver}`}</Text> },
+            { key: "name", header: "File", render: (b: Backup) => <Code size="xs" isMuted>{b.name}</Code> },
           ]}
           rowActions={(b: Backup) => (
-            <div className="flex gap-1">
+            <Box className="flex gap-1">
               <Button size="xs" variant="ghost" icon={<Download className="h-3.5 w-3.5" />} aria-label={`Download ${b.name}`} onClick={() => act(() => download(`/system/backups/${b.name}/download`, b.name))} />
               <Button size="xs" variant="ghost" icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => setRestoring(b)}>
                 Restore
               </Button>
-              <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} aria-label={`Delete ${b.name}`} onClick={() => setDeleting(b)} />
-            </div>
+              <DeleteButton
+                title="Delete this backup?"
+                question={`${b.name} is removed for good.`}
+                buttonProps={{ size: "xs", icon: <Trash2 className="h-3.5 w-3.5" />, "aria-label": `Delete ${b.name}` }}
+                onDelete={() => api.del(`/system/backups/${b.name}`)}
+                onDeleted={() => (toast("ok", "Backup deleted"), reload())}
+              />
+            </Box>
           )}
         />
       </Panel>
@@ -160,19 +166,6 @@ export function BackupSettings() {
           else if (r) reload();
         }}
       />
-      <ConfirmModal
-        isOpen={!!deleting}
-        onClose={() => setDeleting(null)}
-        tone="danger"
-        title="Delete this backup?"
-        question={deleting ? `${deleting.name} is removed for good.` : ""}
-        confirmLabel="Delete"
-        onConfirm={async () => {
-          await act(() => api.del(`/system/backups/${deleting!.name}`), "Backup deleted");
-          setDeleting(null);
-          reload();
-        }}
-      />
-    </div>
+    </Box>
   );
 }

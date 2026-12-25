@@ -18,7 +18,7 @@ export default defineConfig({
   server: {
     port: 5173,
     fs: { allow: [resolve(root, ".."), demUi] },
-    proxy: Object.fromEntries(["/api", "/graphql", "/auth", "/system", "/realtime", "/custom", "/media", "/openapi.json"].map((p) => [p, { target: api, changeOrigin: true }])),
+    proxy: Object.fromEntries(["/api", "/graphql", "/auth", "/system", "/realtime", "/custom", "/media", "/app-assets", "/app-connect", "/openapi.json"].map((p) => [p, { target: api, changeOrigin: true }])),
   },
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 2000 },
 });

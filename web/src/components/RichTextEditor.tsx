@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
-import { Button, Input, Select } from "@dem-ui/core/base";
+import { Box, Button, Card, Divider, Image as Picture, Input, Label, Select } from "@dem-ui/core/base";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { Bold, Code, Heading2, Heading3, ImageIcon, Italic, Link2, List, ListOrdered, Minus, Quote, Redo2, SquareCode, Strikethrough, Underline, Undo2 } from "lucide-react";
 import { api } from "../lib/api";
@@ -39,17 +39,17 @@ export function RichTextEditor({ label, value, onChange, minHeight = 160 }: { la
   }, [editor, JSON.stringify(value ?? null)]);
 
   return (
-    <div className="flex flex-col gap-1.5 md:col-span-2">
-      <span className="text-sm font-medium text-foreground">{label}</span>
-      <div className="overflow-hidden rounded-control border border-border bg-white/[0.02] focus-within:border-accent/60">
+    <Box className="md:col-span-2">
+      <Label>{label}</Label>
+      <Card variant="inset" className="overflow-hidden focus-within:border-accent/60">
         {editor && <Toolbar editor={editor} onLink={() => setLinking(true)} onImage={() => setPicking(true)} />}
-        <div className="max-h-[480px] overflow-y-auto px-3 py-2.5 sr-scroll">
+        <Box className="max-h-[480px] overflow-y-auto px-3 py-2.5">
           <EditorContent editor={editor} />
-        </div>
-      </div>
+        </Box>
+      </Card>
       {editor && linking && <LinkModal editor={editor} onClose={() => setLinking(false)} />}
       {editor && picking && <ImageModal editor={editor} onClose={() => setPicking(false)} />}
-    </div>
+    </Box>
   );
 }
 
@@ -96,27 +96,15 @@ function Toolbar({ editor, onLink, onImage }: { editor: Editor; onLink: () => vo
     [false, "Redo", Redo2, () => chain().redo().run(), !s.redo],
   ];
   return (
-    <div className="flex flex-wrap items-center gap-0.5 border-b border-border bg-white/[0.02] px-1.5 py-1" role="toolbar" aria-label="Formatting">
+    <Box className="flex flex-wrap items-center gap-0.5 border-b border-border bg-white/[0.02] px-1.5 py-1" role="toolbar" aria-label="Formatting">
       {items.map(([active, title, Icon, run, disabled], i) =>
         Icon === null ? (
-          <span key={i} className="mx-1 h-4 w-px bg-border" />
+          <Divider key={i} orientation="vertical" spacing="none" className="mx-1 h-4 self-auto" />
         ) : (
-          <button
-            key={title}
-            type="button"
-            title={title}
-            aria-label={title}
-            aria-pressed={!!active}
-            disabled={disabled}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={run}
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-30 ${active ? "bg-accent/20 text-foreground" : "text-foreground-muted hover:bg-white/5 hover:text-foreground"}`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-          </button>
+          <Button key={title} variant="tool" size="tool" title={title} aria-label={title} aria-pressed={!!active} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={run} icon={<Icon className="h-3.5 w-3.5" />} />
         ),
       )}
-    </div>
+    </Box>
   );
 }
 
@@ -164,11 +152,11 @@ function ImageModal({ editor, onClose }: { editor: Editor; onClose: () => void }
     <Modal isOpen onClose={onClose} size="lg">
       <ModalHeader>Image</ModalHeader>
       <ModalBody>
-        <div className="flex flex-col gap-4">
+        <Box className="flex flex-col gap-4">
           <Select searchable label="From the media library" placeholder="— choose —" value={id} onChange={setId} options={[{ value: "", label: "— choose —" }, ...images.map((m) => ({ value: String(m.id), label: `${m.original_name} · #${m.id}` }))]} />
-          {picked && <img src={`${picked.url}?w=480&format=webp`} alt={picked.alt ?? ""} className="max-h-48 rounded-control border border-border object-contain" />}
+          {picked && <Picture src={`${picked.url}?w=480&format=webp`} alt={picked.alt ?? ""} fit="contain" roundness="control" className="max-h-48 border border-border" />}
           {!picked && <Input label="…or an image URL" value={url} onChange={setUrl} placeholder="https://…" />}
-        </div>
+        </Box>
       </ModalBody>
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>

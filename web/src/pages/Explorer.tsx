@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Button, Input, Select } from "@dem-ui/core/base";
+import { Badge, Box, Button, Code, Input, Link, Paragraph, Select, Text } from "@dem-ui/core/base";
 import { Accordion, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
 import { Play, Radio, Square } from "lucide-react";
 import { useSchema } from "../App";
 import { api, session } from "../lib/api";
-import { Code, CodeArea, Panel, useAsync } from "../lib/ui";
+import { CodeArea, Loading, Panel, useAsync } from "../lib/ui";
 
 export function ExplorerPage() {
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="API Explorer" subtitle="Interactive client for POST /query, GraphQL playground, realtime stream and an always-in-sync OpenAPI 3.1 spec" />
       <Tabs defaultValue="rest" variant="enclosed">
         <TabsList>
@@ -19,27 +19,19 @@ export function ExplorerPage() {
           <TabsTrigger value="docs">OpenAPI</TabsTrigger>
         </TabsList>
         <TabsContent value="rest" keepMounted>
-          <div className="pt-5">
-            <RestConsole />
-          </div>
+          <RestConsole />
         </TabsContent>
         <TabsContent value="graphql" keepMounted>
-          <div className="pt-5">
-            <GraphQLPlayground />
-          </div>
+          <GraphQLPlayground />
         </TabsContent>
         <TabsContent value="realtime" keepMounted>
-          <div className="pt-5">
-            <Realtime />
-          </div>
+          <Realtime />
         </TabsContent>
         <TabsContent value="docs">
-          <div className="pt-5">
-            <OpenApiDocs />
-          </div>
+          <OpenApiDocs />
         </TabsContent>
       </Tabs>
-    </div>
+    </Box>
   );
 }
 
@@ -103,46 +95,46 @@ function RestConsole() {
   };
 
   return (
-    <div className="grid gap-6 xl:grid-cols-2">
+    <Box className="grid gap-6 xl:grid-cols-2">
       <Panel title="Request" subtitle="Ctrl+Enter to run">
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-2">
+        <Box className="flex flex-col gap-3">
+          <Box className="grid grid-cols-[110px_minmax(0,1fr)] gap-2">
             <Select size="sm" value={method} onChange={setMethod} options={METHODS} />
             <Input size="sm" value={path} onChange={(v) => ((touched.current = true), setPath(v))} />
-          </div>
-          <div className="flex flex-wrap gap-1.5">
+          </Box>
+          <Box className="flex flex-wrap gap-1.5">
             {models.map((m) => (
-              <button key={m.name} onClick={() => ((touched.current = true), setMethod("POST"), setPath(`/api/${m.name}/query`))} className="rounded-badge border border-border px-2 py-0.5 text-xs text-foreground-muted hover:border-border-strong hover:text-foreground">
+              <Button key={m.name} variant="chip" size="chip" className="rounded-badge" onClick={() => ((touched.current = true), setMethod("POST"), setPath(`/api/${m.name}/query`))}>
                 {m.name}
-              </button>
+              </Button>
             ))}
-          </div>
+          </Box>
           <CodeArea value={payload} onChange={(v) => ((touched.current = true), setPayload(v))} rows={16} onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && run()} />
           <Input size="sm" label="API key (optional)" description="Empty = current admin session" value={apiKey} onChange={setApiKey} placeholder="sr_…" />
-          <div>
+          <Box>
             <Button icon={<Play className="h-4 w-4" />} onClick={run} isLoading={busy}>
               Run
             </Button>
-          </div>
-        </div>
+          </Box>
+        </Box>
       </Panel>
       <Panel
         title="Response"
         actions={
           result && (
-            <div className="flex gap-1.5">
-              <Badge size="sm" variant={result.status < 300 ? "success" : result.status < 500 ? "warning" : "danger"}>
+            <Box className="flex gap-1.5">
+              <Badge variant={result.status < 300 ? "success" : result.status < 500 ? "warning" : "danger"}>
                 {result.status}
               </Badge>
-              <Badge size="sm">{result.ms} ms</Badge>
-            </div>
+              <Badge>{result.ms} ms</Badge>
+            </Box>
           )
         }
       >
-        {result?.headers && <div className="mb-2 text-xs text-foreground-muted">{result.headers}</div>}
-        <Code className="max-h-[560px] min-h-[300px]">{result?.body ?? "—"}</Code>
+        {result?.headers && <Paragraph size="xs" isMuted className="mb-2">{result.headers}</Paragraph>}
+        <Code isBlock className="max-h-[560px] min-h-[300px]">{result?.body ?? "—"}</Code>
       </Panel>
-    </div>
+    </Box>
   );
 }
 
@@ -175,21 +167,20 @@ function GraphQLPlayground() {
     }
   };
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_320px]">
+    <Box className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_320px]">
       <Panel title="Query" actions={<Button size="sm" icon={<Play className="h-4 w-4" />} onClick={run}>Run</Button>}>
-        <div className="flex flex-col gap-3">
+        <Box className="flex flex-col gap-3">
           <CodeArea value={queryText} onChange={(v) => ((touched.current = true), setQueryText(v))} rows={18} onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && run()} />
-          <span className="text-xs text-foreground-muted">Variables</span>
-          <CodeArea value={vars} onChange={setVars} rows={3} />
-        </div>
+          <CodeArea label="Variables" value={vars} onChange={setVars} rows={3} />
+        </Box>
       </Panel>
       <Panel title="Result">
-        <Code className="max-h-[560px] min-h-[300px]">{out || "—"}</Code>
+        <Code isBlock className="max-h-[560px] min-h-[300px]">{out || "—"}</Code>
       </Panel>
       <Panel title="Schema SDL" subtitle="Regenerated on every model save">
-        <Code className="max-h-[540px] text-[11px]">{sdl ?? "…"}</Code>
+        <Code isBlock className="max-h-[540px]">{sdl ?? "…"}</Code>
       </Panel>
-    </div>
+    </Box>
   );
 }
 
@@ -228,17 +219,17 @@ function Realtime() {
         )
       }
     >
-      <div className="flex flex-col gap-3">
-        <div className="w-full max-w-96">
+      <Box className="flex flex-col gap-3">
+        <Box className="w-full max-w-96">
           <Select multiple size="sm" value={selected} onChange={setSelected} placeholder="All models" options={models.map((m) => ({ value: m.name, label: m.name }))} />
-        </div>
+        </Box>
         {live && (
-          <Badge size="sm" variant="success" ping>
+          <Badge variant="success" ping>
             listening
           </Badge>
         )}
-        <Code className="max-h-[460px] min-h-[200px]">{events.length ? events.join("\n") : "Edit a record in another tab to see events here."}</Code>
-      </div>
+        <Code isBlock className="max-h-[460px] min-h-[200px]">{events.length ? events.join("\n") : "Edit a record in another tab to see events here."}</Code>
+      </Box>
     </Panel>
   );
 }
@@ -255,39 +246,39 @@ function OpenApiDocs() {
     }
     return out;
   }, [data]);
-  if (!data) return <div className="text-foreground-muted">Loading…</div>;
+  if (!data) return <Loading />;
   const color: Record<string, string> = { get: "text-sky-300", post: "text-emerald-300", patch: "text-amber-300", delete: "text-rose-300" };
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3 text-sm text-foreground-muted">
+    <Box className="flex flex-col gap-4">
+      <Box className="flex flex-wrap items-center gap-3 text-sm text-foreground-muted">
         <Badge variant="primary">OpenAPI {data.openapi}</Badge>
         {data.info.description}
-        <a href="/openapi.json" target="_blank" className="text-accent">
+        <Link href="/openapi.json" isExternal>
           /openapi.json
-        </a>
-      </div>
+        </Link>
+      </Box>
       {Object.entries(grouped).map(([tag, ops]) => (
-        <Accordion key={tag} title={<span className="font-medium">{tag} <span className="text-xs text-foreground-muted">· {ops.length} endpoints</span></span>}>
-          <div className="flex flex-col divide-y divide-border">
+        <Accordion key={tag} title={<Text weight="medium">{tag} <Text size="xs" isMuted>· {ops.length} endpoints</Text></Text>}>
+          <Box className="flex flex-col divide-y divide-border">
             {ops.map(({ method, path, op }) => (
-              <div key={method + path} className="flex items-baseline gap-3 py-2 text-sm">
-                <span className={`sr-code w-14 shrink-0 font-semibold uppercase ${color[method] ?? ""}`}>{method}</span>
-                <code className="text-foreground">{path}</code>
-                <span className="truncate text-foreground-muted">{op.summary}</span>
-              </div>
+              <Box key={method + path} className="flex items-baseline gap-3 py-2 text-sm">
+                <Text isMono isUppercase weight="semibold" className={`w-14 shrink-0 text-[12.5px] ${color[method] ?? ""}`}>{method}</Text>
+                <Code className="text-foreground">{path}</Code>
+                <Text isTruncated isMuted>{op.summary}</Text>
+              </Box>
             ))}
-          </div>
+          </Box>
         </Accordion>
       ))}
       <Panel title="Schemas">
-        <div className="flex flex-wrap gap-1.5">
+        <Box className="flex flex-wrap gap-1.5">
           {Object.keys(data.components.schemas).map((s) => (
-            <Badge key={s} size="sm">
+            <Badge key={s}>
               {s}
             </Badge>
           ))}
-        </div>
+        </Box>
       </Panel>
-    </div>
+    </Box>
   );
 }

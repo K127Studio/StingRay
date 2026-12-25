@@ -1,3 +1,4 @@
+import { Box, Text } from "@dem-ui/core/base";
 import { useId } from "react";
 
 /** Stingray silhouette, in a 32×32 box. Shared by the React logo and the PNG export script. */
@@ -54,13 +55,13 @@ export interface LogoProps extends LogoMarkProps {
 
 export function Logo({ wordmark = true, textColor, textSize = 15, className, ...mark }: LogoProps) {
   return (
-    <div className={`flex items-center gap-2.5 ${className ?? ""}`}>
+    <Box className={`flex items-center gap-2.5 ${className ?? ""}`}>
       <LogoMark {...mark} />
       {wordmark && (
-        <span className="font-display font-semibold tracking-tight text-foreground" style={{ fontSize: textSize, color: textColor }}>
+        <Text weight="semibold" className="font-display tracking-tight text-foreground" style={{ fontSize: textSize, color: textColor }}>
           Stingray
-        </span>
+        </Text>
       )}
-    </div>
+    </Box>
   );
 }

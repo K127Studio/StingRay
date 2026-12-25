@@ -1,6 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Badge, Card, CardContent, CardHeader } from "@dem-ui/core/base";
-import { CheckCircle2, AlertTriangle, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ElementType, type ReactNode } from "react";
+import { Icon } from "@dem-ui/core";
+import { Badge, Box, Button, Card, CardContent, CardHeader, Code, Input, Paragraph, Text, Textarea, type ButtonProps, type TextareaProps } from "@dem-ui/core/base";
+import { ComingSoonPlaceholder } from "@dem-ui/core/ui";
+import { Copy } from "lucide-react";
+import { CODE_FIELD } from "../theme";
+
+/* What Dem UI does not have, built from its components: toasts, a file button, a code editor field,
+   a figure with a label. Everything else comes straight from the library. */
 
 /* ---------- data loading */
 
@@ -40,28 +46,26 @@ export const useToast = () => useContext(ToastCtx);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const remove = (id: number) => setToasts((t) => t.filter((x) => x.id !== id));
   const push = useCallback((kind: Toast["kind"], text: string) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, kind, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 7000 : 3500);
+    setTimeout(() => remove(id), kind === "error" ? 7000 : 3500);
   }, []);
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed right-4 bottom-4 z-[100] flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2">
+      <Box className="pointer-events-none fixed right-4 bottom-4 z-[100] flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2">
         {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="pointer-events-auto flex items-start gap-3 rounded-card border border-border bg-surface/80 px-4 py-3 text-sm text-foreground shadow-modal backdrop-blur-xl"
-          >
-            {t.kind === "ok" ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" /> : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />}
-            <span className="min-w-0 flex-1 break-words">{t.text}</span>
-            <button className="text-foreground-muted hover:text-foreground" onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))} aria-label="Close">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <Card key={t.id} role="status" variant="glass" className="pointer-events-auto flex-row items-start gap-3 bg-surface/80 px-4 py-3 shadow-modal">
+            <Icon name={t.kind === "ok" ? "checkCircle" : "alert"} className={`mt-0.5 h-4 w-4 shrink-0 ${t.kind === "ok" ? "text-success" : "text-danger"}`} />
+            <Text size="sm" className="min-w-0 flex-1 break-words">
+              {t.text}
+            </Text>
+            <Button variant="text" size="text" aria-label="Close" icon={<Icon name="close" className="h-4 w-4" />} onClick={() => remove(t.id)} />
+          </Card>
         ))}
-      </div>
+      </Box>
     </ToastCtx.Provider>
   );
 }
@@ -90,90 +94,147 @@ export function Panel({ title, subtitle, actions, children, className }: { title
   return (
     <Card className={className}>
       {(title || actions) && <CardHeader title={title} subtitle={subtitle} actions={actions} hasBorder />}
-      {/* Dem UI drops the content's top padding after a header (not-first:pt-0); with a bordered header that glues the body to the border. */}
-      <CardContent className={title || actions ? "not-first:pt-5" : undefined}>{children}</CardContent>
+      <CardContent>{children}</CardContent>
     </Card>
   );
 }
 
 /**
- * Smooth open/close via grid-template-rows 0fr → 1fr (same technique as Dem UI's Accordion).
- * Children mount on first open and stay mounted, so edits survive closing.
+ * Smooth open and close for a row that has more than one control, where Dem UI's Accordion (one
+ * button as wide as the row) does not fit. Children mount on first open and stay mounted.
  */
-export function Collapse({ open, children, className = "" }: { open: boolean; children: ReactNode; className?: string }) {
+export function Collapse({ open, children, className }: { open: boolean; children: ReactNode; className?: string }) {
   // The wrapper is always in the DOM at 0fr, so switching to 1fr transitions even when the content mounts in the same render.
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
   return (
-    <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
-      <div className="min-h-0 overflow-hidden" inert={!open}>
-        {mounted && <div className={className}>{children}</div>}
-      </div>
-    </div>
+    <Box className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+      <Box className="min-h-0 overflow-hidden" inert={!open}>
+        {mounted && <Box className={className}>{children}</Box>}
+      </Box>
+    </Box>
   );
 }
 
-export function Stat({ label, value, hint, icon: Icon }: { label: string; value: ReactNode; hint?: ReactNode; icon?: any }) {
+export function Stat({ label, value, hint, icon: StatIcon }: { label: string; value: ReactNode; hint?: ReactNode; icon?: ElementType<{ className?: string }> }) {
   return (
     <Card>
       <CardContent>
-        <div className="flex items-center justify-between text-xs tracking-wide text-foreground-muted uppercase">
+        <Text as="div" size="xs" isMuted isUppercase className="flex items-center justify-between tracking-wide">
           {label}
-          {Icon && <Icon className="h-4 w-4" />}
-        </div>
-        <div className="mt-2 font-display text-3xl font-semibold tracking-tight text-foreground tabular-nums">{value}</div>
-        {hint && <div className="mt-1 text-xs text-foreground-muted">{hint}</div>}
+          {StatIcon && <StatIcon className="h-4 w-4" />}
+        </Text>
+        <Paragraph size="3xl" weight="semibold" className="mt-2 font-display tracking-tight tabular-nums">
+          {value}
+        </Paragraph>
+        {hint && (
+          <Paragraph size="xs" isMuted className="mt-1">
+            {hint}
+          </Paragraph>
+        )}
       </CardContent>
     </Card>
   );
 }
 
-export function Empty({ icon: Icon, title, children }: { icon?: any; title: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border px-6 py-14 text-center">
-      {Icon && <Icon className="h-8 w-8 text-foreground-muted" strokeWidth={1.25} />}
-      <div className="font-medium text-foreground">{title}</div>
-      {children && <div className="max-w-md text-sm text-foreground-muted">{children}</div>}
-    </div>
-  );
+export function Empty({ icon, title, children }: { icon?: ElementType<{ className?: string }>; title: ReactNode; children?: ReactNode }) {
+  return <ComingSoonPlaceholder icon={icon} title={title} description={children} />;
 }
 
-export function Code({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <pre className={`sr-code sr-scroll overflow-auto rounded-control border border-border bg-black/40 p-3 text-foreground/90 ${className}`}>{children}</pre>;
-}
+export const Loading = ({ className }: { className?: string }) => (
+  <Text as="div" role="status" isMuted className={className}>
+    Loading…
+  </Text>
+);
 
-/** A monospace textarea for JSON and queries. */
-export function CodeArea({ value, onChange, rows = 10, placeholder, className = "", onKeyDown }: { value: string; onChange: (v: string) => void; rows?: number; placeholder?: string; className?: string; onKeyDown?: (e: React.KeyboardEvent) => void }) {
+/** A Textarea for JSON, SQL and queries: monospace, and Tab indents instead of leaving the field. */
+export function CodeArea({ value, onChange, rows = 10, className = "", onKeyDown, ...props }: Omit<TextareaProps, "value" | "onChange"> & { value: string; onChange: (v: string) => void }) {
   return (
-    <textarea
+    <Textarea
       spellCheck={false}
       value={value}
       rows={rows}
-      placeholder={placeholder}
-      onKeyDown={(e) => {
+      onKeyDown={(e: any) => {
         if (e.key === "Tab") {
           e.preventDefault();
-          const t = e.currentTarget;
+          const t = e.currentTarget as HTMLTextAreaElement;
           const { selectionStart: s, selectionEnd: en } = t;
           onChange(`${value.slice(0, s)}  ${value.slice(en)}`);
           requestAnimationFrame(() => t.setSelectionRange(s + 2, s + 2));
         }
         onKeyDown?.(e);
       }}
-      onChange={(e) => onChange(e.target.value)}
-      className={`sr-code sr-scroll w-full resize-y rounded-control border border-border bg-black/40 p-3 text-foreground/90 outline-none placeholder:text-foreground-muted/60 focus:border-accent focus:ring-2 focus:ring-accent/25 ${className}`}
+      onChange={onChange}
+      className={`${CODE_FIELD} ${className}`}
+      {...props}
     />
   );
 }
 
-export const StatusBadge = ({ status }: { status: string }) => {
-  const variant = status === "success" ? "success" : status === "failed" ? "danger" : status === "retrying" ? "warning" : "neutral";
+/** A CodeArea for a JSON value. Reports each change with `ok: false` while the text does not parse. */
+export function JsonField({ value, onChange, ...props }: Omit<TextareaProps, "value" | "onChange"> & { value: unknown; onChange: (value: any, ok: boolean) => void }) {
+  const [text, setText] = useState(() => (value === null || value === undefined ? "" : JSON.stringify(value, null, 2)));
+  const [invalid, setInvalid] = useState(false);
   return (
-    <Badge variant={variant} size="sm">
-      {status}
-    </Badge>
+    <CodeArea
+      {...props}
+      value={text}
+      error={invalid ? "Invalid JSON" : undefined}
+      onChange={(t) => {
+        setText(t);
+        try {
+          onChange(t.trim() ? JSON.parse(t) : null, true);
+          setInvalid(false);
+        } catch {
+          setInvalid(true);
+          onChange(null, false);
+        }
+      }}
+    />
   );
-};
+}
+
+/** A value to copy: a key, a secret, a link. */
+export function Copyable({ value, iconOnly }: { value: string; iconOnly?: boolean }) {
+  const act = useAction();
+  return (
+    <Box className="flex items-center gap-2">
+      <Code isBlock className="min-w-0 flex-1">
+        {value}
+      </Code>
+      <Button size={iconOnly ? "icon" : "sm"} variant="secondary" aria-label="Copy" icon={<Copy className="h-4 w-4" />} onClick={() => act(() => navigator.clipboard.writeText(value), "Copied")}>
+        {!iconOnly && "Copy"}
+      </Button>
+    </Box>
+  );
+}
+
+/** A Button that opens the file picker. */
+export function FileButton({ onPick, accept, multiple, ...props }: Omit<ButtonProps, "onClick"> & { onPick: (files: File[]) => void; accept?: string; multiple?: boolean }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <Button {...props} onClick={() => input.current?.click()} />
+      <Input
+        ref={input}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        aria-hidden
+        tabIndex={-1}
+        classNames={{ root: "hidden" }}
+        onChange={() => {
+          const files = [...(input.current?.files ?? [])];
+          // Emptied, so choosing the same file again still counts as a change.
+          if (input.current) input.current.value = "";
+          if (files.length) onPick(files);
+        }}
+      />
+    </>
+  );
+}
+
+export const StatusBadge = ({ status }: { status: string }) => <Badge variant={status === "success" ? "success" : status === "failed" ? "danger" : status === "retrying" ? "warning" : "neutral"}>{status}</Badge>;
 
 export const fmtDate = (s?: string | null) => (s ? new Date(s).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "medium" }) : "—");
 

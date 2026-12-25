@@ -1,22 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { AdminShell, LoginForm } from "@dem-ui/core/ui";
-import { Badge, Button } from "@dem-ui/core/base";
-import {
-  Boxes,
-  ClipboardCheck,
-  Code2,
-  Database,
-  FileClock,
-  Gauge,
-  Image as ImageIcon,
-  KeyRound,
-  LogOut,
-  Settings,
-  ShieldCheck,
-  Table2,
-  Webhook,
-  Workflow,
-} from "lucide-react";
+import { Badge, Box, Button, Text } from "@dem-ui/core/base";
+import { Blocks, Boxes, ClipboardCheck, Code2, Database, FileClock, Gauge, Image as ImageIcon, KeyRound, LogOut, Settings, ShieldCheck, Table2, Webhook, Workflow } from "lucide-react";
 import { api, session, type ComponentDef, type ModelDef, type PaginationSettings, type Session } from "./lib/api";
 import { match, navigate, usePath } from "./lib/router";
 import { Logo } from "./components/Logo";
@@ -31,6 +16,7 @@ import { WebhooksPage } from "./pages/Webhooks";
 import { MediaPage } from "./pages/Media";
 import { AcceptInvite } from "./pages/AcceptInvite";
 import { AutomationsPage } from "./pages/Automations";
+import { AppPage, AppsPage } from "./pages/Apps";
 import { ReviewPage } from "./pages/Review";
 import { ExplorerPage } from "./pages/Explorer";
 import { MigrationsPage } from "./pages/Migrations";
@@ -112,6 +98,8 @@ const routes: [string, (p: Record<string, string>) => ReactNode][] = [
   ["/webhooks", () => <WebhooksPage />],
   ["/media", () => <MediaPage />],
   ["/automations", () => <AutomationsPage />],
+  ["/apps", () => <AppsPage />],
+  ["/apps/:id", (p) => <AppPage key={p.id} id={p.id} />],
   ["/review", () => <ReviewPage />],
   ["/explorer", () => <ExplorerPage />],
   ["/migrations", () => <MigrationsPage />],
@@ -152,6 +140,7 @@ export function App() {
     { name: "API Keys", href: "/api-keys", icon: KeyRound },
     { name: "Webhooks", href: "/webhooks", icon: Webhook },
     { name: "Automations", href: "/automations", icon: Workflow },
+    { name: "Apps", href: "/apps", icon: Blocks },
     { name: "Media", href: "/media", icon: ImageIcon },
     { name: "Migrations", href: "/migrations", icon: FileClock },
     { name: "Settings", href: "/settings", icon: Settings },
@@ -166,24 +155,24 @@ export function App() {
           isActive: (item, p) => (item.href === "/" ? p === "/" : p === item.href || p.startsWith(`${item.href}/`)),
           logo: <FacingLogo>{(r) => <Logo rotate={r} />}</FacingLogo>,
           footer: (
-            <div className="flex items-center gap-2 px-1 text-xs text-foreground-muted">
+            <Box className="flex items-center gap-2 px-1 text-xs text-foreground-muted">
               <Database className="h-3.5 w-3.5" />
               SQLite · local
-            </div>
+            </Box>
           ),
         }}
         header={{
           // relative: the environment badge is centred on the whole header, whatever the widths of the sides.
           className: "relative",
-          title: <span className="hidden max-w-[32vw] truncate font-sans sm:block text-sm font-normal text-foreground-muted">{s.user.email}</span>,
+          title: <Text isTruncated size="sm" weight="normal" isMuted className="hidden max-w-[32vw] font-sans sm:block">{s.user.email}</Text>,
           children: (
             <>
               {schema.env && (
-                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2">
-                  <Badge variant={schema.env === "production" ? "danger" : schema.env === "staging" ? "warning" : "primary"} size="sm" ping>
+                <Box className="pointer-events-none absolute left-1/2 -translate-x-1/2">
+                  <Badge variant={schema.env === "production" ? "danger" : schema.env === "staging" ? "warning" : "primary"} ping>
                     {schema.env}
                   </Badge>
-                </div>
+                </Box>
               )}
               <Button
                 variant="ghost"
@@ -201,7 +190,7 @@ export function App() {
           ),
         }}
       >
-        <div className="mx-auto max-w-[1400px]">{page}</div>
+        <Box className="mx-auto max-w-[1400px]">{page}</Box>
       </AdminShell>
       {/* Outside the shell: a backdrop-filter ancestor would turn "fixed" into "absolute". */}
       <MantaOverlay />

@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { UIProvider } from "@dem-ui/core";
-import glass from "@dem-ui/theme-glass";
+import theme from "../theme";
 import { backgroundFromClasses } from "./colors";
 
-/** Settings → Appearance, applied as Dem UI token overrides on top of Dark Glass. */
+/** Settings → Appearance, applied as Dem UI token overrides on top of the Stingray theme. */
 
 export type FontSource = "bundled" | "system" | "google";
 export interface FontChoice {
@@ -166,7 +166,7 @@ export function AppearanceProvider({ children, labels, Link }: { children: React
   const overrides = useMemo(() => ({ tokens: tokensFor(active) as any }), [active]);
   return (
     <AppearanceContext.Provider value={{ saved, active, setPreview, reload }}>
-      <UIProvider theme={glass} mode="dark" isPage Link={Link} labels={labels} overrides={overrides}>
+      <UIProvider theme={theme} mode="dark" isPage Link={Link} labels={labels} overrides={overrides}>
         {children}
       </UIProvider>
     </AppearanceContext.Provider>

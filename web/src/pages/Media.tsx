@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Button, Input, Select } from "@dem-ui/core/base";
-import { ConfirmModal, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
+import { Badge, Box, Button, Card, Code, Divider, Figure, Image, Input, Nav, Paragraph, Select, Text, Textarea } from "@dem-ui/core/base";
+import { DeleteButton, ListToolbar, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { Crosshair, FileText, Folder, FolderPlus, Files, ImageIcon, Pencil, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { api } from "../lib/api";
-import { Code, Empty, fmtDate, useAction, useAsync } from "../lib/ui";
+import { Empty, FileButton, fmtDate, useAction, useAsync, useToast } from "../lib/ui";
 
 const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 /** Cache-busting suffix: a replaced file or a new focal point changes the image behind the same URL. */
@@ -40,9 +40,8 @@ export function MediaPage() {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<any>(null);
   const [editingFolder, setEditingFolder] = useState<Partial<FolderRow> | null>(null);
-  const [deletingFolder, setDeletingFolder] = useState<FolderRow | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const act = useAction();
+  const toast = useToast();
   const ordered = tree(folders.data ?? []);
   const current = ordered.find((f) => String(f.id) === folder);
 
@@ -62,57 +61,71 @@ export function MediaPage() {
     refresh();
   };
 
-  const navItem = (value: string, label: string, Icon: any, count?: number, depth = 0, f?: FolderRow) => (
-    <div key={value || "all"} className={`group flex items-center rounded-control ${folder === value ? "bg-accent/15 text-foreground" : "text-foreground-muted hover:bg-white/5 hover:text-foreground"}`}>
-      <button className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-sm" style={{ paddingLeft: 10 + depth * 14 }} onClick={() => setFolder(value)}>
-        <Icon className="h-4 w-4 shrink-0" />
-        <span className="truncate">{label}</span>
-        {count !== undefined && <span className="ml-auto text-xs tabular-nums opacity-70">{count}</span>}
-      </button>
+  const navItem = (value: string, label: string, NavIcon: any, count?: number, depth = 0, f?: FolderRow) => (
+    <Box key={value || "all"} className="group flex items-center rounded-control text-foreground-muted hover:bg-white/5 has-aria-[current]:bg-accent/15 has-aria-[current]:text-foreground">
+      <Button
+        variant="nav"
+        size="row"
+        aria-current={folder === value || undefined}
+        className="min-w-0 flex-1 bg-transparent px-2.5 hover:bg-transparent aria-[current]:bg-transparent"
+        style={{ paddingLeft: 10 + depth * 14 }}
+        onClick={() => setFolder(value)}
+        icon={<NavIcon className="h-4 w-4" />}
+      >
+        <Text isTruncated>{label}</Text>
+        {count !== undefined && (
+          <Text size="xs" className="ml-auto tabular-nums opacity-70">
+            {count}
+          </Text>
+        )}
+      </Button>
       {f && (
-        <span className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          <button className="p-1 hover:text-foreground" aria-label={`Rename ${f.name}`} onClick={() => setEditingFolder(f)}>
-            <Pencil className="h-3.5 w-3.5" />
-          </button>
-          <button className="p-1 hover:text-danger" aria-label={`Delete ${f.name}`} onClick={() => setDeletingFolder(f)}>
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </span>
+        <Box className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <Button variant="text" size="text" className="p-1" aria-label={`Rename ${f.name}`} icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setEditingFolder(f)} />
+          <DeleteButton
+            title={`Delete folder "${f.name}"?`}
+            question="Its files and subfolders move up one level. No file is deleted."
+            confirmLabel="Delete folder"
+            buttonProps={{ variant: "text", size: "text", className: "p-1 hover:text-danger", "aria-label": `Delete ${f.name}`, icon: <Trash2 className="h-3.5 w-3.5" /> }}
+            onDelete={() => api.del(`/system/media/folders/${f.id}`)}
+            onDeleted={() => {
+              toast("ok", "Folder deleted");
+              if (folder === String(f.id)) setFolder("");
+              refresh();
+            }}
+          />
+        </Box>
       )}
-    </div>
+    </Box>
   );
 
   return (
-    <div className="flex flex-col gap-6">
+    <Box className="flex flex-col gap-6">
       <TabHeading title="Media library" subtitle="Folders, focal-point crops, alt text and captions · on-the-fly transforms ?w=&h=&fit=&format=webp|avif">
         <Button size="sm" variant="secondary" icon={<FolderPlus className="h-4 w-4" />} onClick={() => setEditingFolder({ parent_id: current ? current.id : null })}>
           Folder
         </Button>
-        <Button size="sm" icon={<Upload className="h-4 w-4" />} isLoading={busy} onClick={() => input.current?.click()}>
+        <FileButton multiple size="sm" icon={<Upload className="h-4 w-4" />} isLoading={busy} onPick={upload}>
           Upload
-        </Button>
-        <input ref={input} type="file" multiple className="hidden" onChange={(e) => (e.target.files && upload(e.target.files), (e.target.value = ""))} />
+        </FileButton>
       </TabHeading>
 
-      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
-        <nav className="flex flex-col gap-0.5" aria-label="Folders">
+      <Box className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <Nav className="flex flex-col gap-0.5" aria-label="Folders">
           {navItem("", "All files", Files)}
           {navItem("root", "Not in a folder", Folder)}
-          {ordered.length > 0 && <div className="my-1.5 h-px bg-border" />}
+          {ordered.length > 0 && <Divider spacing="none" className="my-1.5" />}
           {ordered.map((f) => navItem(String(f.id), f.name, Folder, f.files, f.depth, f))}
-        </nav>
+        </Nav>
 
-        <div className="flex min-w-0 flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="w-full sm:w-72">
-              <Input size="sm" leftIcon={<Search className="h-4 w-4" />} placeholder="Search name, alt, title…" value={q} onChange={setQ} />
-            </div>
-            <span className="text-sm text-foreground-muted">
+        <Box className="flex min-w-0 flex-col gap-4">
+          <ListToolbar search={q} onSearchChange={setQ} searchPlaceholder="Search name, alt, title…">
+            <Text size="sm" isMuted>
               {current ? current.name : folder === "root" ? "Not in a folder" : "All files"} · {data?.length ?? 0} file(s)
-            </span>
-          </div>
+            </Text>
+          </ListToolbar>
 
-          <div
+          <Box
             onDragOver={(e) => (e.preventDefault(), setDrag(true))}
             onDragLeave={() => setDrag(false)}
             onDrop={(e) => {
@@ -123,53 +136,39 @@ export function MediaPage() {
             className={`rounded-card border border-dashed px-6 py-6 text-center text-sm transition-colors ${drag ? "border-accent bg-accent/10 text-foreground" : "border-border text-foreground-muted"}`}
           >
             Drop images and files here{current ? ` to add them to "${current.name}"` : ""}
-          </div>
+          </Box>
 
           {data && data.length === 0 ? (
             <Empty icon={ImageIcon} title={q ? "No matches" : "No files here"} />
           ) : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            <Box className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
               {(data ?? []).map((m) => (
-                <button key={m.id} onClick={() => setOpen(m)} className="group overflow-hidden rounded-card border border-border bg-white/[0.03] text-left hover:border-border-strong">
-                  <div className="flex aspect-square items-center justify-center overflow-hidden bg-black/30">
+                <Button key={m.id} variant="tile" className="overflow-hidden p-0" onClick={() => setOpen(m)}>
+                  <Box className="flex aspect-square items-center justify-center overflow-hidden bg-black/30">
                     {m.mime.startsWith("image/") ? (
-                      <img src={`${m.url}?w=320&h=320&fit=cover&format=webp&${ver(m)}`} alt={m.alt ?? ""} className="h-full w-full object-cover transition-transform group-hover:scale-[1.03]" loading="lazy" />
+                      <Image src={`${m.url}?w=320&h=320&fit=cover&format=webp&${ver(m)}`} alt={m.alt ?? ""} className="h-full w-full transition-transform group-hover:scale-[1.03]" />
                     ) : (
                       <FileText className="h-10 w-10 text-foreground-muted" strokeWidth={1.25} />
                     )}
-                  </div>
-                  <div className="px-3 py-2">
-                    <div className="truncate text-sm text-foreground">{m.title || m.original_name}</div>
-                    <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
+                  </Box>
+                  <Box className="px-3 py-2">
+                    <Paragraph isTruncated size="sm" className="text-foreground">{m.title || m.original_name}</Paragraph>
+                    <Box className="flex items-center gap-1.5 text-xs text-foreground-muted">
                       {kb(m.size)}
                       {m.width ? ` · ${m.width}×${m.height}` : ""}
                       {m.focal_x !== null && m.focal_x !== undefined && <Crosshair className="h-3 w-3" aria-label="Focal point set" />}
-                    </div>
-                  </div>
-                </button>
+                    </Box>
+                  </Box>
+                </Button>
               ))}
-            </div>
+            </Box>
           )}
-        </div>
-      </div>
+        </Box>
+      </Box>
 
       {open && <MediaDetail media={open} folders={ordered} onClose={() => setOpen(null)} onChanged={(next) => (next ? setOpen(next) : setOpen(null), refresh())} />}
       {editingFolder && <FolderModal folder={editingFolder} folders={ordered} onClose={() => setEditingFolder(null)} onSaved={() => (setEditingFolder(null), folders.reload())} />}
-      <ConfirmModal
-        isOpen={!!deletingFolder}
-        onClose={() => setDeletingFolder(null)}
-        tone="danger"
-        title={`Delete folder "${deletingFolder?.name}"?`}
-        question="Its files and subfolders move up one level. No file is deleted."
-        confirmLabel="Delete folder"
-        onConfirm={async () => {
-          const ok = await act(() => api.del(`/system/media/folders/${deletingFolder!.id}`), "Folder deleted");
-          if (ok && folder === String(deletingFolder!.id)) setFolder("");
-          setDeletingFolder(null);
-          refresh();
-        }}
-      />
-    </div>
+    </Box>
   );
 }
 
@@ -200,10 +199,10 @@ function FolderModal({ folder, folders, onClose, onSaved }: { folder: Partial<Fo
     <Modal isOpen onClose={onClose} size="md">
       <ModalHeader>{folder.id ? "Edit folder" : "New folder"}</ModalHeader>
       <ModalBody>
-        <div className="flex flex-col gap-4">
+        <Box className="flex flex-col gap-4">
           <Input label="Name" value={name} onChange={setName} autoFocus />
           <Select label="Inside" placeholder="— top level —" value={parent} onChange={setParent} options={folderOptions(folders, folder.id)} />
-        </div>
+        </Box>
       </ModalBody>
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>
@@ -226,9 +225,8 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
   const [w, setW] = useState("640");
   const [format, setFormat] = useState("webp");
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const replaceInput = useRef<HTMLInputElement>(null);
   const act = useAction();
+  const toast = useToast();
   const isImage = media.mime.startsWith("image/") && media.mime !== "image/svg+xml";
   const variant = `${media.url}?w=${w}&format=${format}`;
   const focalChanged = JSON.stringify(focal) !== JSON.stringify(media.focal_x !== null && media.focal_x !== undefined ? { x: media.focal_x, y: media.focal_y } : null);
@@ -251,31 +249,31 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
   };
 
   return (
-    <Modal isOpen onClose={onClose} size="5xl">
+    <Modal isOpen onClose={onClose} size="wide">
       <ModalHeader>{media.title || media.original_name}</ModalHeader>
       <ModalBody>
-        <div className="grid gap-6 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-          <div className="flex flex-col gap-3">
+        <Box className="grid gap-6 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+          <Box className="flex flex-col gap-3">
             {isImage ? (
               <>
-                <div className="flex items-center justify-center overflow-hidden rounded-card border border-border bg-black/40">
+                <Card variant="outline" className="items-center justify-center overflow-hidden bg-black/40">
                   {/* Click the image to set the focal point: crops keep it in frame. */}
-                  <div
+                  <Box
                     className="relative cursor-crosshair"
                     onClick={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
                       setFocal({ x: +((e.clientX - r.left) / r.width).toFixed(3), y: +((e.clientY - r.top) / r.height).toFixed(3) });
                     }}
                   >
-                    <img src={`${media.url}?w=960&format=webp&${ver(media)}`} alt={alt} className="block max-h-[400px] w-auto max-w-full select-none" draggable={false} />
+                    <Image priority src={`${media.url}?w=960&format=webp&${ver(media)}`} alt={alt} className="pointer-events-none max-h-[400px] w-auto select-none" />
                     {focal && (
-                      <span className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_2px_rgba(0,0,0,0.5)]" style={{ left: `${focal.x * 100}%`, top: `${focal.y * 100}%` }}>
-                        <span className="absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white" />
-                      </span>
+                      <Text className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_2px_rgba(0,0,0,0.5)]" style={{ left: `${focal.x * 100}%`, top: `${focal.y * 100}%` }}>
+                        <Text className="absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white" />
+                      </Text>
                     )}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-foreground-muted">
+                  </Box>
+                </Card>
+                <Box className="flex flex-wrap items-center gap-3 text-xs text-foreground-muted">
                   <Crosshair className="h-3.5 w-3.5" />
                   {focal ? `Focal point ${Math.round(focal.x * 100)}% · ${Math.round(focal.y * 100)}%` : "Click the image to set the focal point (default: centre)"}
                   {focal && (
@@ -283,67 +281,65 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
                       Reset
                     </Button>
                   )}
-                </div>
+                </Box>
                 {!focalChanged && (
-                  <div className="flex flex-wrap items-end gap-3">
+                  <Box className="flex flex-wrap items-end gap-3">
                     {[
-                      [1, 1, "1:1"],
-                      [16, 9, "16:9"],
-                      [3, 4, "3:4"],
-                    ].map(([a, b, label]) => (
-                      <div key={label as string} className="flex flex-col gap-1">
-                        <img src={`${media.url}?w=${(a as number) * 30}&h=${(b as number) * 30}&fit=cover&format=webp&${ver(media)}`} alt="" className="h-20 w-auto rounded-control border border-border object-cover" style={{ aspectRatio: `${a}/${b}` }} />
-                        <span className="text-center text-xs text-foreground-muted">{label}</span>
-                      </div>
+                      ["square", 1, 1],
+                      ["video", 16, 9],
+                      ["portrait", 3, 4],
+                    ].map(([aspect, a, b]) => (
+                      <Figure key={aspect} caption={`${a}:${b}`} className="gap-1 text-center [&_figcaption]:text-xs">
+                        <Image priority aspect={aspect as "square"} roundness="control" src={`${media.url}?w=${(a as number) * 30}&h=${(b as number) * 30}&fit=cover&format=webp&${ver(media)}`} alt="" className="h-20 w-auto border border-border" />
+                      </Figure>
                     ))}
-                  </div>
+                  </Box>
                 )}
-                {focalChanged && <div className="text-xs text-foreground-muted">Save to see the crops with the new focal point.</div>}
+                {focalChanged && <Paragraph size="xs" isMuted>Save to see the crops with the new focal point.</Paragraph>}
               </>
             ) : (
-              <div className="flex items-center justify-center rounded-card border border-border bg-black/40">
-                {media.mime.startsWith("image/") ? <img src={media.url} alt={alt} className="max-h-[420px]" /> : <FileText className="m-16 h-16 w-16 text-foreground-muted" />}
-              </div>
+              <Card variant="outline" className="items-center justify-center bg-black/40">
+                {media.mime.startsWith("image/") ? <Image src={media.url} alt={alt} className="max-h-[420px]" /> : <FileText className="m-16 h-16 w-16 text-foreground-muted" />}
+              </Card>
             )}
-          </div>
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap gap-1.5">
-              <Badge size="sm">{media.mime}</Badge>
-              <Badge size="sm">{kb(media.size)}</Badge>
-              {media.width && <Badge size="sm">{media.width}×{media.height}</Badge>}
-              <Badge size="sm">{media.driver}</Badge>
-              <Badge size="sm">#{media.id}</Badge>
-            </div>
-            <div className="text-xs text-foreground-muted">
+          </Box>
+          <Box className="flex flex-col gap-4">
+            <Box className="flex flex-wrap gap-1.5">
+              <Badge>{media.mime}</Badge>
+              <Badge>{kb(media.size)}</Badge>
+              {media.width && <Badge>{media.width}×{media.height}</Badge>}
+              <Badge>{media.driver}</Badge>
+              <Badge>#{media.id}</Badge>
+            </Box>
+            <Paragraph size="xs" isMuted>
               {media.original_name} · uploaded {fmtDate(media.created_at)}
               {media.updated_at && media.updated_at !== media.created_at ? ` · changed ${fmtDate(media.updated_at)}` : ""}
-            </div>
+            </Paragraph>
             <Input label="Title" value={title} onChange={setTitle} />
             <Input label="Alt text" value={alt} onChange={setAlt} description="Describes the image for screen readers and search engines" />
-            <Input as="textarea" rows={2} label="Caption" value={caption} onChange={setCaption} />
+            <Textarea rows={2} label="Caption" value={caption} onChange={setCaption} />
             <Select label="Folder" placeholder="— not in a folder —" value={folderId} onChange={setFolderId} options={folderOptions(folders).map((o) => (o.value === "" ? { ...o, label: "— not in a folder —" } : o))} />
             {isImage && (
               <>
-                <div className="grid grid-cols-2 gap-3">
+                <Box className="grid grid-cols-2 gap-3">
                   <Input label="Width" type="number" value={w} onChange={setW} />
                   <Select label="Format" value={format} onChange={setFormat} options={["webp", "avif", "jpeg", "png"].map((f) => ({ value: f, label: f }))} />
-                </div>
-                <Code className="text-xs">{variant}</Code>
+                </Box>
+                <Code isBlock>{variant}</Code>
               </>
             )}
-          </div>
-        </div>
+          </Box>
+        </Box>
       </ModalBody>
       <ModalFooter>
-        <div className="mr-auto flex gap-2">
-          <Button variant="danger" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>
+        <Box className="mr-auto flex gap-2">
+          <DeleteButton title="Delete this file?" question="Records that use it will point to a missing file. This cannot be undone." buttonProps={{ variant: "danger" }} onDelete={() => api.del(`/system/media/${media.id}`)} onDeleted={() => (toast("ok", "File deleted"), onChanged())}>
             Delete
-          </Button>
-          <Button variant="secondary" icon={<RefreshCw className="h-4 w-4" />} isLoading={busy === "replace"} onClick={() => replaceInput.current?.click()}>
+          </DeleteButton>
+          <FileButton variant="secondary" icon={<RefreshCw className="h-4 w-4" />} isLoading={busy === "replace"} onPick={([file]) => replace(file)}>
             Replace file
-          </Button>
-          <input ref={replaceInput} type="file" className="hidden" onChange={(e) => (replace(e.target.files?.[0]), (e.target.value = ""))} />
-        </div>
+          </FileButton>
+        </Box>
         <Button variant="secondary" onClick={onClose}>
           Close
         </Button>
@@ -351,19 +347,6 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
           Save
         </Button>
       </ModalFooter>
-      <ConfirmModal
-        isOpen={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
-        tone="danger"
-        title="Delete this file?"
-        question="Records that use it will point to a missing file. This cannot be undone."
-        confirmLabel="Delete"
-        onConfirm={async () => {
-          const ok = await act(() => api.del(`/system/media/${media.id}`), "File deleted");
-          setConfirmDelete(false);
-          if (ok) onChanged();
-        }}
-      />
     </Modal>
   );
 }

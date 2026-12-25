@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, Input } from "@dem-ui/core/base";
+import { FormNote } from "@dem-ui/core/ui";
+import { Box, Button, Card, Code, Form, Heading, Input, Paragraph, Text } from "@dem-ui/core/base";
 import { KeyRound, Mail, Smartphone } from "lucide-react";
 import { api } from "./api";
 
@@ -20,39 +21,37 @@ export const METHOD_LABEL: Record<TwoFactorMethod, string> = { totp: "Authentica
 /** Method buttons for enrolment. */
 export function MethodPicker({ methods, onPick, busy }: { methods: TwoFactorMethod[]; onPick: (m: TwoFactorMethod) => void; busy?: boolean }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <Box className="grid gap-3 sm:grid-cols-2">
       {methods.map((m) => (
-        <button
-          key={m}
-          type="button"
-          disabled={busy}
-          onClick={() => onPick(m)}
-          className="flex items-start gap-3 rounded-lg border border-border bg-foreground/[0.03] p-4 text-left transition-colors hover:border-border-strong hover:bg-foreground/[0.06] disabled:opacity-50"
-        >
+        <Button key={m} variant="tile" size="tile" disabled={busy} onClick={() => onPick(m)} className="flex-row items-start gap-3 rounded-control">
           {m === "totp" ? <Smartphone className="mt-0.5 h-5 w-5 shrink-0 text-accent" /> : <Mail className="mt-0.5 h-5 w-5 shrink-0 text-accent" />}
-          <span>
-            <span className="block text-sm font-medium text-foreground">{METHOD_LABEL[m]}</span>
-            <span className="mt-0.5 block text-xs text-foreground-muted">{m === "totp" ? "Google Authenticator, 1Password, Authy… scan a QR code" : "A 6-digit code is emailed at each sign-in"}</span>
-          </span>
-        </button>
+          <Box>
+            <Paragraph size="sm" weight="medium">
+              {METHOD_LABEL[m]}
+            </Paragraph>
+            <Paragraph size="xs" isMuted className="mt-0.5">
+              {m === "totp" ? "Google Authenticator, 1Password, Authy… scan a QR code" : "A 6-digit code is emailed at each sign-in"}
+            </Paragraph>
+          </Box>
+        </Button>
       ))}
-    </div>
+    </Box>
   );
 }
 
 /** QR + manual key for an authenticator app, or where the email code went. */
 export function EnrolmentInfo({ e }: { e: Enrolment }) {
-  if (e.method === "email") return <div className="text-sm text-foreground-muted">We sent a 6-digit code to <span className="text-foreground">{e.sentTo}</span>.</div>;
+  if (e.method === "email") return <Paragraph size="sm" isMuted>We sent a 6-digit code to <Text className="text-foreground">{e.sentTo}</Text>.</Paragraph>;
   return (
-    <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+    <Box className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       {/* SVG generated server-side by the qrcode library from the otpauth:// link. */}
-      <div className="h-44 w-44 shrink-0 rounded-lg bg-white p-2 [&_svg]:h-full [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: e.qr ?? "" }} />
-      <div className="flex min-w-0 flex-col gap-2 text-sm text-foreground-muted">
-        <span>Scan the QR code with your authenticator app, then type the 6-digit code it shows.</span>
-        <span>Can't scan? Enter this key by hand:</span>
-        <code className="break-all rounded-md border border-border bg-foreground/[0.04] px-2 py-1 font-mono text-xs text-foreground">{e.key?.replace(/(.{4})/g, "$1 ").trim()}</code>
-      </div>
-    </div>
+      <Box className="h-44 w-44 shrink-0 rounded-lg bg-white p-2 [&_svg]:h-full [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: e.qr ?? "" }} />
+      <Box className="flex min-w-0 flex-col gap-2 text-sm text-foreground-muted">
+        <Text>Scan the QR code with your authenticator app, then type the 6-digit code it shows.</Text>
+        <Text>Can't scan? Enter this key by hand:</Text>
+        <Code isMono size="xs" isBlock className="break-all whitespace-normal px-2 py-1">{e.key?.replace(/(.{4})/g, "$1 ").trim()}</Code>
+      </Box>
+    </Box>
   );
 }
 
@@ -60,42 +59,42 @@ export function EnrolmentInfo({ e }: { e: Enrolment }) {
 export function CodeForm({ onSubmit, busy, recovery, onResend }: { onSubmit: (code: string) => void; busy?: boolean; recovery?: boolean; onResend?: () => void }) {
   const [code, setCode] = useState("");
   return (
-    <form
-      className="flex flex-col gap-3"
+    <Form
+      className="gap-3"
       onSubmit={(ev) => {
         ev.preventDefault();
         if (code.trim()) onSubmit(code.trim());
       }}
     >
       <Input label={recovery ? "Code (or a recovery code)" : "Code"} value={code} onChange={setCode} placeholder="123456" autoComplete="one-time-code" inputMode={recovery ? "text" : "numeric"} autoFocus />
-      <div className="flex flex-wrap items-center gap-3">
+      <Box className="flex flex-wrap items-center gap-3">
         <Button type="submit" isLoading={busy} icon={<KeyRound className="h-4 w-4" />}>
           Verify
         </Button>
         {onResend && (
-          <button type="button" className="text-xs text-foreground-muted hover:text-foreground" onClick={onResend}>
+          <Button variant="text" size="text" onClick={onResend}>
             Send a new code
-          </button>
+          </Button>
         )}
-      </div>
-    </form>
+      </Box>
+    </Form>
   );
 }
 
 /** Shown once after enrolment: the recovery codes. */
 export function RecoveryCodes({ codes }: { codes: string[] }) {
   return (
-    <div className="flex flex-col gap-3">
-      <div className="text-sm text-foreground-muted">Save these recovery codes somewhere safe. Each one signs you in once if you lose your device. They will not be shown again.</div>
-      <div className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-foreground/[0.03] p-3 font-mono text-sm text-foreground">
+    <Box className="flex flex-col gap-3">
+      <Paragraph size="sm" isMuted>Save these recovery codes somewhere safe. Each one signs you in once if you lose your device. They will not be shown again.</Paragraph>
+      <Box className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-foreground/[0.03] p-3 font-mono text-sm text-foreground">
         {codes.map((c) => (
-          <span key={c}>{c}</span>
+          <Text key={c}>{c}</Text>
         ))}
-      </div>
+      </Box>
       <Button size="sm" variant="secondary" className="self-start" onClick={() => navigator.clipboard?.writeText(codes.join("\n"))}>
         Copy codes
       </Button>
-    </div>
+    </Box>
   );
 }
 
@@ -150,12 +149,12 @@ export function TwoFactorStep({ step, logo, onSession, onCancel }: { step: TwoFa
         : "Enter the 6-digit code from your authenticator app.";
 
   return (
-    <div className="flex min-h-dvh items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-(--ui-radius-card) border border-border bg-surface/80 p-6 shadow-(--ui-shadow-card) backdrop-blur-xl sm:p-8">
-        <div className="mb-6">{logo}</div>
-        <h1 className="font-display text-xl font-semibold text-foreground">{title}</h1>
-        <p className="mt-1 mb-6 text-sm text-foreground-muted">{subtitle}</p>
-        <div className="flex flex-col gap-5">
+    <Box className="flex min-h-dvh items-center justify-center p-4">
+      <Card variant="glass" className="w-full max-w-md bg-surface/80 p-6 sm:p-8">
+        <Box className="mb-6">{logo}</Box>
+        <Heading level={1} size="xl" weight="semibold" className="text-foreground">{title}</Heading>
+        <Paragraph size="sm" isMuted className="mt-1 mb-6">{subtitle}</Paragraph>
+        <Box className="flex flex-col gap-5">
           {done ? (
             <>
               <RecoveryCodes codes={done.codes} />
@@ -168,14 +167,14 @@ export function TwoFactorStep({ step, logo, onSession, onCancel }: { step: TwoFa
               {enrolment && <CodeForm onSubmit={verify} busy={busy} recovery={!step.enrol} onResend={enrolment.method === "email" ? () => run(async () => setEnrolment({ method: "email", ...(await twoFactorApi.resend(step.challenge)) })) : undefined} />}
             </>
           )}
-          {error && <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">{error}</div>}
+          {error && <FormNote tone="danger">{error}</FormNote>}
           {!done && (
-            <button type="button" className="self-start text-xs text-foreground-muted hover:text-foreground" onClick={onCancel}>
+            <Button variant="text" size="text" className="self-start" onClick={onCancel}>
               ← Back to sign in
-            </button>
+            </Button>
           )}
-        </div>
-      </div>
-    </div>
+        </Box>
+      </Card>
+    </Box>
   );
 }
