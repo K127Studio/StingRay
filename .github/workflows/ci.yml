@@ -54,9 +54,9 @@ jobs:
       - run: docker build -t stingray .
       - name: Start, answer, stop cleanly
         run: |
-          docker run -d --name s -p 4000:4000 -e JWT_SECRET=$(openssl rand -hex 32) stingray
+          docker run -d --name stingray -p 4000:4000 -e JWT_SECRET=$(openssl rand -hex 32) stingray
           for i in $(seq 30); do curl -fsS localhost:4000/health && break; sleep 1; done
           curl -fsS localhost:4000/admin/ > /dev/null
-          docker stop -t 20 s
-          docker logs s 2>&1 | tee log.txt
+          docker stop -t 20 stingray
+          docker logs stingray 2>&1 | tee log.txt
           grep -q '\[stingray\] stopped' log.txt
