@@ -513,6 +513,8 @@ function TemplateInput({ f, value, onChange, names }: { f: AppInput; value: stri
 /** One plain input (not a secret) of the settings or of a connection. */
 function InputField({ f, value, onChange, model }: { f: AppInput; value: any; onChange: (v: any) => void; model?: ModelDef }) {
   const { models } = useSchema();
+  // Apps never receive passwords.
+  const fields = (model?.fields ?? []).filter((x) => x.type !== "password");
   if (f.type === "boolean")
     return (
       <Switch checked={value === true} onChange={onChange} label={f.label} description={f.help} />
@@ -539,7 +541,7 @@ function InputField({ f, value, onChange, model }: { f: AppInput; value: any; on
       f.type === "multiselect" ? Object.keys(names) : f.type === "locales"
         ? (model?.i18n.locales ?? []).filter((l) => l !== model?.i18n.defaultLocale)
         : [
-            ...(model?.fields ?? []).filter((x) => (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable)).map((x) => x.name),
+            ...fields.filter((x) => (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable)).map((x) => x.name),
             ...(f.relations ? (model?.relations ?? []).flatMap((r) => (r.type === "belongsTo" && r.foreignKey ? [r.foreignKey] : [])) : []),
           ];
     if (f.type === "field")
@@ -561,7 +563,7 @@ function InputField({ f, value, onChange, model }: { f: AppInput; value: any; on
   }
   const text = value === null || value === undefined ? "" : typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
   const common = { label: f.label, value: text, onChange, description: f.help, placeholder: f.placeholder };
-  if (f.variables) return <TemplateInput f={f} value={text} onChange={onChange} names={[...f.variables, ...(model?.fields ?? []).map((x) => x.name).filter((n) => !f.variables!.includes(n))]} />;
+  if (f.variables) return <TemplateInput f={f} value={text} onChange={onChange} names={[...f.variables, ...fields.map((x) => x.name).filter((n) => !f.variables!.includes(n))]} />;
   if (f.type === "json") return <CodeArea rows={6} {...common} />;
   if (f.type === "textarea") return <Textarea rows={3} {...common} />;
   return <Input type={f.type === "number" || f.type === "url" || f.type === "email" ? f.type : "text"} {...common} />;

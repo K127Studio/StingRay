@@ -408,3 +408,37 @@ test("catalog: checked download, vendor connection, actions, update, removal", a
   assert.equal(existsSync(files()), false);
   assert.equal((await ok("GET", url)).installed, null);
 });
+
+test("passwords never reach an app", async () => {
+  const at = join(dir, "extensions", "apps", "listener");
+  mkdirSync(at, { recursive: true });
+  const events = ["beforeCreate", "beforeUpdate", "beforeDelete", "afterCreate", "afterUpdate", "afterDelete"];
+  writeFileSync(join(at, "app.json"), JSON.stringify({ id: "listener", name: "Listener", version: "1.0.0", summary: "Test app", events, permissions: { records: "read" } }));
+  writeFileSync(
+    join(at, "index.mjs"),
+    `export default { async run({ data, record, previous, changed, model, services, log }) {
+      log(JSON.stringify({ data, record, previous, changed, stored: (await services.records.query(model.name)).data }));
+    } };`,
+  );
+  await ok("PUT", "/system/models/people", { model: { name: "people", fields: [{ name: "email", type: "string" }, { name: "pass", type: "password" }], relations: [] } });
+  await ok("POST", "/system/apps/listener/install", { version: "1.0.0" });
+  const connection = await ok("POST", "/system/apps/listener/connections", { model: "people", events, options: {} });
+
+  const { id } = (await ok("POST", "/api/people", { email: "ada@people.test", pass: "typed-once" })).data;
+  await ok("PATCH", `/api/people/${id}`, { email: "ada@new.test", pass: "typed-twice" });
+  const signIn = (password: string) => call("POST", "/api/people/verify", { where: { email: "ada@new.test" }, password });
+  assert.deepEqual([(await signIn("typed-twice")).status, (await signIn("typed-once")).status], [200, 401], "the password is saved all the same");
+  await call("POST", "/api/people", { email: "x", _translations: { it: { pass: "typed-wrong" } } });
+  await ok("POST", `/system/apps/listener/connections/${connection.id}/run`, { recordId: id });
+  await settled("listener");
+  await ok("DELETE", `/api/people/${id}`);
+  await settled("listener");
+
+  const all = await runs("listener");
+  assert.deepEqual([...new Set(all.map((r) => r.event))].sort(), [...events, "manual"].sort());
+  for (const r of all) {
+    assert.equal(r.status, "success", r.error);
+    assert.doesNotMatch(r.log.join(), /pass|typed|scrypt/, `${r.event} shows a password`);
+  }
+  assert.match(all.find((r) => r.event === "beforeCreate" && /ada@people/.test(r.log[0])).log[0], /"changed":\["email"\]/);
+});

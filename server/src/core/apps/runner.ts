@@ -8,7 +8,7 @@ import { mergeTranslations } from "../mutations.js";
 import { rawRecord } from "../query.js";
 import { getModel, hasModel, onSchemaChange } from "../registry.js";
 import { currentRequest, requestStore, type RequestInfo } from "../requestinfo.js";
-import { HttpError } from "../types.js";
+import { HttpError, type ModelDef } from "../types.js";
 import { perform } from "./actions.js";
 import { findApp, loadModule } from "./catalog.js";
 import type { AppEvent } from "./manifest.js";
@@ -58,6 +58,15 @@ interface Work extends Payload {
   log: string[];
 }
 
+/** A copy without the password fields: before a save they hold what the person typed, which no app may see or send on. */
+function withoutPasswords(model: ModelDef, row: Data | null) {
+  const copy = structuredClone(row);
+  for (const { name } of model.fields.filter((f) => f.type === "password")) {
+    for (const part of [copy, ...Object.values(copy?._translations ?? {})]) if (part && typeof part === "object") delete (part as Data)[name];
+  }
+  return copy;
+}
+
 /** What an app writes counts as done by the request that triggered it, not by whichever one woke the queue. */
 const inOrigin = <T>(work: Work, fn: () => Promise<T>) => requestStore.run(work.request, () => chainStore.run([...work.chain, work.connection.id], fn));
 
@@ -75,15 +84,16 @@ async function execute(work: Work): Promise<Data[]> {
 
   const timeout = work.event.startsWith("before") ? Math.min(manifest.timeoutMs, BEFORE_TIMEOUT_MS) : manifest.timeoutMs;
   const abort = new AbortController();
+  const [record, previous, data] = [work.record, work.previous, work.data].map((row) => withoutPasswords(model, row));
   const ctx: AppContext = {
     app: { id: manifest.id, version: manifest.version },
     event: work.event,
     model: structuredClone(model),
     id: work.id,
-    record: structuredClone(work.record),
-    previous: structuredClone(work.previous),
-    data: structuredClone(work.data),
-    changed: work.data ? changedFields(work.data, work.record) : changedFields(work.record, work.previous),
+    record,
+    previous,
+    data,
+    changed: data ? changedFields(data, record) : changedFields(record, previous),
     settings: values,
     options: cleanOptions(manifest, model, c.options, c.events, false),
     at: work.at,

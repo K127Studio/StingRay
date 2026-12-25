@@ -48,7 +48,7 @@ POST /api/website_user/verify
 { "where": { "email": "ada@example.com" }, "password": "…" }
 ```
 
-It answers with the record, or `401 Wrong credentials`, the same for an unknown user and a wrong password. Ten wrong tries lock that record for 15 minutes. The session (cookie, JWT) is up to your site. Lifecycle hooks and apps that run before a write receive the password as typed.
+It answers with the record, or `401 Wrong credentials`, the same for an unknown user and a wrong password. Ten wrong tries lock that record for 15 minutes. The session (cookie, JWT) is up to your site. Lifecycle hooks (your own code) that run before a write receive the password as typed; apps never receive password fields.
 
 ## Features
 
