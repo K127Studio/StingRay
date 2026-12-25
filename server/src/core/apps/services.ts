@@ -1,3 +1,6 @@
+import { createAi } from "../ai/index.js";
+import { AiError } from "../ai/types.js";
+import { get, now, run } from "../db.js";
 import { sendEmail } from "../email/send.js";
 import { uploadMedia } from "../media.js";
 import { createRecord, deleteRecord, mergeTranslations, publishRecord, readTranslations, updateRecord } from "../mutations.js";
@@ -27,7 +30,12 @@ export interface AppServices {
     update(model: string, id: string | number, data: Data): Promise<Data>;
     delete(model: string, id: string | number): Promise<void>;
     publish(model: string, id: string | number): Promise<Data>;
+    /** What this app remembers about a record (null at first). Nobody else reads it; deleted with the record. */
+    notes(model: string, id: string | number): Promise<any>;
+    setNotes(model: string, id: string | number, notes: unknown): Promise<void>;
   };
+  /** The AI chosen in Settings → AI: the app does not know which one it is, and needs no key. */
+  ai: ReturnType<typeof createAi>;
   email: { send(message: { to: string; subject: string; body: string; html?: string; replyTo?: string }): Promise<void> };
   /** The app's own settings, for tokens it renews itself. Read them in ctx.settings. */
   settings: { save(values: Data): Promise<void> };
@@ -51,6 +59,8 @@ export interface AppContext {
   changed: string[];
   settings: Data;
   options: Data;
+  /** What the extension that started this run sent along; null in every other case. */
+  input: any;
   /** When it happened, also when the run is late or tried again. */
   at: string;
   /** Who asked for it and from where. null without the "request" permission, or when nobody did (scheduled publishing). */
@@ -101,6 +111,7 @@ export function hostAllowed(allowed: string[], host: string) {
   return allowed.some((h) => h === "*" || h === host || (h.startsWith("*.") && host.endsWith(h.slice(1))));
 }
 
+const MAX_NOTES = 200_000;
 const LOCAL = ["localhost", "127.0.0.1"];
 
 /** `secrets` is the list removed from logs and errors: secrets saved during a run are added to it. */
@@ -115,7 +126,19 @@ export function createServices(appId: string, granted: AppPermissions, signal: A
   };
   const read = () => need(granted.records !== "none", "read records");
   const write = () => need(granted.records === "write", "change records");
+  const ai = createAi(appId, signal);
+  const withAi = async <T>(job: () => Promise<T>): Promise<T> => {
+    need(granted.ai, "use the AI");
+    try {
+      return await job();
+    } catch (error) {
+      // Busy: the run is tried again. A wrong key or a switched off AI needs a person.
+      if (!(error instanceof AiError)) throw error;
+      throw error.retry ? new Error(error.message) : new AppStop(error.message);
+    }
+  };
   return {
+    ai: { generate: (request) => withAi(() => ai.generate(request)), translate: (request) => withAi(() => ai.translate(request)) },
     async fetch(input, init) {
       let url = new URL(input);
       for (let hop = 0; ; hop++) {
@@ -167,6 +190,17 @@ export function createServices(appId: string, granted: AppPermissions, signal: A
       async publish(model, id) {
         write();
         return publishRecord(SYSTEM_CTX, model, id) as Data;
+      },
+      async notes(model, id) {
+        const row = get<{ data: string }>(`SELECT data FROM _sr_app_notes WHERE app_id = ? AND model = ? AND record_id = ?`, [appId, model, String(id)]);
+        return row ? JSON.parse(row.data) : null;
+      },
+      async setNotes(model, id, notes) {
+        const key = [appId, model, String(id)];
+        if (notes === null || notes === undefined) return void run(`DELETE FROM _sr_app_notes WHERE app_id = ? AND model = ? AND record_id = ?`, key);
+        const data = JSON.stringify(notes);
+        if (data.length > MAX_NOTES) throw new AppStop(`Notes about a record can be ${MAX_NOTES / 1000} KB at most`);
+        run(`INSERT INTO _sr_app_notes (app_id, model, record_id, data, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_id, model, record_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, [...key, data, now()]);
       },
     },
     email: {

@@ -47,6 +47,8 @@ export interface AppPermissions {
   records: "none" | "read" | "write";
   email: boolean;
   media: boolean;
+  /** Write and translate with the AI of Settings → AI. */
+  ai: boolean;
   /** Who made the request: IP address, device, account. */
   request: boolean;
 }
@@ -193,7 +195,7 @@ export function parseManifest(raw: any): AppManifest {
     pricing,
     connect,
     minEngine: raw.minEngine,
-    permissions: { network, records, email: p.email === true, media: p.media === true, request: p.request === true },
+    permissions: { network, records, email: p.email === true, media: p.media === true, ai: p.ai === true, request: p.request === true },
     settings,
     events,
     defaultEvents,
@@ -256,6 +258,7 @@ export function newPermissions(granted: AppPermissions, next: AppPermissions): s
     ...(rank[next.records] > rank[granted.records] ? [`records:${next.records}`] : []),
     ...(next.email && !granted.email ? ["email"] : []),
     ...(next.media && !granted.media ? ["media"] : []),
+    ...(next.ai && !granted.ai ? ["ai"] : []),
     ...(next.request && !granted.request ? ["request"] : []),
   ];
 }

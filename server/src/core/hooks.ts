@@ -1,6 +1,8 @@
 import { readdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { appStore } from "./requestinfo.js";
+import type { StingrayServices } from "./services.js";
 import type { RequestContext, ModelDef } from "./types.js";
 
 export type BeforeHook = "beforeCreate" | "beforeUpdate" | "beforeDelete" | "beforeQuery";
@@ -20,9 +22,12 @@ export interface HookEvent {
   result?: any;
   /** beforeQuery/afterQuery: the query payload, mutable. */
   query?: Record<string, any>;
+  /** The id of the app that is writing; missing when it is a person, an API key or an extension. */
+  app?: string;
 }
 
-export type HookFn = (event: HookEvent) => void | Promise<void> | Record<string, any> | Promise<Record<string, any> | void>;
+/** The second argument is what endpoints get too: records, email, media library, AI, apps… */
+export type HookFn = (event: HookEvent, services: StingrayServices) => void | Promise<void> | Record<string, any> | Promise<Record<string, any> | void>;
 
 export interface HookModule {
   /** Model name, or "*" for every model. */
@@ -36,6 +41,10 @@ export interface HookModule {
   afterDelete?: HookFn;
   afterQuery?: HookFn;
 }
+
+let services: StingrayServices;
+/** Given by the server at start, before any request: this module cannot import them, they use it. */
+export const provideServices = (given: StingrayServices) => void (services = given);
 
 const HOOK_NAMES: HookName[] = ["beforeCreate", "beforeUpdate", "beforeDelete", "beforeQuery", "afterCreate", "afterUpdate", "afterDelete", "afterQuery"];
 const registry = new Map<string, Map<HookName, { fn: HookFn; source: string }[]>>();
@@ -59,8 +68,9 @@ const handlers = (model: string, name: HookName) => [...(registry.get("*")?.get(
 
 /** Blocking: an error thrown here aborts the operation and becomes the HTTP response. */
 export async function runBefore(name: BeforeHook, event: HookEvent) {
+  event.app = appStore.getStore();
   for (const { fn } of handlers(event.model.name, name)) {
-    const returned = await fn(event);
+    const returned = await fn(event, services);
     if (returned && typeof returned === "object") {
       if (name === "beforeQuery") event.query = returned as any;
       else event.data = returned as any;
@@ -73,10 +83,11 @@ export async function runBefore(name: BeforeHook, event: HookEvent) {
 export function runAfter(name: AfterHook, event: HookEvent) {
   const list = handlers(event.model.name, name);
   if (!list.length) return;
+  event.app = appStore.getStore();
   setImmediate(async () => {
     for (const { fn, source } of list) {
       try {
-        await fn(event);
+        await fn(event, services);
       } catch (error) {
         console.error(`[stingray] ${name} hook from ${source} failed:`, error);
       }

@@ -10,6 +10,7 @@ import { DatabaseSettings } from "./DatabaseSettings";
 import { PaginationSettingsPanel } from "./PaginationSettings";
 import { EmailSettings, SecretField, type SecretInput } from "./EmailSettings";
 import { MyTwoFactor, SecuritySettings } from "./SecuritySettings";
+import { AiSettings } from "./AiSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { BackupSettings } from "./BackupSettings";
 
@@ -38,6 +39,7 @@ export function SettingsPage() {
           {settings && <TabsTrigger value="storage">Storage</TabsTrigger>}
           {access.canView("backups") && <TabsTrigger value="backups">Backups</TabsTrigger>}
           {settings && <TabsTrigger value="email">Email</TabsTrigger>}
+          {settings && <TabsTrigger value="ai">AI</TabsTrigger>}
           {settings && <TabsTrigger value="security">Security</TabsTrigger>}
           {settings && <TabsTrigger value="appearance">Appearance</TabsTrigger>}
           {access.canView("schema") && <TabsTrigger value="sdk">SDK & types</TabsTrigger>}
@@ -80,6 +82,12 @@ export function SettingsPage() {
         {settings && s && (
           <TabsContent value="email">
             <EmailSettings />
+          </TabsContent>
+        )}
+
+        {settings && s && (
+          <TabsContent value="ai">
+            <AiSettings />
           </TabsContent>
         )}
 

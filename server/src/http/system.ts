@@ -33,6 +33,9 @@ import { panelAccess } from "./access.js";
 import { auditMeta, body, type AppEnv } from "./env.js";
 import { mediaRoutes } from "./media.js";
 import { config, PANEL_API, publicLink } from "../config.js";
+import { aiUsage, publicAi, saveAi, testAi } from "../core/ai/index.js";
+import { AI_PROVIDERS } from "../core/ai/registry.js";
+import { cleanConditions } from "../core/conditions.js";
 import { EMAIL_METHODS, SENDER_FIELDS } from "../core/email/registry.js";
 import { sendEmail } from "../core/email/send.js";
 import { loadPublicEmailConfig, saveEmailConfig } from "../core/email/store.js";
@@ -272,18 +275,20 @@ export const systemRoutes = new Hono<AppEnv>()
         `SELECT w.*, (SELECT COUNT(*) FROM _sr_webhook_deliveries d WHERE d.webhook_id = w.id AND d.status = 'failed') AS failed,
                 (SELECT COUNT(*) FROM _sr_webhook_deliveries d WHERE d.webhook_id = w.id) AS total
          FROM _sr_webhooks w ORDER BY w.id DESC`,
-      ).map((w) => ({ ...w, ...(panelLevel(c.get("ctx"), "webhooks") === "write" ? {} : { secret: null, url: shortUrl(w.url) }), events: json(w.events), enabled: !!w.enabled })),
+      ).map((w) => ({ ...w, ...(panelLevel(c.get("ctx"), "webhooks") === "write" ? {} : { secret: null, url: shortUrl(w.url) }), events: json(w.events), conditions: json(w.conditions), enabled: !!w.enabled })),
     ),
   )
   .post("/webhooks", async (c) => {
     const b = await body(c);
     if (!b.name || !b.url || !b.model) throw new HttpError(400, "name, url and model required");
     if (!/^https?:\/\//.test(b.url)) throw new HttpError(400, "URL must start with http(s)://");
-    const res = run(`INSERT INTO _sr_webhooks (name, url, model, events, secret, enabled, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)`, [
+    const res = run(`INSERT INTO _sr_webhooks (name, url, model, events, conditions, content, secret, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`, [
       b.name,
       b.url,
       b.model,
       b.events ?? ["create", "update", "delete", "publish", "unpublish"],
+      cleanConditions(b.conditions),
+      b.content === "reference" ? "reference" : "record",
       b.secret || newWebhookSecret(),
       now(),
     ]);
@@ -294,6 +299,8 @@ export const systemRoutes = new Hono<AppEnv>()
     const id = Number(c.req.param("id"));
     for (const key of ["name", "url", "model"] as const) if (b[key] !== undefined) run(`UPDATE _sr_webhooks SET ${key} = ? WHERE id = ?`, [b[key], id]);
     if (b.events) run(`UPDATE _sr_webhooks SET events = ? WHERE id = ?`, [b.events, id]);
+    if (b.conditions !== undefined) run(`UPDATE _sr_webhooks SET conditions = ? WHERE id = ?`, [cleanConditions(b.conditions), id]);
+    if (b.content !== undefined) run(`UPDATE _sr_webhooks SET content = ? WHERE id = ?`, [b.content === "reference" ? "reference" : "record", id]);
     if (b.enabled !== undefined) run(`UPDATE _sr_webhooks SET enabled = ? WHERE id = ?`, [b.enabled ? 1 : 0, id]);
     if (b.rotateSecret) run(`UPDATE _sr_webhooks SET secret = ? WHERE id = ?`, [newWebhookSecret(), id]);
     return c.json({ ok: true });
@@ -522,6 +529,12 @@ export const systemRoutes = new Hono<AppEnv>()
   .post("/users/:id/2fa/reset", (c) => {
     assertCanManage(c.get("ctx"), userRole(Number(c.req.param("id"))));
     return c.json(resetTwoFactor(Number(c.req.param("id")), auditMeta(c)));
+  })
+  .get("/ai", (c) => c.json({ config: publicAi(), providers: AI_PROVIDERS, usage: aiUsage() }))
+  .put("/ai", async (c) => c.json({ config: saveAi(await body(c)) }))
+  .post("/ai/test", async (c) => {
+    const { provider, input } = await body(c);
+    return c.json(await testAi(provider, input));
   })
   .get("/email", (c) => c.json({ config: loadPublicEmailConfig(), methods: EMAIL_METHODS, senderFields: SENDER_FIELDS }))
   .put("/email", async (c) => c.json({ config: saveEmailConfig(await body(c)) }))

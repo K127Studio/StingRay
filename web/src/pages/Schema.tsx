@@ -331,7 +331,8 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                 <Box className="mt-3 flex flex-wrap gap-x-5 gap-y-2 pl-7">
                   <Checkbox label="NOT NULL" checked={!!f.required} disabled={ro} onChange={(v) => setField(i, { required: v })} />
                   {f.type !== "password" && <Checkbox label="UNIQUE" checked={!!f.unique} disabled={ro} onChange={(v) => setField(i, { unique: v })} />}
-                  {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v })} />}
+                  {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v, ...(v && { perLanguage: false }) })} />}
+                  {(f.perLanguage || (m.i18n.enabled && ["string", "text", "json"].includes(f.type))) && <Checkbox label="Every language inside" title={'The value itself is JSON keyed by language: {"en": "Hello", "it": "Ciao"}'} checked={!!f.perLanguage} onChange={(v) => setField(i, { perLanguage: v, ...(v && { translatable: false }) })} />}
                   {f.type === "component" && <Checkbox label="Repeatable" checked={!!f.repeatable} disabled={ro} onChange={(v) => setField(i, { repeatable: v })} />}
                   <Button variant="text" size="text" className="gap-1 text-sm" aria-expanded={!!openRules[i]} onClick={() => setOpenRules((o) => ({ ...o, [i]: !o[i] }))} icon={<SlidersHorizontal className="h-3.5 w-3.5" />}>
                     Rules{(f.validation && Object.keys(f.validation).length) || f.condition ? " ·" : ""}

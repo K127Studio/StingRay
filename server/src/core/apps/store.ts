@@ -6,6 +6,7 @@ import { getModel, hasModel, listModels } from "../registry.js";
 import { applySecret, decryptSecret, encryptSecret, secretState, type SecretInput, type SecretState } from "../secret.js";
 import { HttpError, type ModelDef } from "../types.js";
 import { catalog, findApp, loadModule, type CatalogEntry } from "./catalog.js";
+import { cleanConditions, type Conditions } from "../conditions.js";
 import { cleanValue, compareVersions, isAsked, newPermissions, parseManifest, type AppEvent, type AppInput, type AppManifest, type AppPermissions } from "./manifest.js";
 import { appDir, downloadApp, market, type RegistryApp } from "./market.js";
 
@@ -29,6 +30,8 @@ export interface AppConnection {
   model: string;
   events: AppEvent[];
   options: Record<string, any>;
+  /** Only the events of records that match: see conditions.ts. */
+  conditions: Conditions | null;
   /** What a failing before* event does: save anyway, or refuse the operation. */
   on_error: "continue" | "block";
   enabled: boolean;
@@ -73,14 +76,23 @@ export function bootstrapAppTables() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS _sr_app_notes (
+      app_id TEXT NOT NULL REFERENCES _sr_apps(id) ON DELETE CASCADE,
+      model TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      data TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (app_id, model, record_id)
+    );
     CREATE INDEX IF NOT EXISTS _sr_app_runs_due ON _sr_app_runs(status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS _sr_app_runs_record ON _sr_app_runs(connection_id, record_id, id);
     CREATE INDEX IF NOT EXISTS _sr_app_runs_app ON _sr_app_runs(app_id, id);
   `);
+  if (!all<{ name: string }>(`PRAGMA table_info(_sr_app_connections)`).some((c) => c.name === "conditions")) db.exec(`ALTER TABLE _sr_app_connections ADD COLUMN conditions TEXT`);
 }
 
 const decodeApp = (r: any): InstalledApp => ({ ...r, enabled: !!r.enabled, granted: JSON.parse(r.granted), settings: JSON.parse(r.settings) });
-const decodeConnection = (r: any): AppConnection => ({ ...r, enabled: !!r.enabled, events: JSON.parse(r.events), options: JSON.parse(r.options) });
+const decodeConnection = (r: any): AppConnection => ({ ...r, enabled: !!r.enabled, events: JSON.parse(r.events), options: JSON.parse(r.options), conditions: r.conditions ? JSON.parse(r.conditions) : null });
 
 export function getInstalled(id: string): InstalledApp {
   const row = get(`SELECT * FROM _sr_apps WHERE id = ?`, [id]);
@@ -101,6 +113,9 @@ export function getConnection(id: number): AppConnection {
   return decodeConnection(row);
 }
 
+/** All the connections of an app, oldest first. */
+export const listConnections = (appId: string): AppConnection[] => all(`SELECT * FROM _sr_app_connections WHERE app_id = ? ORDER BY id`, [appId]).map(decodeConnection);
+
 /* ----------------------------------------------------------------- settings */
 
 /** Settings as the app sees them (secrets in plain text), and the required ones still empty. */
@@ -115,6 +130,14 @@ export function resolveSettings(manifest: AppManifest, stored: Record<string, an
     if (f.required && (v === null || v === "") && isAsked(f, manifest.settings, stored)) missing.push(f.label);
   }
   return { values, missing, secrets };
+}
+
+/** The settings of an app without its secrets, or null when it is not installed. */
+export function readSettings(id: string): Record<string, unknown> | null {
+  const manifest = catalog().apps.get(id)?.manifest;
+  if (!manifest || !get(`SELECT 1 FROM _sr_apps WHERE id = ?`, [id])) return null;
+  const { settings } = getInstalled(id);
+  return Object.fromEntries(manifest.settings.filter((f) => f.type !== "secret").map((f) => [f.key, settings[f.key] ?? f.default ?? null]));
 }
 
 export function saveSettings(id: string, input: { values?: Record<string, unknown>; secrets?: Record<string, SecretInput> }) {
@@ -237,7 +260,7 @@ export function incompatible(manifest: AppManifest, model: ModelDef): string | n
   if (manifest.requires.i18n) {
     if (!model.i18n.enabled) return "Needs i18n turned on";
     if (!model.i18n.locales.some((l) => l !== model.i18n.defaultLocale)) return "Needs a second language";
-    if (!model.fields.some((f) => f.translatable)) return "Has no translatable fields";
+    if (!model.fields.some((f) => f.translatable || f.perLanguage)) return "Has no translatable fields";
   }
   return null;
 }
@@ -246,7 +269,7 @@ const pickable = (f: AppInput, model: ModelDef) =>
   f.type === "locales"
     ? model.i18n.locales.filter((l) => l !== model.i18n.defaultLocale)
     : [
-        ...model.fields.filter((x) => x.type !== "password" && (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable)).map((x) => x.name),
+        ...model.fields.filter((x) => x.type !== "password" && (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable || x.perLanguage)).map((x) => x.name),
         ...(f.relations ? model.relations.flatMap((r) => (r.type === "belongsTo" && r.foreignKey ? [r.foreignKey] : [])) : []),
       ];
 
@@ -280,14 +303,14 @@ export function saveConnection(appId: string, id: number | null, input: any) {
   const model = getModel(input.model);
   const why = incompatible(manifest, model);
   if (why) throw new HttpError(400, `${model.name}: ${why}`);
+  // None picked: it runs only when somebody asks for it, from the panel or an extension.
   const events = manifest.events.filter((e) => Array.isArray(input.events) && input.events.includes(e));
-  if (!events.length) throw new HttpError(400, "Pick at least one event");
-  const values = [model.name, events, cleanOptions(manifest, model, input.options ?? {}, events), input.on_error === "block" ? "block" : "continue", input.enabled !== false];
+  const values = [model.name, events, cleanOptions(manifest, model, input.options ?? {}, events), cleanConditions(input.conditions), input.on_error === "block" ? "block" : "continue", input.enabled !== false];
   if (id === null) {
-    const res = run(`INSERT INTO _sr_app_connections (app_id, model, events, options, on_error, enabled) VALUES (?, ?, ?, ?, ?, ?)`, [appId, ...values]);
+    const res = run(`INSERT INTO _sr_app_connections (app_id, model, events, options, conditions, on_error, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`, [appId, ...values]);
     return getConnection(Number(res.lastInsertRowid));
   }
-  run(`UPDATE _sr_app_connections SET model = ?, events = ?, options = ?, on_error = ?, enabled = ? WHERE id = ?`, [...values, id]);
+  run(`UPDATE _sr_app_connections SET model = ?, events = ?, options = ?, conditions = ?, on_error = ?, enabled = ? WHERE id = ?`, [...values, id]);
   return getConnection(id);
 }
 
@@ -329,9 +352,7 @@ async function describeApp(id: string) {
       filesMissing: !current,
       update: newer ? offer.manifest : null,
       newPermissions: newer ? newPermissions(app.granted, offer.manifest.permissions) : [],
-      connections: all(`SELECT * FROM _sr_app_connections WHERE app_id = ? ORDER BY id`, [app.id])
-        .map(decodeConnection)
-        .map((c) => ({ ...c, problem: hasModel(c.model) ? incompatible(manifest, getModel(c.model)) : "This model no longer exists" })),
+      connections: listConnections(app.id).map((c) => ({ ...c, problem: hasModel(c.model) ? incompatible(manifest, getModel(c.model)) : "This model no longer exists" })),
     },
   };
 }

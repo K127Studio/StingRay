@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { config } from "../config.js";
+import { bootstrapAutomationTables } from "./automations.js";
 import { cache } from "./cache.js";
+import { bootstrapCollabTables } from "./collab.js";
 import { all, db, get, q, run, now } from "./db.js";
 import { isStopping, track } from "./lifecycle.js";
 import { adapterFor } from "./media.js";
@@ -9,7 +11,7 @@ import { loadRoles } from "./permissions.js";
 import { emitSchemaChange, listModels, loadRegistry } from "./registry.js";
 import { reindex } from "./search.js";
 import { sealStoredSecrets } from "./settingsecrets.js";
-import { clearSettingsCache, getSetting, setSetting } from "./system.js";
+import { bootstrapSystemTables, clearSettingsCache, getSetting, setSetting } from "./system.js";
 import { readTarGz, TarGzWriter } from "./tar.js";
 import { HttpError } from "./types.js";
 
@@ -246,6 +248,10 @@ function restoreDatabase(tmp: string) {
   } finally {
     db.exec("PRAGMA foreign_keys = ON");
   }
+  // A backup of an older version lacks the tables and columns added since.
+  bootstrapSystemTables();
+  bootstrapCollabTables();
+  bootstrapAutomationTables();
   // Everything in memory came from the old data: reload it.
   clearSettingsCache();
   sealStoredSecrets();

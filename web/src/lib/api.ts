@@ -146,6 +146,7 @@ export interface FieldDef {
   repeatable?: boolean;
   expression?: string;
   translatable?: boolean;
+  perLanguage?: boolean;
   description?: string;
   validation?: FieldValidation;
   condition?: FieldCondition;

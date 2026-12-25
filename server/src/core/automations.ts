@@ -2,6 +2,7 @@ import { config } from "../config.js";
 import { all, db, get, run, now } from "./db.js";
 import { isStopping, track } from "./lifecycle.js";
 import { sendEmail } from "./email/send.js";
+import { cleanConditions, matchRecord } from "./conditions.js";
 import { bus, type ChangeEvent } from "./events.js";
 import { createRecord, publishRecord, updateRecord } from "./mutations.js";
 import { hasModel } from "./registry.js";
@@ -118,7 +119,7 @@ function validate(input: any) {
       if (!hasModel(a.model)) throw new HttpError(400, `${at}: unknown model ${a.model}`);
     } else if (a.type !== "log") throw new HttpError(400, `${at}: unknown action type`);
   }
-  const conditions = input.conditions && typeof input.conditions === "object" && Object.keys(input.conditions).length ? input.conditions : null;
+  const conditions = cleanConditions(input.conditions);
   return { name, enabled: input.enabled !== false, trigger, conditions, actions };
 }
 
@@ -147,67 +148,6 @@ export function deleteAutomation(id: number) {
 
 export function listRuns(id: number) {
   return all(`SELECT * FROM _sr_automation_runs WHERE automation_id = ? ORDER BY id DESC LIMIT 50`, [id]).map((r) => ({ ...r, log: JSON.parse(r.log), trigger: JSON.parse(r.trigger) }));
-}
-
-/* ----------------------------------------------------------------- conditions */
-
-function cmp(v: any, ops: Record<string, any>): boolean {
-  for (const [op, x] of Object.entries(ops)) {
-    const ok = (() => {
-      switch (op) {
-        case "_eq":
-          return x === null ? v === null || v === undefined : v == x;
-        case "_neq":
-          return x === null ? v !== null && v !== undefined : v != x;
-        case "_gt":
-          return v > x;
-        case "_gte":
-          return v >= x;
-        case "_lt":
-          return v < x;
-        case "_lte":
-          return v <= x;
-        case "_in":
-          return Array.isArray(x) && x.some((y) => y == v);
-        case "_nin":
-          return Array.isArray(x) && !x.some((y) => y == v);
-        case "_contains":
-          return Array.isArray(v) ? v.includes(x) : String(v ?? "").toLowerCase().includes(String(x).toLowerCase());
-        case "_startsWith":
-          return String(v ?? "").startsWith(String(x));
-        case "_endsWith":
-          return String(v ?? "").endsWith(String(x));
-        case "_null":
-          return x ? v === null || v === undefined : v !== null && v !== undefined;
-        default:
-          throw new HttpError(400, `Unknown operator in conditions: ${op}`);
-      }
-    })();
-    if (!ok) return false;
-  }
-  return true;
-}
-
-/** In-memory version of the query filter, on the event's record (and previous record for _changed). */
-export function matchRecord(where: any, record: Record<string, any> | null, previous?: Record<string, any> | null): boolean {
-  if (!where || typeof where !== "object") return true;
-  const rec = record ?? previous ?? {};
-  for (const [key, value] of Object.entries(where)) {
-    if (key === "_and") {
-      if (!(value as any[]).every((w) => matchRecord(w, record, previous))) return false;
-    } else if (key === "_or") {
-      if (!(value as any[]).some((w) => matchRecord(w, record, previous))) return false;
-    } else if (key === "_not") {
-      if (matchRecord(value, record, previous)) return false;
-    } else if (key === "_changed") {
-      const fields = Array.isArray(value) ? value : [value];
-      if (!previous || !record || !fields.some((f) => JSON.stringify(record[f] ?? null) !== JSON.stringify(previous[f] ?? null))) return false;
-    } else {
-      const ops = value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((k) => k.startsWith("_")) ? value : { _eq: value };
-      if (!cmp(rec[key], ops as Record<string, any>)) return false;
-    }
-  }
-  return true;
 }
 
 /* ----------------------------------------------------------------- templates */

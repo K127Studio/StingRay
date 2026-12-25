@@ -17,9 +17,11 @@ import { HttpError } from "./types.js";
  */
 
 export interface AuditMeta {
-  actor?: { id?: number | null; email?: string | null; role?: string | null } | null;
+  actor?: { id?: number | string | null; email?: string | null; role?: string | null } | null;
   ip?: string | null;
   userAgent?: string | null;
+  /** "extension": an extension wrote the line, and who did it is what the extension says. */
+  source?: "extension";
 }
 
 export interface AuditEntry {
@@ -29,6 +31,7 @@ export interface AuditEntry {
   ip: string;
   ua: string;
   details?: Record<string, unknown>;
+  source?: "extension";
 }
 
 const LOCAL_DIR = resolve(process.env.STINGRAY_LOGS_DIR ?? "data/logs");
@@ -80,7 +83,7 @@ async function flush() {
   }
 }
 
-/** Records one operation. Never throws; does nothing while the log is off. */
+/** Records one operation. Never throws. */
 export function audit(action: string, details?: Record<string, unknown>, meta: AuditMeta = {}) {
   try {
     const cfg = logStorageConfig();
@@ -93,6 +96,7 @@ export function audit(action: string, details?: Record<string, unknown>, meta: A
       ip: meta.ip || "unknown",
       ua: (meta.userAgent || "unknown").slice(0, 200),
       details: clean(details),
+      ...(meta.source && { source: meta.source }),
     };
     recent.unshift(entry);
     recent.length = Math.min(recent.length, RECENT);

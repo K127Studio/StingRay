@@ -1,3 +1,5 @@
+import type { Choice, SettingField } from "../fieldsettings.js";
+
 /**
  * The email settings, as data: the settings form is drawn from this and the server reads the same
  * field names.
@@ -7,30 +9,9 @@
  * `store.ts`.
  */
 
-export type EmailField = {
-  key: string;
-  label: string;
-  placeholder?: string;
-  hint?: string;
-  /** Stored encrypted, never sent back to the browser. */
-  secret?: boolean;
-  /** An environment variable that stands in while the field is empty. */
-  env?: string;
-  default?: string;
-  /** A list to choose from instead of typing. */
-  options?: { value: string; label: string }[];
-  optional?: boolean;
-};
-
 export type EmailMethodId = "smtp" | "resend" | "google" | "microsoft" | "sendgrid";
 
-export type EmailMethod = {
-  id: EmailMethodId;
-  label: string;
-  /** One line under the select: what it is and what it needs. */
-  summary: string;
-  fields: EmailField[];
-};
+export type EmailMethod = Choice<EmailMethodId>;
 
 const SECURITY_OPTIONS = [
   { value: "ssl", label: "SSL / TLS (usually port 465 or 993)" },
@@ -92,7 +73,7 @@ export const EMAIL_METHODS: EmailMethod[] = [
 ];
 
 /** The sender every method shares. */
-export const SENDER_FIELDS: EmailField[] = [
+export const SENDER_FIELDS: SettingField[] = [
   { key: "fromName", label: "From name", default: "Stingray", placeholder: "Stingray" },
   { key: "fromAddress", label: "From address", placeholder: "no-reply@example.com" },
   { key: "replyTo", label: "Reply-to", placeholder: "support@example.com", optional: true },
@@ -112,16 +93,3 @@ export type EmailConfig = {
   sender: Record<string, string>;
   methods: Record<EmailMethodId, Record<string, string>>;
 };
-
-const defaultsOf = (fields: EmailField[]) => Object.fromEntries(fields.map((field) => [field.key, field.default ?? ""]));
-
-export function defaultEmailConfig(): EmailConfig {
-  const methods = {} as EmailConfig["methods"];
-  for (const method of EMAIL_METHODS) methods[method.id] = defaultsOf(method.fields);
-  return {
-    enabled: false,
-    method: "smtp",
-    sender: defaultsOf(SENDER_FIELDS),
-    methods,
-  };
-}

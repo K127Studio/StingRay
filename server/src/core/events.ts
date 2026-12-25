@@ -1,10 +1,19 @@
 import { EventEmitter } from "node:events";
 import { createHmac, randomBytes } from "node:crypto";
+import { changedFields, matchRecord } from "./conditions.js";
 import { wantsEvent } from "./eventmatch.js";
 import { all, get, run, now } from "./db.js";
 import { isStopping, track } from "./lifecycle.js";
 
 export type DataEvent = "create" | "update" | "delete" | "publish" | "unpublish";
+
+/** Who made a change: a person, an API key, an app, or Stingray itself (and extensions, with SYSTEM_CTX). */
+export interface ChangeAuthor {
+  kind: "user" | "apiKey" | "public" | "system" | "app";
+  id: number | null;
+  /** The name of the API key, the id of the app. */
+  name: string | null;
+}
 
 export interface ChangeEvent {
   model: string;
@@ -13,6 +22,7 @@ export interface ChangeEvent {
   record: Record<string, any> | null;
   previous?: Record<string, any> | null;
   at: string;
+  by?: ChangeAuthor;
 }
 
 /** In-process bus: realtime subscriptions listen here. */
@@ -34,6 +44,9 @@ export interface WebhookRow {
   events: string;
   secret: string;
   enabled: number;
+  conditions: string | null;
+  /** "record": the record goes with the message. "reference": only which one it is. */
+  content: "record" | "reference";
 }
 
 export const newWebhookSecret = () => `whsec_${randomBytes(24).toString("base64url")}`;
@@ -43,7 +56,16 @@ function enqueueWebhooks(change: ChangeEvent) {
   for (const hook of hooks) {
     const events: string[] = JSON.parse(hook.events);
     if (!wantsEvent(events, change.event)) continue;
-    const payload = { event: `${change.model}.${change.event}`, model: change.model, id: change.id, data: change.record, previous: change.previous ?? null, timestamp: change.at };
+    if (hook.conditions && !matchRecord(JSON.parse(hook.conditions), change.record, change.previous)) continue;
+    const payload = {
+      event: `${change.model}.${change.event}`,
+      model: change.model,
+      id: change.id,
+      ...(hook.content !== "reference" && { data: change.record, previous: change.previous ?? null }),
+      changed: changedFields(change.record, change.previous),
+      by: change.by ?? null,
+      timestamp: change.at,
+    };
     run(
       `INSERT INTO _sr_webhook_deliveries (webhook_id, event, model, payload, status, next_attempt_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
       [hook.id, change.event, change.model, payload, now(), now(), now()],
@@ -54,7 +76,11 @@ function enqueueWebhooks(change: ChangeEvent) {
 
 export const sign = (secret: string, timestamp: string, body: string) => createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
 
-const MAX_ATTEMPTS = 6;
+/** A site can be down for a weekend: tried again after 10 s, 20 s, 40 s… then every hour, for three days. */
+const GIVE_UP_AFTER_MS = 3 * 24 * 3600_000;
+const MAX_WAIT_MS = 3600_000;
+/** Finished deliveries kept in the log. */
+const KEEP_DELIVERIES = 5000;
 const inFlight = new Set<number>();
 let running = false;
 
@@ -84,20 +110,19 @@ async function deliver(delivery: any) {
     if (res.ok) {
       run(`UPDATE _sr_webhook_deliveries SET status = 'success', attempts = ?, response_status = ?, response_body = ?, duration_ms = ?, error = NULL, updated_at = ? WHERE id = ?`, [attempts, res.status, text, duration, now(), delivery.id]);
     } else {
-      fail(delivery.id, attempts, `HTTP ${res.status}`, res.status, text, duration);
+      fail(delivery, attempts, `HTTP ${res.status}`, res.status, text, duration);
     }
   } catch (error) {
-    fail(delivery.id, attempts, (error as Error).message, null, null, Math.round(performance.now() - started));
+    fail(delivery, attempts, (error as Error).message, null, null, Math.round(performance.now() - started));
   }
 }
 
-function fail(id: number, attempts: number, error: string, status: number | null, body: string | null, duration: number) {
-  const giveUp = attempts >= MAX_ATTEMPTS;
-  // Exponential backoff: 10s, 20s, 40s, 80s, 160s.
-  const next = new Date(Date.now() + 10_000 * 2 ** (attempts - 1)).toISOString();
+function fail(delivery: any, attempts: number, error: string, status: number | null, body: string | null, duration: number) {
+  const giveUp = Date.now() - Date.parse(delivery.created_at) > GIVE_UP_AFTER_MS;
+  const next = new Date(Date.now() + Math.min(10_000 * 2 ** (attempts - 1), MAX_WAIT_MS)).toISOString();
   run(
     `UPDATE _sr_webhook_deliveries SET status = ?, attempts = ?, next_attempt_at = ?, response_status = ?, response_body = ?, duration_ms = ?, error = ?, updated_at = ? WHERE id = ?`,
-    [giveUp ? "failed" : "retrying", attempts, next, status, body, duration, error, now(), id],
+    [giveUp ? "failed" : "retrying", attempts, next, status, body, duration, error, now(), delivery.id],
   );
 }
 
@@ -147,7 +172,12 @@ export function sendTestEvent(webhookId: number) {
   return Number(res.lastInsertRowid);
 }
 
+function pruneDeliveries() {
+  run(`DELETE FROM _sr_webhook_deliveries WHERE status IN ('success', 'failed') AND id <= (SELECT id FROM _sr_webhook_deliveries ORDER BY id DESC LIMIT 1 OFFSET ?)`, [KEEP_DELIVERIES]);
+}
+
 export function startWebhookWorker() {
+  setInterval(pruneDeliveries, 3600_000).unref();
   const timer = setInterval(() => processQueue().catch((e) => console.error("[stingray] webhook worker:", e)), 2000);
   timer.unref();
 }

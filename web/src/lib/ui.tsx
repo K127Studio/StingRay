@@ -194,6 +194,18 @@ export function JsonField({ value, onChange, ...props }: Omit<TextareaProps, "va
   );
 }
 
+/** "Only if…": the conditions of automations, webhooks and apps. See core/conditions.ts. */
+export const ConditionsField = ({ value, onChange }: { value: unknown; onChange: (value: any, ok: boolean) => void }) => (
+  <JsonField
+    label="Only if (optional filter on the record)"
+    value={value}
+    rows={3}
+    placeholder={'{ "status": "published", "price": { "_gt": 100 }, "_changed": ["status"] }'}
+    description={'Same operators as queries. "_changed": one of these fields changes. "_became": the record starts to match now, like { "_became": { "status": "ready" } }'}
+    onChange={onChange}
+  />
+);
+
 /** A value to copy: a key, a secret, a link. */
 export function Copyable({ value, iconOnly }: { value: string; iconOnly?: boolean }) {
   const act = useAction();

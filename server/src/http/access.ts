@@ -30,7 +30,7 @@ const RULES: Rule[] = [
   { path: /^apps(\/|$)/, sections: ["apps"] },
   { path: /^automations(\/|$)/, sections: ["automations"] },
   { path: /^media(\/|$)/, sections: ["media"] },
-  { path: /^(settings|security|appearance|email|database|cache)(\/|$)/, sections: ["settings"] },
+  { path: /^(settings|security|appearance|email|ai|database|cache)(\/|$)/, sections: ["settings"] },
 ];
 
 const LABEL: Record<Section, string> = {

@@ -6,8 +6,13 @@ import { RefreshCw, Send, Webhook } from "lucide-react";
 import { useSchema } from "../App";
 import { useAccess } from "../lib/access";
 import { api } from "../lib/api";
-import { Copyable, Empty, fmtDate, Panel, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
+import { ConditionsField, Copyable, Empty, fmtDate, Panel, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
 
+const CONTENTS = [
+  { value: "record", label: "The whole record" },
+  { value: "reference", label: "Only which record it is" },
+];
+const BLANK = { name: "", url: "", model: "", events: [] as string[], conditions: null as Record<string, unknown> | null, content: "record" };
 const EVENTS = ["create", "update", "delete", "publish", "unpublish"];
 /** Same rule as the server: a webhook on "update" that never chose publish/unpublish also gets them. */
 const effective = (events: string[]) =>
@@ -18,7 +23,9 @@ export function WebhooksPage() {
   const { models } = useSchema();
   const [selected, setSelected] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: "", url: "", model: "", events: EVENTS });
+  const [form, setForm] = useState({ ...BLANK, events: EVENTS });
+  const [bad, setBad] = useState(false);
+  const [conditions, setConditions] = useState<{ value: any; ok: boolean } | null>(null);
   const [detail, setDetail] = useState<any>(null);
   const act = useAction();
   const edit = useAccess().canEdit("webhooks");
@@ -28,7 +35,7 @@ export function WebhooksPage() {
 
   return (
     <Box className="flex flex-col gap-6">
-      <TabHeading title="Webhooks" subtitle="Async queue with exponential retry · HMAC-SHA256 signature · inspectable delivery log" buttonLabel={edit ? "New webhook" : undefined} onButtonClick={() => setOpen(true)} />
+      <TabHeading title="Webhooks" subtitle="Async queue, retried for three days · HMAC-SHA256 signature · inspectable delivery log" buttonLabel={edit ? "New webhook" : undefined} onButtonClick={() => setOpen(true)} />
       {hooks && hooks.length === 0 ? (
         <Empty icon={Webhook} title="No webhooks">
           Receive a signed POST on every create, update or delete.
@@ -36,7 +43,7 @@ export function WebhooksPage() {
       ) : (
         <Box className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(hooks ?? []).map((h) => (
-            <Button key={h.id} variant="tile" size="tile" aria-pressed={selected === h.id} onClick={() => setSelected(selected === h.id ? null : h.id)}>
+            <Button key={h.id} variant="tile" size="tile" aria-pressed={selected === h.id} onClick={() => (setConditions(null), setSelected(selected === h.id ? null : h.id))}>
               <Box className="flex items-center justify-between">
                 <Text size="md" weight="medium" className="text-foreground">{h.name}</Text>
                 <Badge variant={h.enabled ? "success" : "neutral"} ping={h.enabled}>
@@ -90,6 +97,13 @@ export function WebhooksPage() {
                   }} />
                 ))}
               </Box>
+              <Select label="Send" value={current.content} options={CONTENTS} onChange={async (v) => (await act(() => api.patch(`/system/webhooks/${current.id}`, { content: v }))) && reload()} />
+              <ConditionsField key={current.id} value={current.conditions} onChange={(value, ok) => setConditions({ value, ok })} />
+              {conditions && (
+                <Button size="sm" variant="secondary" className="self-start" disabled={!conditions.ok} onClick={async () => (await act(() => api.patch(`/system/webhooks/${current.id}`, { conditions: conditions.value }), "Conditions saved")) && (setConditions(null), reload())}>
+                  Save conditions
+                </Button>
+              )}
             </Box>
             {edit && <Fieldset legend="Signing secret" className="flex flex-col gap-2">
               <Box className="flex items-center gap-2">
@@ -180,16 +194,18 @@ export function WebhooksPage() {
                 <Checkbox key={e} label={e} checked={form.events.includes(e)} onChange={(v) => setForm({ ...form, events: v ? [...form.events, e] : form.events.filter((x) => x !== e) })} />
               ))}
             </Box>
+            <Select label="Send" value={form.content} options={CONTENTS} onChange={(v) => setForm({ ...form, content: v })} />
+            <ConditionsField value={form.conditions} onChange={(v, ok) => (setBad(!ok), ok && setForm((f) => ({ ...f, conditions: v })))} />
           </Box>
         </ModalBody>
         <ModalFooter>
           <Button variant="secondary" onClick={() => setOpen(false)}>
             Cancel
           </Button>
-          <Button disabled={!form.name || !form.url || !form.model} onClick={async () => {
+          <Button disabled={!form.name || !form.url || !form.model || bad} onClick={async () => {
             if (await act(() => api.post("/system/webhooks", form), "Webhook created")) {
               setOpen(false);
-              setForm({ name: "", url: "", model: "", events: EVENTS });
+              setForm({ ...BLANK, events: EVENTS });
               reload();
             }
           }}>

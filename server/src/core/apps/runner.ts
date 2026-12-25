@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { config } from "../../config.js";
+import { changedFields, matchRecord } from "../conditions.js";
 import { all, get, now, run } from "../db.js";
 import { bus, type ChangeEvent } from "../events.js";
 import { registerHooks, type HookEvent } from "../hooks.js";
@@ -7,13 +8,13 @@ import { isStopping, track } from "../lifecycle.js";
 import { mergeTranslations } from "../mutations.js";
 import { rawRecord } from "../query.js";
 import { getModel, hasModel, onSchemaChange } from "../registry.js";
-import { currentRequest, requestStore, type RequestInfo } from "../requestinfo.js";
+import { appStore, currentRequest, replyStore, requestStore, type RequestInfo } from "../requestinfo.js";
 import { HttpError, type ModelDef } from "../types.js";
 import { perform } from "./actions.js";
 import { findApp, loadModule } from "./catalog.js";
 import type { AppEvent } from "./manifest.js";
 import { AppRejection, AppStop, createServices, type AppContext } from "./services.js";
-import { bootstrapAppTables, cleanOptions, connectionsFor, getConnection, getInstalled, resolveSettings, type AppConnection } from "./store.js";
+import { bootstrapAppTables, cleanOptions, connectionsFor, getConnection, getInstalled, listConnections, resolveSettings, type AppConnection } from "./store.js";
 
 /**
  * Runs apps on data events.
@@ -43,16 +44,12 @@ interface Payload {
   request: RequestInfo | null;
 }
 
-const COLUMNS = new Set(["updated_at", "_draft"]);
-function changedFields(next: Data | null, previous: Data | null) {
-  return Object.keys(next ?? {}).filter((k) => !COLUMNS.has(k) && JSON.stringify(next![k] ?? null) !== JSON.stringify(previous?.[k] ?? null));
-}
-
 interface Work extends Payload {
   connection: AppConnection;
   event: AppContext["event"];
   id: string | number | null;
   data: Data | null;
+  input?: unknown;
   attempt: number;
   chain: number[];
   log: string[];
@@ -68,7 +65,7 @@ function withoutPasswords(model: ModelDef, row: Data | null) {
 }
 
 /** What an app writes counts as done by the request that triggered it, not by whichever one woke the queue. */
-const inOrigin = <T>(work: Work, fn: () => Promise<T>) => requestStore.run(work.request, () => chainStore.run([...work.chain, work.connection.id], fn));
+const inOrigin = <T>(work: Work, fn: () => Promise<T>) => requestStore.run(work.request, () => chainStore.run([...work.chain, work.connection.id], () => appStore.run(work.connection.app_id, fn)));
 
 /** Loads the app, runs it and does what it returned, all within a time limit. Secrets are removed from the log and from errors. */
 async function execute(work: Work): Promise<Data[]> {
@@ -96,6 +93,7 @@ async function execute(work: Work): Promise<Data[]> {
     changed: data ? changedFields(data, record) : changedFields(record, previous),
     settings: values,
     options: cleanOptions(manifest, model, c.options, c.events, false),
+    input: work.input ?? null,
     at: work.at,
     request: installed.granted.request ? structuredClone(work.request) : null,
     attempt: work.attempt,
@@ -126,6 +124,19 @@ async function execute(work: Work): Promise<Data[]> {
   }
 }
 
+/** The line in Runs of an app that ran at once, without the queue. */
+function remember(c: AppConnection, event: AppContext["event"], id: string | number | undefined, started: number, log: string[], error: Error | null) {
+  try {
+    run(
+      `INSERT INTO _sr_app_runs (app_id, connection_id, model, record_id, event, status, attempts, log, error, duration_ms, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+      [c.app_id, c.id, c.model, id === undefined ? null : String(id), event, error ? "failed" : "success", log, error?.message ?? null, Math.round(performance.now() - started), now(), now()],
+    );
+    prune(c.app_id);
+  } catch {
+    /* the app was removed while it ran */
+  }
+}
+
 /* ----------------------------------------------------------------- before* */
 
 async function runBefore(event: AppEvent, e: HookEvent) {
@@ -135,9 +146,10 @@ async function runBefore(event: AppEvent, e: HookEvent) {
   let changed = false;
   for (const c of connectionsFor(e.model.name, event)) {
     if (chain.includes(c.id)) continue;
+    const record = e.previous ?? null;
+    if (c.conditions && !matchRecord(c.conditions, event === "beforeDelete" ? record : { ...record, ...data }, event === "beforeDelete" ? null : record)) continue;
     const log: string[] = [];
     const started = performance.now();
-    const record = e.previous ?? null;
     let error: Error | null = null;
     try {
       // beforeDelete has no incoming data.
@@ -150,15 +162,7 @@ async function runBefore(event: AppEvent, e: HookEvent) {
     } catch (err) {
       error = err as Error;
     }
-    try {
-      run(
-        `INSERT INTO _sr_app_runs (app_id, connection_id, model, record_id, event, status, attempts, log, error, duration_ms, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-        [c.app_id, c.id, c.model, e.id === undefined ? null : String(e.id), event, error ? "failed" : "success", log, error?.message ?? null, Math.round(performance.now() - started), now(), now()],
-      );
-      prune(c.app_id);
-    } catch {
-      /* the app was removed while it ran */
-    }
+    remember(c, event, e.id, started, log, error);
     // ctx.reject() always refuses the operation; other failures only when the connection says so.
     if (error && (c.on_error === "block" || error instanceof AppRejection)) throw new HttpError(422, error.message);
   }
@@ -183,7 +187,7 @@ function onChange(change: ChangeEvent) {
   if (chain.length >= MAX_CHAIN) return;
   try {
     for (const c of connectionsFor(change.model, AFTER[change.event])) {
-      if (!chain.includes(c.id)) enqueue(c, AFTER[change.event], change.id, { record: change.record, previous: change.previous ?? null, at: change.at }, chain);
+      if (!chain.includes(c.id) && (!c.conditions || matchRecord(c.conditions, change.record, change.previous))) enqueue(c, AFTER[change.event], change.id, { record: change.record, previous: change.previous ?? null, at: change.at }, chain);
     }
   } catch (error) {
     // The record is saved already: a queue problem must not fail the request.
@@ -261,6 +265,32 @@ export function runOnRecord(appId: string, connectionId: number, recordId: unkno
   const record = recordId === undefined || recordId === "" ? null : rawRecord(model, recordId as string);
   if (!record) throw new HttpError(404, `${c.model} ${recordId ?? ""} not found`);
   return { runId: enqueue(c, "manual", record[model.primaryKey], { record, previous: null, at: now() }, []) };
+}
+
+/**
+ * For extensions: runs an app on a record now and gives back what it answers with { type: "respond" }.
+ * The app has to be connected to the model, with or without events; conditions do not count, `input` reaches
+ * it as ctx.input. No further tries: the caller hears what went wrong.
+ */
+export async function runApp(appId: string, { model: name, id, input }: { model: string; id: string | number; input?: unknown }): Promise<Data> {
+  if (!getInstalled(appId).enabled) throw new HttpError(409, `${appId} is switched off`);
+  const connection = listConnections(appId).find((c) => c.model === name && c.enabled);
+  if (!connection) throw new HttpError(409, `${appId} is not connected to ${name}`);
+  const model = getModel(name);
+  const record = rawRecord(model, id);
+  if (!record) throw new HttpError(404, `${name} ${id} not found`);
+  const log: string[] = [];
+  const started = performance.now();
+  const reply: Record<string, Data> = {};
+  let failure: Error | null = null;
+  try {
+    await track(replyStore.run(reply, () => execute({ connection, event: "manual", id, record, previous: null, data: null, input, at: now(), request: currentRequest(), attempt: 1, chain: chainStore.getStore() ?? [], log })));
+  } catch (error) {
+    failure = error as Error;
+  }
+  remember(connection, "manual", id, started, log, failure);
+  if (failure) throw failure instanceof HttpError ? failure : new HttpError(failure instanceof AppRejection ? 422 : 502, failure.message);
+  return reply[appId] ?? {};
 }
 
 export function retryRun(appId: string, id: number) {

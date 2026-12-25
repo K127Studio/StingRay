@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, History, Play, Plus, Trash2, Workflow } from "lucid
 import { useSchema } from "../App";
 import { Editable, useAccess } from "../lib/access";
 import { api } from "../lib/api";
-import { Empty, fmtDate, JsonField, Loading, useAction, useAsync, useToast } from "../lib/ui";
+import { ConditionsField, Empty, fmtDate, JsonField, Loading, useAction, useAsync, useToast } from "../lib/ui";
 
 type Trigger = { type: "event"; model: string; events: string[] } | { type: "schedule"; everyMinutes: number } | { type: "manual" };
 type Action =
@@ -173,11 +173,8 @@ function AutomationEditor({ initial, onClose, onSaved }: { initial: Automation; 
               </Box>
             )}
             {t.type === "event" && (
-              <JsonField
-                label="Only if (optional filter on the record)"
+              <ConditionsField
                 value={a.conditions}
-                rows={3}
-                placeholder={'{ "status": "published", "price": { "_gt": 100 }, "_changed": ["status"] }'}
                 onChange={(v, ok) => (setBad((b) => ({ ...b, conditions: !ok })), ok && setA((x) => ({ ...x, conditions: v })))}
               />
             )}

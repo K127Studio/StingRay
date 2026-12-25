@@ -284,8 +284,8 @@ export function getMedia(id: number) {
   return { ...row, url: `/media/${row.id}/${encodeURIComponent(row.original_name)}` };
 }
 
-/** folder: a folder id, "root" (no folder) or undefined (everything). */
-export function listMedia(folder?: string, search?: string) {
+/** folder: a folder id, "root" (no folder) or undefined (everything). `without`: files to leave out. */
+export function listMedia(folder?: string, search?: string, without?: Set<number>) {
   const where: string[] = [];
   const params: unknown[] = [];
   if (folder === "root") where.push("folder_id IS NULL");
@@ -297,6 +297,10 @@ export function listMedia(folder?: string, search?: string) {
     where.push("(original_name LIKE ? OR alt LIKE ? OR title LIKE ?)");
     const like = `%${search.trim()}%`;
     params.push(like, like, like);
+  }
+  if (without) {
+    where.push("id NOT IN (SELECT value FROM json_each(?))");
+    params.push([...without]);
   }
   return all(`SELECT * FROM _sr_media${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT 500`, params).map((row) => ({
     ...row,

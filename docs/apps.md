@@ -6,7 +6,7 @@ Apps are ready-made features you install in the admin (**Apps**) and connect to 
 
 1. **Available** lists the catalog. Open an app to see what it does, what it costs, who made it and what it is allowed to do, then **Install**. Stingray downloads it and checks every file against the catalog.
 2. Fill in **Settings**. Some apps have a button that takes you to their maker's site to sign up, and brings you back connected. Secrets are encrypted and never sent back to the browser.
-3. In **Models**, connect the app to a model and choose when it runs.
+3. In **Models**, connect the app to a model and choose when it runs: at which events and, if you like, only for the records that meet a condition. Without events it runs only when you press **Run on a record**, or when an extension of yours asks (`services.apps.run`).
 4. **Runs** shows what it did, with errors. Failed background runs can be retried.
 
 Nothing updates by itself: a new version shows an **Update** button, with any new permission it asks for. **Remove** deletes files, settings, connections and history; what the app wrote in your records stays.
@@ -14,6 +14,8 @@ Nothing updates by itself: a new version shows an **Update** button, with any ne
 Paid apps are paid on their maker's site. Stingray never handles the payment.
 
 > An app is code that runs inside the Stingray process. Permissions limit what Stingray does for it, and tell you what it means to do, but they are not a sandbox: malicious code could go around them. Install only apps you trust.
+
+Apps that write or translate use the AI of **Settings → AI**: they need no key of their own, and never see yours.
 
 ## Where apps come from
 

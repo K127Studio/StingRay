@@ -12,4 +12,7 @@ export type { AppEvent, AppInput, AppManifest, AppPermissions } from "./core/app
 export type { ModelDef, FieldDef, RelationDef, RequestContext, User } from "./core/types.js";
 export type { HookModule, HookEvent, HookFn, HookName } from "./core/hooks.js";
 export type { AppEnv } from "./http/env.js";
-export type { StingrayServices } from "./index.js";
+export type { StingrayServices } from "./core/services.js";
+export type { GenerateRequest, TranslateRequest } from "./core/ai/types.js";
+export type { MediaUse } from "./core/mediausage.js";
+export type { Conditions } from "./core/conditions.js";

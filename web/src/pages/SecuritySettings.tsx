@@ -202,7 +202,7 @@ function RecentLog() {
           columns={[
             { key: "at", header: "Time", render: (r: any) => <Text className="whitespace-nowrap">{fmtDate(r.at)}</Text> },
             { key: "action", header: "Action", render: (r: any) => <Code size="xs">{r.action}</Code> },
-            { key: "actor", header: "By" },
+            { key: "actor", header: "By", render: (r: any) => (r.source === "extension" ? <Text title="Said by an extension: Stingray has not checked who it was">{r.actor} · extension</Text> : r.actor) },
             { key: "ip", header: "IP" },
             { key: "details", header: "Details", render: (r: any) => <Text size="xs" isMuted>{r.details ? Object.entries(r.details).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" ") : ""}</Text> },
           ]}

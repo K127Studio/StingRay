@@ -110,6 +110,16 @@ export function bootstrapSystemTables() {
       data TEXT NOT NULL,
       PRIMARY KEY (model, record_id, locale)
     );
+    CREATE TABLE IF NOT EXISTS _sr_ai_usage (
+      month TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      source TEXT NOT NULL,
+      requests INTEGER NOT NULL,
+      input INTEGER NOT NULL,
+      output INTEGER NOT NULL,
+      PRIMARY KEY (month, provider, model, source)
+    );
     CREATE TABLE IF NOT EXISTS _sr_media (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       filename TEXT NOT NULL,
@@ -147,6 +157,11 @@ export function bootstrapSystemTables() {
       created_at TEXT NOT NULL
     );
   `);
+
+  // Webhooks: conditions, and whether the record goes with the message.
+  const hookCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_webhooks)`).map((c) => c.name));
+  if (!hookCols.has("conditions")) db.exec(`ALTER TABLE _sr_webhooks ADD COLUMN conditions TEXT`);
+  if (!hookCols.has("content")) db.exec(`ALTER TABLE _sr_webhooks ADD COLUMN content TEXT NOT NULL DEFAULT 'record'`);
 
   // Media library: folders, focal point and metadata.
   const mediaCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_media)`).map((c) => c.name));

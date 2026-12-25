@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { hashPassword } from "./auth.js";
 import { all, get, q, run, tx, now } from "./db.js";
 import { cache } from "./cache.js";
-import { publish, type DataEvent } from "./events.js";
+import { publish, type ChangeAuthor, type DataEvent } from "./events.js";
+import { appStore } from "./requestinfo.js";
 import { runAfter, runBefore } from "./hooks.js";
 import { authorize, authorizeWhole, isAdmin, keyMayPublish, stripFields, type Grant, type Where } from "./permissions.js";
 import { compileForBulk, decodeRow, matchesFilter, rawRecord } from "./query.js";
@@ -307,7 +308,20 @@ function redact(ctx: RequestContext, model: ModelDef, row: Data | null) {
   return stripFields(row, hidden);
 }
 
-function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, id: string | number, record: Data | null, previous: Data | null) {
+function authorOf(ctx: RequestContext): ChangeAuthor {
+  const app = appStore.getStore();
+  if (app) return { kind: "app", id: null, name: app };
+  return { kind: ctx.kind, id: ctx.user?.id ?? ctx.apiKey?.id ?? null, name: ctx.apiKey?.name ?? null };
+}
+
+/** What is kept about a record outside its table. */
+function forgetRecord(model: ModelDef, id: string | number) {
+  for (const table of ["_sr_translations", "_sr_app_notes"]) run(`DELETE FROM ${table} WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
+}
+
+function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, given: string | number, record: Data | null, previous: Data | null) {
+  // From an address it is text, also when the id is a number.
+  const id = (record ?? previous)?.[model.primaryKey] ?? given;
   cache.invalidateTable(model.table, event === "delete" && !model.softDelete);
   try {
     if (event === "delete" && !model.softDelete) unindexRecord(model, id);
@@ -315,7 +329,7 @@ function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, id: st
   } catch (error) {
     console.warn(`[stingray] search index ${model.name}:`, (error as Error).message);
   }
-  publish({ model: model.name, event, id, record, previous, at: now() });
+  publish({ model: model.name, event, id, record, previous, at: now(), by: authorOf(ctx) });
   const hook = event === "create" ? "afterCreate" : event === "delete" ? "afterDelete" : "afterUpdate";
   runAfter(hook, { model, ctx, id, result: record, previous });
 }
@@ -433,7 +447,7 @@ function applyDelete(ctx: RequestContext, plan: DeletePlan) {
     if (model.softDelete) run(`UPDATE ${q(model.table)} SET "deleted_at" = ? WHERE ${q(model.primaryKey)} = ?`, [now(), id]);
     else {
       run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
-      run(`DELETE FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
+      forgetRecord(model, id);
     }
   } catch (error) {
     translateSqlError(error);
@@ -531,7 +545,7 @@ export function purgeRecord(ctx: RequestContext, modelName: string, id: string |
   } catch (error) {
     translateSqlError(error);
   }
-  run(`DELETE FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
+  forgetRecord(model, id);
   saveRevision(model, id, "purge", previous, ctx);
   cache.invalidateTable(model.table, true);
   unindexRecord(model, id);

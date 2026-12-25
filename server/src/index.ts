@@ -12,14 +12,12 @@ import { ADMIN_DIST } from "./paths.js";
 import { seedAdmin } from "./core/auth.js";
 import { cache } from "./core/cache.js";
 import { flushAudit } from "./core/audit.js";
-import { all, db, get, run } from "./core/db.js";
-import { bus, publish, startWebhookWorker } from "./core/events.js";
+import { db, get } from "./core/db.js";
+import { bus, startWebhookWorker } from "./core/events.js";
 import { beginStop, drain, isStopping, pendingWork } from "./core/lifecycle.js";
-import { loadHookFiles } from "./core/hooks.js";
+import { loadHookFiles, provideServices } from "./core/hooks.js";
 import { readMedia } from "./core/media.js";
-import { bulkCreate, bulkDelete, bulkUpdate, createRecord, deleteRecord, updateRecord } from "./core/mutations.js";
 import { loadRoles } from "./core/permissions.js";
-import { findOne, query } from "./core/query.js";
 import { loadRegistry, onSchemaChange } from "./core/registry.js";
 import { sealStoredSecrets } from "./core/settingsecrets.js";
 import { bootstrapSystemTables } from "./core/system.js";
@@ -27,13 +25,14 @@ import { bootstrapCollabTables } from "./core/collab.js";
 import { runScheduledPublishing } from "./core/mutations.js";
 import { previewRecord, verifyPreviewToken } from "./core/preview.js";
 import { syncAllSearch } from "./core/search.js";
+import { services } from "./core/services.js";
 import { bootstrapBackupTables, runScheduledBackup } from "./core/backup.js";
 import { bootstrapAutomationTables, startAutomations } from "./core/automations.js";
 import { appAsset } from "./core/apps/catalog.js";
 import { finishConnect } from "./core/apps/connect.js";
 import { startApps } from "./core/apps/runner.js";
 import { bootstrapAppTables } from "./core/apps/store.js";
-import { HttpError, SYSTEM_CTX } from "./core/types.js";
+import { HttpError } from "./core/types.js";
 import { buildOpenApi } from "./api/openapi.js";
 import { authRoutes } from "./http/auth.js";
 import { dataRoutes, graphqlRoutes, realtimeRoutes } from "./http/data.js";
@@ -53,6 +52,7 @@ syncAllSearch();
 loadRoles();
 seedAdmin();
 onSchemaChange(() => cache.clear());
+provideServices(services);
 await loadHookFiles(config.extensionsDir);
 startApps();
 
@@ -203,8 +203,6 @@ app.get("/app-connect/callback", async (c) => {
 
 /* Custom endpoints: every file in extensions/endpoints default-exports (router, services) => void */
 const custom = new Hono<AppEnv>();
-const services = { query, findOne, createRecord, updateRecord, deleteRecord, bulkCreate, bulkUpdate, bulkDelete, db: { all, get, run }, cache, publish, HttpError, SYSTEM_CTX };
-export type StingrayServices = typeof services;
 const endpointsDir = resolve(config.extensionsDir, "endpoints");
 if (existsSync(endpointsDir)) {
   for (const file of readdirSync(endpointsDir).filter((f) => /\.(ts|js|mjs)$/.test(f) && !f.endsWith(".d.ts"))) {

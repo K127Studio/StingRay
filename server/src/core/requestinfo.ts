@@ -25,6 +25,9 @@ export const requestStore = new AsyncLocalStorage<RequestInfo | null>();
 /** null outside a request: timers, scheduled publishing. */
 export const currentRequest = () => requestStore.getStore() ?? null;
 
+/** The app that is running, so what it writes can be told from what a person writes. */
+export const appStore = new AsyncLocalStorage<string>();
+
 /** What apps add to the answer of the request being handled, by app id. */
 export const replyStore = new AsyncLocalStorage<Record<string, Record<string, unknown>>>();
 export function addToReply(appId: string, data: Record<string, unknown>) {

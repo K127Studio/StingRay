@@ -53,6 +53,12 @@ export interface FieldDef {
   expression?: string;
   /** For i18n models: this field has per-locale variants. */
   translatable?: boolean;
+  /**
+   * For i18n models, string, text and json fields: the column itself holds every language, as JSON keyed by
+   * language, {"en": "Hello", "it": "Ciao"}, at the top or anywhere inside. The API gives it back as it is:
+   * whoever reads it picks the language. This only says so, for apps such as translators.
+   */
+  perLanguage?: boolean;
   description?: string;
   validation?: FieldValidation;
   /** Conditional field: hidden in the editor and not required while the condition is false. */

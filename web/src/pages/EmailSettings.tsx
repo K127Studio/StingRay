@@ -38,11 +38,26 @@ interface Field {
   options?: { value: string; label: string }[];
   optional?: boolean;
 }
-interface Method {
+/** One of the companies a setting can use, with its form: see core/fieldsettings.ts. */
+export interface Choice {
   id: string;
   label: string;
   summary: string;
   fields: Field[];
+}
+
+/** The form of a choice: plain fields, lists and secrets. */
+export function ChoiceFields({ fields, values, states, secrets, onValue, onSecret }: { fields: Field[]; values: Record<string, string>; states?: Record<string, SecretState>; secrets?: Record<string, SecretInput>; onValue: (key: string, v: string) => void; onSecret: (key: string, v: SecretInput) => void }) {
+  return (
+    <Box className="grid items-start gap-4 md:grid-cols-2">
+      {fields.map((f) => {
+        const label = f.label + (f.optional ? " (optional)" : "");
+        if (f.secret) return <SecretField key={f.key} label={label} env={f.env} description={f.hint} state={states?.[f.key]} value={secrets?.[f.key] ?? { action: "keep" }} onChange={(v) => onSecret(f.key, v)} />;
+        if (f.options) return <Select key={f.key} label={label} value={values[f.key] ?? ""} options={f.options} onChange={(v) => onValue(f.key, v)} />;
+        return <Input key={f.key} label={label} value={values[f.key] ?? ""} placeholder={f.placeholder} description={f.hint} onChange={(v) => onValue(f.key, v)} />;
+      })}
+    </Box>
+  );
 }
 
 export function EmailSettings() {
@@ -58,7 +73,7 @@ export function EmailSettings() {
     }
   }, [data]);
   if (!cfg) return <Loading />;
-  const methods: Method[] = data.methods;
+  const methods: Choice[] = data.methods;
   const senderFields: Field[] = data.senderFields;
   const method = methods.find((m) => m.id === cfg.method)!;
 
@@ -88,17 +103,7 @@ export function EmailSettings() {
           </Box>
           <Select label="Sending method" value={cfg.method} options={methods.map((m) => ({ value: m.id, label: m.label }))} onChange={(v) => setCfg({ ...cfg, method: v })} />
           <Paragraph size="sm" isMuted>{method.summary}</Paragraph>
-          <Box className="grid items-start gap-4 md:grid-cols-2">
-            {method.fields.map((f) =>
-              f.secret ? (
-                <SecretField key={f.key} label={f.label} env={f.env} description={f.hint} state={cfg.secrets[cfg.method]?.[f.key]} value={secrets[cfg.method]?.[f.key] ?? { action: "keep" }} onChange={(v) => setSecret(f.key, v)} />
-              ) : f.options ? (
-                <Select key={f.key} label={f.label} value={cfg.methods[cfg.method][f.key] ?? ""} options={f.options} onChange={(v) => setField(f.key, v)} />
-              ) : (
-                <Input key={f.key} label={f.label + (f.optional ? " (optional)" : "")} value={cfg.methods[cfg.method][f.key] ?? ""} placeholder={f.placeholder} description={f.hint} onChange={(v) => setField(f.key, v)} />
-              ),
-            )}
-          </Box>
+          <ChoiceFields fields={method.fields} values={cfg.methods[cfg.method]} states={cfg.secrets[cfg.method]} secrets={secrets[cfg.method]} onValue={setField} onSecret={setSecret} />
           {cfg.method === "google" && (
             <Card variant="inset" className="p-3">
               <Paragraph size="xs" isMuted className="leading-relaxed">

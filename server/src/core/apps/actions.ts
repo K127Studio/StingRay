@@ -10,7 +10,7 @@ export type AppAction =
   /** before* events: refuse the operation. After: fail without trying again. */
   | { type: "reject"; message: string }
   | { type: "log"; message: string }
-  /** beforeCreate, beforeUpdate: adds data to the answer of the API, without saving it: { data: {…}, apps: { "<app id>": data } }. */
+  /** beforeCreate, beforeUpdate: adds data to the answer of the API, without saving it: { data: {…}, apps: { "<app id>": data } }. Started by an extension: its answer. */
   | { type: "respond"; data: Data }
   /** An HTTP call whose answer does not matter. When it does, use ctx.services.fetch. */
   | { type: "request"; url: string; method?: string; headers?: Record<string, string>; json?: unknown; body?: string }
@@ -63,7 +63,7 @@ export async function perform(result: unknown, ctx: AppContext): Promise<Data[]>
       case "reject":
         throw new AppRejection(a.message);
       case "respond":
-        if (!saving) throw new AppStop(`"respond" works only in beforeCreate and beforeUpdate: later, the answer has been sent already`);
+        if (!saving && event !== "manual") throw new AppStop(`"respond" works only in beforeCreate and beforeUpdate: later, the answer has been sent already`);
         addToReply(ctx.app.id, a.data ?? {});
         break;
       case "log":

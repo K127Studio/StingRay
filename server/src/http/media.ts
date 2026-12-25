@@ -1,11 +1,28 @@
 import { Hono } from "hono";
 import { createFolder, deleteFolder, deleteMedia, listFolders, listMedia, replaceMedia, updateFolder, updateMediaInfo, uploadMedia } from "../core/media.js";
+import { mediaUsage, usedMedia } from "../core/mediausage.js";
+import { authorize } from "../core/permissions.js";
 import { HttpError } from "../core/types.js";
 import { body, type AppEnv } from "./env.js";
 
 /** The media library. Mounted twice: /system/media for the panel, /media for API keys. */
 export const mediaRoutes = new Hono<AppEnv>()
-  .get("/", (c) => c.json(listMedia(c.req.query("folder"), c.req.query("q"))))
+  // ?unused=1: only the files no record uses.
+  .get("/", (c) => c.json(listMedia(c.req.query("folder"), c.req.query("q"), c.req.query("unused") ? usedMedia() : undefined)))
+  // Records this account may not read are counted, not named.
+  .get("/:id/usage", (c) =>
+    c.json(
+      mediaUsage(Number(c.req.param("id"))).map((use) => {
+        try {
+          const { hidden, filter } = authorize(c.get("ctx"), use.model, "read");
+          if (!hidden.includes(use.field) && !filter) return use;
+        } catch {
+          /* not readable */
+        }
+        return { model: null, id: null, field: null };
+      }),
+    ),
+  )
   .get("/folders", (c) => c.json(listFolders()))
   .post("/folders", async (c) => {
     const b = await body(c);

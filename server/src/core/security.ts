@@ -1,3 +1,5 @@
+import { audit } from "./audit.js";
+import { currentRequest } from "./requestinfo.js";
 import { applySecret, resolveSecret, secretState, type SecretInput, type SecretState } from "./secret.js";
 import { getSetting, setSetting } from "./system.js";
 import { HttpError } from "./types.js";
@@ -87,6 +89,20 @@ export function saveSecurity(input: SecurityInput) {
     twoFactor: { policy: tf.policy, methods, issuer: String(tf.issuer ?? "Stingray").trim() || "Stingray" },
     logs: { enabled: logs.enabled === true, driver: logs.driver, includeContent: logs.includeContent === true, storage },
   };
-  setSetting("security", next);
+  store(current, next);
   return publicSecurity();
+}
+
+/** Only the on/off of the activity log: where it is written stays as it is. */
+export function setLogEnabled(enabled: boolean) {
+  const current = loadSecurity();
+  store(current, { ...current, logs: { ...current.logs, enabled: enabled === true } });
+}
+
+function store(current: SecuritySettings, next: SecuritySettings) {
+  if (current.logs.enabled && !next.logs.enabled) {
+    const who = currentRequest();
+    audit("ACTIVITY_LOG_OFF", {}, { actor: who?.user.email ? who.user : null, ip: who?.ip, userAgent: who?.userAgent });
+  }
+  setSetting("security", next);
 }

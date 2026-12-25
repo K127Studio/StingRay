@@ -343,6 +343,7 @@ export function deleteModel(name: string, opts: { dropTable?: boolean } = {}) {
   unstoreModel(name);
   dropSearch(name);
   run(`DELETE FROM _sr_translations WHERE model = ?`, [name]);
+  run(`DELETE FROM _sr_app_notes WHERE model = ?`, [name]);
   // Collaboration rows (the tables exist once the server has started at least once).
   for (const t of ["_sr_comments", "_sr_locks"]) if (get(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, [t])) run(`DELETE FROM ${t} WHERE model = ?`, [name]);
   if (statements.length) recordMigration(`${stamp()}_drop_${name}`, statements);

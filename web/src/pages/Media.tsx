@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { TabHeading } from "@dem-ui/core/ui";
-import { Badge, Box, Button, Card, Code, Divider, Figure, Image, Input, Nav, Paragraph, Select, Text, Textarea } from "@dem-ui/core/base";
+import { Badge, Box, Button, Card, Checkbox, Code, Divider, Figure, Image, Input, Nav, Paragraph, Select, Text, Textarea } from "@dem-ui/core/base";
 import { DeleteButton, ListToolbar, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { Crosshair, FileText, Folder, FolderPlus, Files, ImageIcon, Pencil, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { useAccess } from "../lib/access";
@@ -35,8 +35,9 @@ export function MediaPage() {
   // "" = every file, "root" = files outside folders, otherwise a folder id.
   const [folder, setFolder] = useState("");
   const [q, setQ] = useState("");
+  const [unused, setUnused] = useState(false);
   const folders = useAsync(() => api.get<FolderRow[]>("/system/media/folders"), []);
-  const { data, reload } = useAsync(() => api.get<any[]>(`/system/media?${new URLSearchParams({ ...(folder ? { folder } : {}), ...(q.trim() ? { q: q.trim() } : {}) })}`), [folder, q]);
+  const { data, reload } = useAsync(() => api.get<any[]>(`/system/media?${new URLSearchParams({ ...(folder ? { folder } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(unused ? { unused: "1" } : {}) })}`), [folder, q, unused]);
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<any>(null);
@@ -125,6 +126,7 @@ export function MediaPage() {
             <Text size="sm" isMuted>
               {current ? current.name : folder === "root" ? "Not in a folder" : "All files"} · {data?.length ?? 0} file(s)
             </Text>
+            <Checkbox label="Not used by any record" checked={unused} onChange={setUnused} />
           </ListToolbar>
 
           {edit && <Box
@@ -230,6 +232,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
   const [busy, setBusy] = useState<string | null>(null);
   const act = useAction();
   const toast = useToast();
+  const uses = useAsync(() => api.get<{ model: string | null; id: string | number | null; field: string | null }[]>(`/system/media/${media.id}/usage`), [media.id]).data;
   const isImage = media.mime.startsWith("image/") && media.mime !== "image/svg+xml";
   const variant = `${media.url}?w=${w}&format=${format}`;
   const focalChanged = JSON.stringify(focal) !== JSON.stringify(media.focal_x !== null && media.focal_x !== undefined ? { x: media.focal_x, y: media.focal_y } : null);
@@ -318,6 +321,11 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
               {media.original_name} · uploaded {fmtDate(media.created_at)}
               {media.updated_at && media.updated_at !== media.created_at ? ` · changed ${fmtDate(media.updated_at)}` : ""}
             </Paragraph>
+            {uses && (
+              <Paragraph size="xs" isMuted>
+                {uses.length ? `Used in: ${uses.slice(0, 8).map((u) => (u.model ? `${u.model} #${u.id} (${u.field})` : "a record you cannot open")).join(", ")}${uses.length > 8 ? ` and ${uses.length - 8} more` : ""}` : "Not used by any record"}
+              </Paragraph>
+            )}
             <Input label="Title" value={title} onChange={setTitle} />
             <Input label="Alt text" value={alt} onChange={setAlt} description="Describes the image for screen readers and search engines" />
             <Textarea rows={2} label="Caption" value={caption} onChange={setCaption} />
@@ -336,7 +344,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
       </ModalBody>
       <ModalFooter>
         <Box className={edit ? "mr-auto flex gap-2" : "hidden"}>
-          <DeleteButton title="Delete this file?" question="Records that use it will point to a missing file. This cannot be undone." buttonProps={{ variant: "danger" }} onDelete={() => api.del(`/system/media/${media.id}`)} onDeleted={() => (toast("ok", "File deleted"), onChanged())}>
+          <DeleteButton title="Delete this file?" question={uses?.length ? `Used in ${uses.length} place(s), which will point to a missing file. This cannot be undone.` : "No record uses it. This cannot be undone."} buttonProps={{ variant: "danger" }} onDelete={() => api.del(`/system/media/${media.id}`)} onDeleted={() => (toast("ok", "File deleted"), onChanged())}>
             Delete
           </DeleteButton>
           <FileButton variant="secondary" icon={<RefreshCw className="h-4 w-4" />} isLoading={busy === "replace"} onPick={([file]) => replace(file)}>

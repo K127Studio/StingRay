@@ -120,6 +120,11 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
       delete f.unique;
       delete f.translatable;
     }
+    if (f.perLanguage) {
+      if (!["string", "text", "json"].includes(f.type)) throw new HttpError(400, `Field "${f.name}": only string, text and json can hold every language in one column`);
+      if (!def.i18n.enabled) throw new HttpError(400, `Field "${f.name}": languages need i18n turned on`);
+      if (f.translatable) throw new HttpError(400, `Field "${f.name}": either translatable or every language in one column, not both`);
+    } else delete f.perLanguage;
     if (f.validation?.pattern) {
       try {
         new RegExp(f.validation.pattern);

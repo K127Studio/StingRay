@@ -5,7 +5,7 @@ import { DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsCon
 import { ExternalLink, ArrowLeft, Blocks, Check, Download, Link2, Pencil, Play, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
 import { api, apiUrl, type ModelDef } from "../lib/api";
-import { CodeArea, Empty, fmtDate, Loading, Panel, preview, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
+import { CodeArea, ConditionsField, Empty, fmtDate, Loading, Panel, preview, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
 import { SecretField, type SecretInput, type SecretState } from "./EmailSettings";
 
 interface AppInput {
@@ -31,6 +31,7 @@ interface Permissions {
   records: "none" | "read" | "write";
   email: boolean;
   media: boolean;
+  ai: boolean;
   request: boolean;
 }
 interface Manifest {
@@ -59,6 +60,7 @@ interface Connection {
   model: string;
   events: string[];
   options: Record<string, any>;
+  conditions: Record<string, unknown> | null;
   on_error: "continue" | "block";
   enabled: boolean;
   problem?: string | null;
@@ -143,6 +145,7 @@ function permissionLines(p: Permissions) {
     ...(p.records === "write" ? ["Read and change records of every model"] : p.records === "read" ? ["Read records of every model"] : []),
     ...(p.email ? ["Send email with your email settings"] : []),
     ...(p.media ? ["Add files to the media library"] : []),
+    ...(p.ai ? ["Write and translate with the AI of Settings → AI: the texts go to the provider chosen there"] : []),
     ...(p.request ? ["See who changes records: IP address, device and account"] : []),
   ];
 }
@@ -541,7 +544,7 @@ function InputField({ f, value, onChange, model }: { f: AppInput; value: any; on
       f.type === "multiselect" ? Object.keys(names) : f.type === "locales"
         ? (model?.i18n.locales ?? []).filter((l) => l !== model?.i18n.defaultLocale)
         : [
-            ...fields.filter((x) => (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable)).map((x) => x.name),
+            ...fields.filter((x) => (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable || x.perLanguage)).map((x) => x.name),
             ...(f.relations ? (model?.relations ?? []).flatMap((r) => (r.type === "belongsTo" && r.foreignKey ? [r.foreignKey] : [])) : []),
           ];
     if (f.type === "field")
@@ -657,6 +660,7 @@ function Connections({ app, installed, reload }: { app: AppDetails; installed: I
     model: app.models.find((m) => !m.problem)?.name ?? "",
     events: app.manifest.defaultEvents,
     options: Object.fromEntries(app.manifest.options.map((f) => [f.key, f.default ?? (f.type === "fields" || f.type === "locales" ? [] : null)])),
+    conditions: null,
     on_error: "continue",
     enabled: true,
   });
@@ -678,7 +682,7 @@ function Connections({ app, installed, reload }: { app: AppDetails; installed: I
             <ListItem key={c.id} className="flex flex-wrap items-center gap-3 py-3 first:pt-0 last:pb-0">
               <Box className="min-w-0 flex-1 basis-60">
                 <Text as="div" weight="medium" className="text-foreground">{c.model}</Text>
-                <Paragraph size="xs" isMuted>{c.events.map((e) => EVENT_LABELS[e]).join(", ")}</Paragraph>
+                <Paragraph size="xs" isMuted>{c.events.map((e) => EVENT_LABELS[e]).join(", ") || "Only when asked"}{c.conditions ? " · with conditions" : ""}</Paragraph>
                 {c.problem && <Paragraph size="xs" className="text-danger">{c.problem}</Paragraph>}
               </Box>
               <Switch size="sm" aria-label={`${c.model} on`} checked={c.enabled} onChange={async (v) => (await act(() => api.put(`${url}/${c.id}`, { ...c, enabled: v })), reload())} />
@@ -721,6 +725,7 @@ function Connections({ app, installed, reload }: { app: AppDetails; installed: I
 function ConnectionEditor({ app, initial, onClose, onSaved }: { app: AppDetails; initial: Connection; onClose: () => void; onSaved: () => void }) {
   const { models } = useSchema();
   const [c, setC] = useState(initial);
+  const [bad, setBad] = useState(false);
   const [busy, setBusy] = useState(false);
   const act = useAction();
   const model = models.find((m) => m.name === c.model);
@@ -754,8 +759,9 @@ function ConnectionEditor({ app, initial, onClose, onSaved }: { app: AppDetails;
                   <Checkbox key={e} label={EVENT_LABELS[e]} checked={c.events.includes(e)} onChange={(v) => setC({ ...c, events: v ? [...c.events, e] : c.events.filter((x) => x !== e) })} />
                 ))}
             </Box>
-            <Paragraph size="xs" isMuted className="mt-2">"Before" events make the person wait for the app, which can also refuse the operation. "After" events run in the background and are retried when they fail.</Paragraph>
+            <Paragraph size="xs" isMuted className="mt-2">"Before" events make the person wait for the app, which can also refuse the operation. "After" events run in the background and are retried when they fail. None picked: it runs only by hand, or when an extension asks for it.</Paragraph>
           </Fieldset>
+          {!!c.events.length && <ConditionsField value={c.conditions} onChange={(v, ok) => (setBad(!ok), ok && setC((x) => ({ ...x, conditions: v })))} />}
           {c.events.some((e) => e.startsWith("before")) && (
             <Select
               label="If a “before” event fails"
@@ -774,7 +780,7 @@ function ConnectionEditor({ app, initial, onClose, onSaved }: { app: AppDetails;
         <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
-        <Button onClick={save} isLoading={busy} disabled={!c.model || !!problem || !c.events.length}>
+        <Button onClick={save} isLoading={busy} disabled={!c.model || !!problem || bad}>
           {c.id ? "Save" : "Connect"}
         </Button>
       </ModalFooter>

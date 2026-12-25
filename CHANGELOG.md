@@ -1,6 +1,33 @@
 # Changelog
 
-Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: nothing else to do, the database does not change.
+Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
+
+## 0.2.0
+
+Stingray does more of what every project needs, and knows nothing about yours: AI, conditions, languages and media work with any model.
+
+**Before updating:** two things changed for code that uses Stingray. Webhooks are signed differently, and `email.setEnabled` is gone (see *Changed*). The apps Auto Translate and AI Text need their version 2.
+
+### Added
+
+- **Settings → AI.** One provider for the whole project (Gemini, OpenAI or any server that speaks its format, Cloudflare Workers AI, Google Translate) and a second one for when it fails. Apps and extensions ask to write or to translate without knowing which it is, and without keys of their own. The page counts what was used, by month and by who asked.
+- **One way to write conditions.** Webhooks, automations and connections of apps take the same filters as queries, with `_changed` (these fields changed) and `_became` (the record did not match before, now it does).
+- **Webhooks that say only what changed.** *Send: only which record* leaves the content out of the message. Every message now also has the `id`, the `changed` fields and `by`: who did it (a person, an API key, an app, Stingray).
+- **Every language inside a field.** For projects whose columns hold `{"en": …, "it": …}`, at the top or anywhere inside a JSON: tick *Every language inside* on the field, and apps can translate it.
+- **Where a file is used.** The media library shows the records that use a file and lists the ones nothing uses. Also `GET /system/media/:id/usage` and `GET /system/media?unused=1`.
+- **Extensions can use what the engine already does.** Endpoints and hooks receive the same services, now also `email`, `ai`, `apps` (run an installed app on a record), `activityLog`, `secrets` and `media`. A hook knows which app is writing (`event.app`).
+- **Apps** can use the AI (permission `ai`), keep notes about a record (`services.records.notes`), and be connected without events, to run only when a person or an extension asks.
+
+### Changed
+
+- **Webhook signature**: `X-Stingray-Signature` is the HMAC of `<X-Stingray-Timestamp>.<body>`, not of the body alone, so an old message cannot be sent again. Receivers have to check it that way.
+- **Webhooks keep trying for three days** when the receiver does not answer: after 10 seconds, 20, 40, then at most an hour apart.
+- **Extensions**: `email.save()` changes only what it is given, so `email.setEnabled(false)` is now `email.save({ enabled: false })`.
+- **Switching the activity log off leaves a trace.** The switch itself (`ACTIVITY_LOG_OFF`) and the next 30 operations are still written. Lines written by an extension say so.
+
+### Fixed
+
+- After restoring a backup made by an older version, the tables of the system are brought up to date at once, without a restart.
 
 ## 0.1.1
 

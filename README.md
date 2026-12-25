@@ -107,7 +107,7 @@ A **Singleton** model has one record, for site settings or a home page: `GET /ap
 
 ### Media library
 
-Folders (nested), title, alt text and caption on every file, a **focal point** (click the image) that `fit=cover` crops keep in frame (`/media/12/photo.jpg?w=600&h=600&fit=cover`), and *Replace file*, which keeps the media id so every record using it shows the new file.
+Folders (nested), title, alt text and caption on every file, a **focal point** (click the image) that `fit=cover` crops keep in frame (`/media/12/photo.jpg?w=600&h=600&fit=cover`), and *Replace file*, which keeps the media id so every record using it shows the new file. A file shows the records that use it, wherever it is in them (a media field, a rich text, an address inside a JSON), and *Not used by any record* lists the files you can delete.
 
 ### Invitations
 
@@ -119,7 +119,25 @@ Folders (nested), title, alt text and caption on every file, a **focal point** (
 
 ### Automations
 
-*Automations* runs actions when a record is created, updated, deleted, published or unpublished (optionally only when a filter matches, with `_changed` for changed fields), on a schedule, or by hand. Actions run in order: send an email, call a webhook, update the record, create a record, publish, write to the run log. Text supports `{{record.title}}`, `{{previous.status}}`, `{{event}}`, `{{model}}`, `{{id}}` and `{{now}}`. Every run is logged.
+*Automations* runs actions when a record is created, updated, deleted, published or unpublished (optionally only when a [condition](#conditions) is met), on a schedule, or by hand. Actions run in order: send an email, call a webhook, update the record, create a record, publish, write to the run log. Text supports `{{record.title}}`, `{{previous.status}}`, `{{event}}`, `{{model}}`, `{{id}}` and `{{now}}`. Every run is logged.
+
+### Conditions
+
+Automations, webhooks and connections of apps can start only when a record meets a condition. It is the filter of the queries, plus two operators that look at the change:
+
+```json
+{ "_became": { "status": "published" }, "price": { "_gt": 10 }, "_changed": ["title", "price"] }
+```
+
+`_became`: the record did not match this before, now it does. `_changed`: at least one of these fields changed.
+
+### AI
+
+*Settings → AI* has one provider for the whole project: Gemini, OpenAI or any server that speaks its format (Ollama, OpenRouter, your own), Cloudflare Workers AI, or Google Translate, which only translates. A second one is asked when the first fails. Apps and extensions ask to write or to translate; keys stay encrypted in one place, and the page counts what was used and by whom.
+
+### Languages
+
+A model with languages keeps the main one in the record and the others beside it: queries take `locale`. If your columns already hold every language as JSON, `{"en": "Hello", "it": "Ciao"}`, at the top or inside a larger document, tick *Every language inside* on the field: queries return it as it is, and apps like Auto Translate know what to fill.
 
 ### Apps
 
@@ -151,11 +169,25 @@ Opening a record in the admin takes an editing lock (renewed every 20 s): anothe
 
 Webhooks receive `create`, `update`, `delete`, `publish` and `unpublish`. A webhook that listens to `update` and has not chosen `publish` or `unpublish` also receives them, so existing webhooks see publications, including scheduled ones.
 
+```json
+{ "event": "posts.update", "model": "posts", "id": 7, "changed": ["title"], "by": { "kind": "user", "id": 1, "name": null }, "timestamp": "…", "data": {}, "previous": {} }
+```
+
+With *Send: only which record*, `data` and `previous` are left out: enough to refresh a cache, and nothing private leaves. `by.kind` is `user`, `apiKey`, `app`, `public` or `system`, so a site can ignore its own changes. Add a [condition](#conditions) to hear only of some.
+
+Check the signature before believing a message, and refuse old ones:
+
+```js
+const right = "sha256=" + createHmac("sha256", secret).update(`${headers["x-stingray-timestamp"]}.${rawBody}`).digest("hex");
+```
+
+If the receiver does not answer with a 2xx, Stingray tries again for three days.
+
 ## Security
 
 - **Queries** are parameterized; field, relation and operator names are checked against the schema.
 - **Panel**: every section is checked on the server by the level of the role; signing in with Google, GitHub or another provider only works for people who already have an account.
-- **Stored secrets** (storage keys, OAuth client secrets, SMTP password, app keys) are encrypted in the database and never sent back to the browser. Versions before this one kept storage and OAuth keys in clear: they are encrypted at the first start, but backups made earlier still hold them.
+- **Stored secrets** (storage keys, OAuth client secrets, SMTP password, AI and app keys) are encrypted in the database and never sent back to the browser. Versions before this one kept storage and OAuth keys in clear: they are encrypted at the first start, but backups made earlier still hold them.
 - **Roles**: hidden fields cannot be filtered, sorted or full-text searched; row filters apply to includes, relation filters and search.
 - **Sign-in**: 5 wrong passwords for one account from one address, or 30 from one address, lock sign-in for 15 minutes; password-reset and invitation endpoints are limited too. Reset tokens are never returned by the API (without email they go to the server log).
 - **Uploads** are served with `X-Content-Type-Options: nosniff` and a sandboxing CSP; anything that is not an image, video, audio or PDF is a download, so an uploaded HTML or SVG file cannot run scripts.
@@ -209,6 +241,38 @@ export default hooks;
 ```
 
 `stingray-cms` exports `HttpError`, `SYSTEM_CTX`, `defineHooks` and the types `HookModule`, `HookEvent`, `ModelDef`, `RequestContext`, `AppEnv` and `StingrayServices`. Node's type stripping does not support `enum` or constructor parameter properties in extension files; the project's `tsconfig.json` (`erasableSyntaxOnly`) flags them in the editor and with `npx tsc`.
+
+Hooks receive the same services as endpoints, below, as second argument: `afterUpdate(event, services)`. `event.app` is the id of the app that is writing, if one is.
+
+A file in `extensions/endpoints` exports a function that receives the router and the engine's services:
+
+```ts
+import type { Hono } from "hono";
+import type { AppEnv, StingrayServices } from "stingray-cms";
+
+export default function register(router: Hono<AppEnv>, s: StingrayServices) {
+  router.post("/contact", async (c) => {
+    if (c.get("ctx").kind !== "apiKey") throw new s.HttpError(401, "An API key is required");
+    const { email, message } = await c.req.json();
+    await s.email.send({ to: "info@example.com", subject: "New message", body: message, replyTo: email });
+    s.activityLog.write("CONTACT_MESSAGE", { email });
+    return c.json({ ok: true });
+  });
+}
+```
+
+| Service | What it does |
+| --- | --- |
+| `query`, `findOne`, `createRecord`, `updateRecord`, `deleteRecord`, `bulk…` | Records, with the permissions of the context given (`SYSTEM_CTX`: all) |
+| `email` | Sends with the settings of *Settings → Email*; reads and changes them |
+| `ai` | `generate` and `translate` with the provider of *Settings → AI*; reads and changes those settings, tries them |
+| `apps` | `run` an installed app on a record and get its answer; reads and changes its settings and connections |
+| `activityLog` | Writes a line in the activity log; reads and changes its switch |
+| `secrets` | Encrypts and reads API keys kept in the database |
+| `media` | Adds, reads and deletes files of the media library; `usage(id)`: which records use a file; `inRecord(model, record)`: which files a record uses |
+| `db`, `cache`, `publish` | SQL on the database, the query cache, change events |
+
+`email`, `ai`, `apps`, `activityLog`, `secrets`, `media` and `db` check no permissions: the extension decides who may use them.
 
 On Node 22, Node prints an `ExperimentalWarning` about type stripping at every start. It is harmless; to hide it, start with `NODE_OPTIONS=--disable-warning=ExperimentalWarning`.
 
