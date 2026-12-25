@@ -46,7 +46,7 @@ async function start(env: Record<string, string> = {}, setup: (dir: string) => v
     cleanup: async () => {
       if (child.exitCode === null) child.kill("SIGKILL");
       await exited;
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     },
   };
 }

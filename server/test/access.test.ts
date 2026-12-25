@@ -97,7 +97,7 @@ before(async () => {
 });
 after(async () => {
   await stop();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test("panel levels: view, change, nothing", async () => {

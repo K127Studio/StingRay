@@ -110,7 +110,7 @@ after(async () => {
     await exited;
   }
   if (process.env.SECURITY_TEST_LOG) console.log(log.slice(-3000));
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   console.log("\n=== PENTEST RESULTS ===");
   for (const r of results) console.log(`${r.verdict.padEnd(4)} | ${r.area.padEnd(9)} | ${r.probe} -> ${r.detail}`);
   console.log(`=== ${results.filter((r) => r.verdict === "VULN").length} VULN, ${results.filter((r) => r.verdict === "WARN").length} WARN, ${results.filter((r) => r.verdict === "OK").length} OK ===`);

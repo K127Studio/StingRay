@@ -80,7 +80,7 @@ after(async () => {
     child.kill();
     await exited;
   }
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 const doc = (text: string, bold = false) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text, ...(bold ? { marks: [{ type: "bold" }] } : {}) }] }] });

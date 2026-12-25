@@ -118,7 +118,7 @@ after(async () => {
     child.kill();
     await exited;
   }
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test("a filter on a relation follows changes of the related records", async () => {

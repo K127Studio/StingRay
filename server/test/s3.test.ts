@@ -73,6 +73,6 @@ test("S3 adapter: multipart upload and streamed download", async () => {
   } finally {
     server.close();
     (await import("../src/core/db.js")).db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
