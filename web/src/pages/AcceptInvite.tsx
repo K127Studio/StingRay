@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { navigate } from "../lib/router";
 import { Logo } from "../components/Logo";
 
-/** /admin/accept-invite#token=…: the invited person chooses their password. */
+/** /stingray/accept-invite#token=…: the invited person chooses their password. */
 export function AcceptInvite() {
   const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "");
   const [info, setInfo] = useState<{ email: string; role: string } | null>(null);

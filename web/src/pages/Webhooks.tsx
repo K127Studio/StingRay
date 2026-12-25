@@ -4,6 +4,7 @@ import { Badge, Box, Button, Checkbox, Code, Fieldset, Heading, Input, Paragraph
 import { DataTable, DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { RefreshCw, Send, Webhook } from "lucide-react";
 import { useSchema } from "../App";
+import { useAccess } from "../lib/access";
 import { api } from "../lib/api";
 import { Copyable, Empty, fmtDate, Panel, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
 
@@ -20,13 +21,14 @@ export function WebhooksPage() {
   const [form, setForm] = useState({ name: "", url: "", model: "", events: EVENTS });
   const [detail, setDetail] = useState<any>(null);
   const act = useAction();
+  const edit = useAccess().canEdit("webhooks");
   const toast = useToast();
   const deliveries = useAsync(() => api.post<any[]>("/system/deliveries", { webhookId: selected ?? undefined, limit: 100 }), [selected]);
   const current = hooks?.find((h) => h.id === selected);
 
   return (
     <Box className="flex flex-col gap-6">
-      <TabHeading title="Webhooks" subtitle="Async queue with exponential retry · HMAC-SHA256 signature · inspectable delivery log" buttonLabel="New webhook" onButtonClick={() => setOpen(true)} />
+      <TabHeading title="Webhooks" subtitle="Async queue with exponential retry · HMAC-SHA256 signature · inspectable delivery log" buttonLabel={edit ? "New webhook" : undefined} onButtonClick={() => setOpen(true)} />
       {hooks && hooks.length === 0 ? (
         <Empty icon={Webhook} title="No webhooks">
           Receive a signed POST on every create, update or delete.
@@ -60,7 +62,7 @@ export function WebhooksPage() {
         <Panel
           title={`Configuration · ${current.name}`}
           actions={
-            <Box className="flex gap-2">
+            edit && <Box className="flex gap-2">
               <Button size="sm" variant="secondary" icon={<Send className="h-4 w-4" />} onClick={async () => (await act(() => api.post(`/system/webhooks/${current.id}/test`), "Test event queued")) && setTimeout(deliveries.reload, 1500)}>
                 Test
               </Button>
@@ -77,7 +79,7 @@ export function WebhooksPage() {
           }
         >
           <Box className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-            <Box className="flex flex-col gap-3">
+            <Box className="flex flex-col gap-3" inert={!edit}>
               <Switch checked={current.enabled} onChange={async (v) => (await act(() => api.patch(`/system/webhooks/${current.id}`, { enabled: v }))) && reload()} label="Enabled" />
               <Box className="flex flex-wrap gap-4">
                 {EVENTS.map((e) => (
@@ -89,7 +91,7 @@ export function WebhooksPage() {
                 ))}
               </Box>
             </Box>
-            <Fieldset legend="Signing secret" className="flex flex-col gap-2">
+            {edit && <Fieldset legend="Signing secret" className="flex flex-col gap-2">
               <Box className="flex items-center gap-2">
                 <Box className="min-w-0 flex-1">
                   <Copyable value={current.secret} iconOnly />
@@ -99,7 +101,7 @@ export function WebhooksPage() {
               <Text size="xs" isMuted>
                 Verify: <Code>X-Stingray-Signature = sha256=HMAC(secret, timestamp + "." + body)</Code>
               </Text>
-            </Fieldset>
+            </Fieldset>}
           </Box>
         </Panel>
       )}
@@ -129,7 +131,7 @@ export function WebhooksPage() {
             { key: "attempts", header: "Attempts" },
             { key: "updated_at", header: "Updated", render: (d: any) => fmtDate(d.updated_at) },
           ]}
-          rowActions={(d: any) => (
+          rowActions={!edit ? undefined : (d: any) => (
             <Button size="xs" variant="ghost" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={async (e) => {
               e.stopPropagation();
               (await act(() => api.post(`/system/deliveries/${d.id}/redeliver`), "Redelivery queued")) && setTimeout(deliveries.reload, 1500);
@@ -155,7 +157,7 @@ export function WebhooksPage() {
               <Paragraph size="xs" isMuted>POST {detail.url}</Paragraph>
               <Box>
                 <Heading level={3} size="sm" weight="medium" className="mb-1">Sent payload</Heading>
-                <Code isBlock className="max-h-80">{JSON.stringify(detail.payload, null, 2)}</Code>
+                <Code isBlock className="max-h-80">{detail.payload ? JSON.stringify(detail.payload, null, 2) : "Hidden: your role has no access to all content"}</Code>
               </Box>
               <Box>
                 <Heading level={3} size="sm" weight="medium" className="mb-1">Response</Heading>

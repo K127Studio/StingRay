@@ -1,14 +1,16 @@
 import { Hono, type Context } from "hono";
 import { randomBytes } from "node:crypto";
-import { config } from "../config.js";
+import { PANEL, PANEL_API, publicLink } from "../config.js";
 import { acceptInvite, inviteInfo } from "../core/invites.js";
-import { checkCredentials, issueSession, logout, markLogin, refresh, register, requestPasswordReset, resetPassword, upsertOAuthUser } from "../core/auth.js";
+import { checkCredentials, issueSession, logout, markLogin, refresh, findOAuthUser, requestPasswordReset, resetPassword } from "../core/auth.js";
 import { audit } from "../core/audit.js";
 import { sendEmail } from "../core/email/send.js";
 import { canSendEmail } from "../core/email/store.js";
 import * as twoFactor from "../core/twofactor.js";
 import { loadAppearance } from "../core/appearance.js";
 import { get } from "../core/db.js";
+import { panelOf } from "../core/permissions.js";
+import { openSecret } from "../core/settingsecrets.js";
 import { getSetting } from "../core/system.js";
 import { HttpError } from "../core/types.js";
 import { auditMeta, body, clientIp, type AppEnv } from "./env.js";
@@ -23,8 +25,6 @@ interface OAuthProvider {
   tokenUrl: string;
   userInfoUrl: string;
   scope?: string;
-  /** Where the browser lands afterwards; tokens are appended in the fragment. */
-  redirectUrl?: string;
   enabled?: boolean;
 }
 
@@ -39,8 +39,10 @@ const states = new Map<string, { provider: string; expires: number }>();
 function provider(name: string): OAuthProvider {
   const p = getSetting("auth").oauthProviders?.[name] as OAuthProvider | undefined;
   if (!p || p.enabled === false || !p.clientId) throw new HttpError(404, `OAuth provider "${name}" is not configured`);
-  return { ...OAUTH_PRESETS[name], ...p } as OAuthProvider;
+  return { ...OAUTH_PRESETS[name], ...p, clientSecret: openSecret(p.clientSecret) } as OAuthProvider;
 }
+
+const callbackUrl = (name: string) => publicLink(`${PANEL_API}/auth/oauth/${name}/callback`);
 
 /** Reset and invitation tokens: an address that keeps sending wrong ones is stopped. */
 async function tokenGuarded<T>(c: Context, run: () => T | Promise<T>): Promise<T> {
@@ -55,15 +57,6 @@ async function tokenGuarded<T>(c: Context, run: () => T | Promise<T>): Promise<T
 }
 
 export const authRoutes = new Hono<AppEnv>()
-  .post("/register", async (c) => {
-    if (!getSetting("auth").allowRegistration) throw new HttpError(403, "Registration is disabled");
-    const ip = ipOf(c);
-    assertAllowed([`register:${ip}`, RULES.registerPerIp]);
-    hit([`register:${ip}`, RULES.registerPerIp]);
-    const { email, password } = await body(c);
-    const user = register(String(email ?? "").trim(), String(password ?? ""));
-    return c.json(issueSession(user), 201);
-  })
   .post("/login", async (c) => {
     const { email, password } = await body(c);
     const address = String(email ?? "").trim();
@@ -136,7 +129,7 @@ export const authRoutes = new Hono<AppEnv>()
   .get("/me", (c) => {
     const ctx = c.get("ctx");
     if (ctx.kind === "public") throw new HttpError(401, "Not signed in");
-    return c.json({ kind: ctx.kind, role: ctx.role, user: ctx.user ?? null, apiKey: ctx.apiKey ? { id: ctx.apiKey.id, name: ctx.apiKey.name } : null });
+    return c.json({ kind: ctx.kind, role: ctx.role, user: ctx.user ?? null, apiKey: ctx.apiKey ? { id: ctx.apiKey.id, name: ctx.apiKey.name } : null, panel: ctx.kind === "user" ? panelOf(ctx) : null });
   })
   .post("/forgot-password", async (c) => {
     const { email } = await body(c);
@@ -181,7 +174,7 @@ export const authRoutes = new Hono<AppEnv>()
     states.set(state, { provider: name, expires: Date.now() + 600_000 });
     const url = new URL(p.authorizeUrl);
     url.searchParams.set("client_id", p.clientId);
-    url.searchParams.set("redirect_uri", `${config.publicUrl}/auth/oauth/${name}/callback`);
+    url.searchParams.set("redirect_uri", callbackUrl(name));
     url.searchParams.set("response_type", "code");
     url.searchParams.set("scope", p.scope ?? "");
     url.searchParams.set("state", state);
@@ -199,7 +192,7 @@ export const authRoutes = new Hono<AppEnv>()
       body: new URLSearchParams({
         grant_type: "authorization_code",
         code: c.req.query("code") ?? "",
-        redirect_uri: `${config.publicUrl}/auth/oauth/${name}/callback`,
+        redirect_uri: callbackUrl(name),
         client_id: p.clientId,
         client_secret: p.clientSecret,
       }),
@@ -207,15 +200,17 @@ export const authRoutes = new Hono<AppEnv>()
     const tokenJson: any = await tokenRes.json().catch(() => ({}));
     if (!tokenJson.access_token) throw new HttpError(502, "OAuth token exchange failed");
     const info: any = await (await fetch(p.userInfoUrl, { headers: { authorization: `Bearer ${tokenJson.access_token}`, accept: "application/json", "user-agent": "Stingray" } })).json();
-    let email: string | undefined = info.email;
-    if (!email && name === "github") {
+    // Only an email the provider vouches for may open an account. GitHub lists which ones are verified.
+    let email: string | null = info.email && (info.email_verified === true || info.email_verified === "true") ? info.email : null;
+    if (name === "github") {
       const emails: any[] = await (await fetch("https://api.github.com/user/emails", { headers: { authorization: `Bearer ${tokenJson.access_token}`, "user-agent": "Stingray" } })).json();
-      email = emails.find((e) => e.primary && e.verified)?.email;
+      email = (Array.isArray(emails) && emails.find((e) => e.primary && e.verified)?.email) || null;
     }
-    if (!email) throw new HttpError(400, "The provider did not return an email");
-    const user = upsertOAuthUser(name, String(info.id ?? info.sub), email);
+    const providerId = info.id ?? info.sub;
+    if (!providerId) throw new HttpError(502, "The provider did not say who signed in");
+    const user = findOAuthUser(name, String(providerId), email);
     const meta = auditMeta(c, { id: user.id, email: user.email, role: user.role });
-    const target = new URL(p.redirectUrl || `${config.publicUrl}/admin/`);
+    const target = new URL(publicLink(`${PANEL}/`));
     const step = await twoFactor.gate(user, meta);
     if (step) {
       // The second step happens on the login page: only the challenge travels in the fragment, no tokens.
@@ -232,7 +227,7 @@ export const authRoutes = new Hono<AppEnv>()
   .get("/appearance", (c) => c.json(loadAppearance()))
   .get("/providers", (c) => {
     const providers = getSetting("auth").oauthProviders ?? {};
-    return c.json({ providers: Object.entries(providers).filter(([, p]: any) => p.enabled !== false && p.clientId).map(([n]) => n), registration: !!getSetting("auth").allowRegistration });
+    return c.json({ providers: Object.entries(providers).filter(([, p]: any) => p.enabled !== false && p.clientId).map(([n]) => n) });
   });
 
 function signedIn(c: Context<AppEnv>) {

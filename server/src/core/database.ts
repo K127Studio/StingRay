@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "../config.js";
 import { get } from "./db.js";
+import { openSecret, sealSecret } from "./settingsecrets.js";
 import { getSetting, setSetting } from "./system.js";
 import { HttpError } from "./types.js";
 
@@ -57,7 +58,11 @@ export const DEFAULT_DATABASE: DatabaseSettings = {
 
 const MASK = "••••••••";
 
-const load = (): DatabaseSettings => ({ ...DEFAULT_DATABASE, ...(getSetting<Partial<DatabaseSettings>>("database") ?? {}) });
+/** Decrypted: the password, and the URL that may hold one. */
+const load = (): DatabaseSettings => {
+  const s = { ...DEFAULT_DATABASE, ...(getSetting<Partial<DatabaseSettings>>("database") ?? {}) };
+  return { ...s, password: openSecret(s.password), url: openSecret(s.url) };
+};
 
 /** Hides the password and the password inside the URL. */
 export function maskDatabase(s: DatabaseSettings = load()) {
@@ -109,7 +114,7 @@ function validate(s: DatabaseSettings) {
 export function saveDatabase(input: Partial<DatabaseSettings> & { clearPassword?: boolean }) {
   const next = merge(input);
   validate(next);
-  setSetting("database", next);
+  setSetting("database", { ...next, password: sealSecret(next.password), url: sealSecret(next.url) });
   return maskDatabase(next);
 }
 

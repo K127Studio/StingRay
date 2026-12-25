@@ -4,12 +4,13 @@ import { Badge, Box, Button, Card, CardContent, Code, Del, Fieldset, Heading, Im
 import { Accordion, DataTable, DeleteButton, FilterButton, ListToolbar, Modal, ModalBody, ModalFooter, ModalHeader, Pagination, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
 import { ArchiveRestore, CalendarClock, Check, Download, Eye, History, Languages, Lock, MessageSquare, Plus, RotateCcw, Search, Send, Table2, Trash2, Undo2, Upload } from "lucide-react";
 import { useSchema } from "../App";
-import { api, download, session, type FieldCondition, type FieldDef, type ModelDef } from "../lib/api";
+import { api, apiUrl, download, session, type FieldCondition, type FieldDef, type ModelAccess, type ModelDef } from "../lib/api";
+import { useAccess } from "../lib/access";
 import { RichTextEditor } from "../components/RichTextEditor";
 import { CodeArea, Empty, FileButton, fmtDate, JsonField, Loading, useAction, useAsync, useToast, preview } from "../lib/ui";
 
 export function ContentIndex() {
-  const { models } = useSchema();
+  const models = useSchema().models.filter((m) => m.access?.read);
   return (
     <Box className="flex flex-col gap-6">
       <TabHeading title="Content" subtitle="Browse, filter, create and edit the records of every table" />
@@ -114,8 +115,23 @@ function StatusBadge({ row }: { row: any }) {
 
 const labelField = (m: ModelDef) => m.fields.find((f) => ["string", "text"].includes(f.type) && f.type !== ("virtual" as any))?.name ?? m.primaryKey;
 
-export function ContentPage({ model: name }: { model: string }) {
+const FULL: ModelAccess = { read: true, create: true, update: true, delete: true, whole: true, hidden: [], readonly: [] };
+
+/** The models as this person sees them: without the fields their role hides. */
+function useContentModels() {
   const { models } = useSchema();
+  return useMemo(
+    () =>
+      models.map((m) => {
+        const hidden = m.access?.hidden ?? [];
+        return hidden.length ? { ...m, fields: m.fields.filter((f) => !hidden.includes(f.name)), relations: m.relations.filter((r) => !r.foreignKey || !hidden.includes(r.foreignKey)) } : m;
+      }),
+    [models],
+  );
+}
+
+export function ContentPage({ model: name }: { model: string }) {
+  const models = useContentModels();
   const model = models.find((m) => m.name === name);
   const [page, setPage] = useState(0);
   // Rows per page is a preference of whoever uses the admin, kept in this browser, separate from API defaults.
@@ -183,7 +199,7 @@ export function ContentPage({ model: name }: { model: string }) {
   useEffect(() => {
     if (model?.singleton && data && singletonOpened !== name && !trash) {
       setSingletonOpened(name);
-      setEditing(data.data?.[0] ?? {});
+      if (data.data?.[0] || model.access?.create) setEditing(data.data?.[0] ?? {});
     }
   }, [data, model?.singleton, name]);
 
@@ -197,9 +213,10 @@ export function ContentPage({ model: name }: { model: string }) {
   }, [data, cursorMode, page]);
 
   if (!model) return <Text as="div" isMuted>Model not found.</Text>;
+  const may = model.access ?? FULL;
 
   const visible = [
-    ...model.fields.filter((f) => f.type !== "json" && f.type !== "component" && f.type !== "text").slice(0, 6),
+    ...model.fields.filter((f) => !["json", "component", "text", "password"].includes(f.type)).slice(0, 6),
     ...model.relations.filter((r) => r.type === "belongsTo").slice(0, 2).map((r) => ({ name: r.foreignKey!, type: "integer" }) as FieldDef),
   ];
   const columns = [
@@ -234,16 +251,22 @@ export function ContentPage({ model: name }: { model: string }) {
   return (
     <Box className="flex flex-col gap-5">
       <TabHeading title={model.name} subtitle={`${countLabel}${trash ? " in trash" : ""}${cursorMode ? " · cursor pagination" : ""} · POST /api/${model.name}/query${data?.meta?.cached ? " · from cache" : ""}`}>
-        <Button variant="secondary" size="sm" icon={<Upload className="h-4 w-4" />} onClick={() => setImporting(true)}>
-          Import
-        </Button>
-        <Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={() => act(() => download(`/system/data/${name}/export?format=csv`, `${name}.csv`))}>
-          CSV
-        </Button>
-        <Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={() => act(() => download(`/system/data/${name}/export?format=json`, `${name}.json`))}>
-          JSON
-        </Button>
-        {!trash && !(model.singleton && (data?.data?.length ?? 0) > 0) && (
+        {may.create && (
+          <Button variant="secondary" size="sm" icon={<Upload className="h-4 w-4" />} onClick={() => setImporting(true)}>
+            Import
+          </Button>
+        )}
+        {may.whole && (
+          <>
+            <Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={() => act(() => download(`/system/data/${name}/export?format=csv`, `${name}.csv`))}>
+              CSV
+            </Button>
+            <Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={() => act(() => download(`/system/data/${name}/export?format=json`, `${name}.json`))}>
+              JSON
+            </Button>
+          </>
+        )}
+        {may.create && !trash && !(model.singleton && (data?.data?.length ?? 0) > 0) && (
           <Button size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => setEditing({})}>
             New
           </Button>
@@ -269,7 +292,7 @@ export function ContentPage({ model: name }: { model: string }) {
           </Box>
         )}
         <FilterButton size="sm" variant={showFilter ? "accent" : "outline"} label="Advanced filter" aria-expanded={showFilter} onClick={() => setShowFilter((s) => !s)} />
-        {model.softDelete && <Switch size="sm" checked={trash} onChange={setTrash} label="Trash" />}
+        {model.softDelete && may.whole && <Switch size="sm" checked={trash} onChange={setTrash} label="Trash" />}
         {selected.length > 0 && !trash && (
           <DeleteButton
             title="Bulk delete"
@@ -301,7 +324,7 @@ export function ContentPage({ model: name }: { model: string }) {
         keyExtractor={(r: any) => String(r[pk])}
         isLoading={loading && !data}
         density="compact"
-        selectedIds={trash ? undefined : selected}
+        selectedIds={trash || !may.delete ? undefined : selected}
         onSelectionChange={setSelected}
         sortKey={sort.key}
         sortDirection={sort.dir}
@@ -309,7 +332,7 @@ export function ContentPage({ model: name }: { model: string }) {
         onRowClick={(r: any) => !trash && setEditing(r)}
         emptyState={trash ? "Trash is empty." : "No records."}
         rowActions={
-          trash
+          trash && (may.update || may.delete)
             ? (r: any) => (
                 <Box className="flex gap-1">
                   <Button size="xs" variant="ghost" icon={<ArchiveRestore className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.post(`/system/trash/${name}/${r[pk]}/restore`), "Restored")) && reload()}>
@@ -367,8 +390,8 @@ export function ContentPage({ model: name }: { model: string }) {
 /* ------------------------------------------------------------------ record editor */
 
 function useOptions(target?: string) {
-  const { models } = useSchema();
-  const tm = models.find((m) => m.name === target);
+  const models = useContentModels();
+  const tm = models.find((m) => m.name === target && m.access?.read !== false);
   const { data } = useAsync(
     () => (tm ? api.post(`/api/${tm.name}/query`, { limit: 500, select: [...new Set([tm.primaryKey, labelField(tm)])], orderBy: { [tm.primaryKey]: "asc" } }) : Promise.resolve(null)),
     [target],
@@ -413,7 +436,7 @@ function MediaSelect({ label, value, onChange }: { label: string; value: any; on
   ];
   return (
     <Box className="flex items-end gap-3">
-      {current?.mime?.startsWith("image/") && <Image src={`${current.url}?w=96&h=96&fit=cover&format=webp`} alt={current.alt ?? ""} roundness="control" className="h-11 w-11 shrink-0 border border-border" />}
+      {current?.mime?.startsWith("image/") && <Image src={`${apiUrl(current.url)}?w=96&h=96&fit=cover&format=webp`} alt={current.alt ?? ""} roundness="control" className="h-11 w-11 shrink-0 border border-border" />}
       {(folders?.length ?? 0) > 0 && (
         <Box className="w-40 shrink-0">
           <Select label="Folder" value={shownFolder} onChange={setFolder} options={folderOptions} />
@@ -437,7 +460,7 @@ function MediaSelect({ label, value, onChange }: { label: string; value: any; on
   );
 }
 
-function FieldInput({ f, value, onChange }: { f: FieldDef; value: any; onChange: (v: any) => void }) {
+function FieldInput({ f, value, onChange, isNew }: { f: FieldDef; value: any; onChange: (v: any) => void; isNew?: boolean }) {
   const label = `${f.name}${f.required ? " *" : ""}`;
   switch (f.type) {
     case "boolean":
@@ -466,6 +489,8 @@ function FieldInput({ f, value, onChange }: { f: FieldDef; value: any; onChange:
       );
     case "virtual":
       return <Input label={`${f.name} (computed)`} value={preview(value, 200)} disabled />;
+    case "password":
+      return <Input type="password" autoComplete="new-password" label={label} value={value ?? ""} onChange={onChange} placeholder={isNew ? "" : "Leave empty to keep the current one"} description="Stored as a hash, never shown again" />;
     default:
       return <Input label={label} value={value ?? ""} onChange={onChange} />;
   }
@@ -484,10 +509,14 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
   const [busy, setBusy] = useState<string | null>(null);
   const [scheduling, setScheduling] = useState(false);
   const [requesting, setRequesting] = useState(false);
-  const m2m = model.relations.filter((r) => r.type === "manyToMany");
   const { models } = useSchema();
+  const mayRead = (name?: string) => models.find((x) => x.name === name)?.access?.read !== false;
+  const m2m = model.relations.filter((r) => r.type === "manyToMany" && mayRead(r.target));
   const pkOf = (name?: string) => models.find((x) => x.name === name)?.primaryKey ?? "id";
-  const lock = useRecordLock(model.name, isNew ? undefined : id);
+  const may = model.access ?? FULL;
+  const canComment = ["write", "custom"].includes(useAccess().level("content"));
+  const viewOnly = isNew ? !may.create : !may.update;
+  const lock = useRecordLock(model.name, isNew || viewOnly ? undefined : id);
   const blocked = !isNew && lock.state === "held-by-other";
 
   const load = async () => {
@@ -520,9 +549,9 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
 
   const payload = () => {
     const out: Record<string, any> = {};
-    for (const f of model.fields) if (f.type !== "virtual" && f.name in values && (shown(f) || values[f.name] === null)) out[f.name] = values[f.name];
+    for (const f of model.fields) if (f.type !== "virtual" && !may.readonly.includes(f.name) && f.name in values && (shown(f) || values[f.name] === null)) out[f.name] = values[f.name];
     for (const r of model.relations) {
-      if (r.type === "belongsTo" && r.foreignKey! in values) out[r.foreignKey!] = values[r.foreignKey!];
+      if (r.type === "belongsTo" && r.foreignKey! in values && !may.readonly.includes(r.foreignKey!)) out[r.foreignKey!] = values[r.foreignKey!];
       if (r.type === "manyToMany" && r.name in values) out[r.name] = values[r.name];
       if (r.type === "morphTo" && values[`${r.name}_type`]) out[r.name] = { type: values[`${r.name}_type`], id: values[`${r.name}_id`] };
     }
@@ -601,6 +630,7 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
           <Loading />
         ) : (
           <Box className="flex flex-col gap-3">
+            {viewOnly && <FormNote>You can view this record, not change it.</FormNote>}
             {blocked && (
               <FormNote tone="warning" className="flex flex-wrap items-center gap-3 text-warning">
                 <Lock className="h-4 w-4 shrink-0" />
@@ -617,17 +647,17 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
               <FormNote className="flex flex-wrap items-center gap-3">
                 <CalendarClock className="h-4 w-4 shrink-0" />
                 <Text className="flex-1">Goes live {fmtDate(row._publish_at)}{pending || status !== "published" ? ", with the changes saved by then" : ""}.</Text>
-                <Button size="xs" variant="secondary" isLoading={busy === "unschedule"} onClick={() => run("unschedule", () => api.del(`/api/${model.name}/${id}/schedule`), "Schedule cancelled", false).then((r) => r && load())}>
+                {!viewOnly && <Button size="xs" variant="secondary" isLoading={busy === "unschedule"} onClick={() => run("unschedule", () => api.del(`/api/${model.name}/${id}/schedule`), "Schedule cancelled", false).then((r) => r && load())}>
                   Cancel schedule
-                </Button>
+                </Button>}
               </FormNote>
             )}
             {model.drafts && !isNew && status === "published" && pending && (
               <FormNote tone="warning" className="flex flex-wrap items-center gap-3">
-                <Text className="flex-1">{row._draft.__review ? "These changes are waiting for review." : "You are editing unpublished changes. The live version stays as it is until you publish."}</Text>
-                <Button size="xs" variant="secondary" icon={<Undo2 className="h-3.5 w-3.5" />} isLoading={busy === "discard"} onClick={() => run("discard", () => api.del(`/api/${model.name}/${id}/draft`), "Changes discarded", false).then((r) => r && load())}>
+                <Text className="flex-1">{row._draft.__review ? "These changes are waiting for review." : viewOnly ? "This record has unpublished changes, shown here. The live version is the published one." : "You are editing unpublished changes. The live version stays as it is until you publish."}</Text>
+                {!viewOnly && <Button size="xs" variant="secondary" icon={<Undo2 className="h-3.5 w-3.5" />} isLoading={busy === "discard"} onClick={() => run("discard", () => api.del(`/api/${model.name}/${id}/draft`), "Changes discarded", false).then((r) => r && load())}>
                   Discard changes
-                </Button>
+                </Button>}
               </FormNote>
             )}
             <Tabs defaultValue="data" variant="enclosed">
@@ -645,7 +675,7 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
                     Comments
                   </TabsTrigger>
                 )}
-                {!isNew && model.revisions && (
+                {!isNew && model.revisions && may.whole && (
                   <TabsTrigger value="history">
                     <History className="h-3.5 w-3.5" />
                     History
@@ -653,14 +683,16 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
                 )}
               </TabsList>
               <TabsContent value="data" keepMounted>
-                <Box className="grid gap-4 md:grid-cols-2">
+                <Box className="grid gap-4 md:grid-cols-2" inert={viewOnly}>
                   {isNew && model.primaryKeyType === "TEXT" && <Input label={`${pk} (empty = UUID)`} value={values[pk] ?? ""} onChange={(v) => set(pk, v)} />}
                   {model.fields
                     .filter((f) => !(isNew && f.type === "virtual") && shown(f))
                     .map((f) => (
-                      <FieldInput key={f.name} f={f} value={values[f.name]} onChange={(v) => set(f.name, v)} />
+                      <Box key={f.name} className={may.readonly.includes(f.name) ? "contents [&>*]:opacity-60" : "contents"} inert={may.readonly.includes(f.name)}>
+                        <FieldInput f={f} isNew={isNew} value={values[f.name]} onChange={(v) => set(f.name, v)} />
+                      </Box>
                     ))}
-                  {model.relations.map((r) =>
+                  {model.relations.filter((r) => r.type === "morphTo" || (mayRead(r.target) && !may.readonly.includes(r.foreignKey ?? ""))).map((r) =>
                     r.type === "belongsTo" ? (
                       <RelationSelect key={r.name} label={`${r.name} → ${r.target}${r.required ? " *" : ""}`} target={r.target!} value={values[r.foreignKey!]} onChange={(v) => set(r.foreignKey!, v)} />
                     ) : r.type === "manyToMany" ? (
@@ -676,17 +708,17 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
               </TabsContent>
               {model.i18n.enabled && !isNew && (
                 <TabsContent value="i18n">
-                  <Translations model={model} id={id} row={row} disabled={blocked} onSaved={refreshRow} />
+                  <Translations model={model} id={id} row={row} disabled={blocked || viewOnly} onSaved={refreshRow} />
                 </TabsContent>
               )}
               {!isNew && (
                 <TabsContent value="comments">
-                  <Comments model={model.name} id={id} />
+                  <Comments model={model.name} id={id} viewOnly={!canComment} />
                 </TabsContent>
               )}
               {!isNew && (
                 <TabsContent value="history">
-                  <Revisions model={model} id={id} current={values} onRolledBack={onSaved} />
+                  <Revisions model={model} id={id} current={values} viewOnly={viewOnly} onRolledBack={onSaved} />
                 </TabsContent>
               )}
             </Tabs>
@@ -695,7 +727,7 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
       </ModalBody>
       <ModalFooter className="flex-wrap">
         <Box className="mr-auto flex gap-2">
-          {!isNew && !model.singleton && (
+          {!isNew && !model.singleton && may.delete && (
             <DeleteButton
               title="Delete this record?"
               question={model.softDelete ? "The record is moved to the trash and can be restored." : "Deletion is permanent (a snapshot stays in the history)."}
@@ -706,16 +738,16 @@ function RecordModal({ model, record, onClose, onSaved }: { model: ModelDef; rec
               Delete
             </DeleteButton>
           )}
-          {model.drafts && (
+          {model.drafts && !viewOnly && may.whole && (
             <Button variant="ghost" icon={<Eye className="h-4 w-4" />} onClick={preview} isLoading={busy === "preview"} disabled={blocked || !loaded}>
               Preview
             </Button>
           )}
         </Box>
         <Button variant="secondary" onClick={onClose}>
-          {model.drafts ? "Close" : "Cancel"}
+          {model.drafts || viewOnly ? "Close" : "Cancel"}
         </Button>
-        {!model.drafts ? (
+        {viewOnly ? null : !model.drafts ? (
           <Button onClick={save} isLoading={busy === "save"} disabled={blocked || !loaded}>
             {isNew ? "Create" : "Save"}
           </Button>
@@ -786,7 +818,7 @@ function useRecordLock(model: string, id: any) {
     const release = () => {
       const s = session.get();
       // keepalive: the release still goes out while the tab is closing or navigating away.
-      fetch(`${location.origin}/system/locks/${model}/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true, headers: s ? { authorization: `Bearer ${s.accessToken}` } : {} }).catch(() => {});
+      fetch(apiUrl(`/system/locks/${model}/${encodeURIComponent(id)}`), { method: "DELETE", keepalive: true, headers: s ? { authorization: `Bearer ${s.accessToken}` } : {} }).catch(() => {});
     };
     window.addEventListener("pagehide", release);
     return () => {
@@ -844,7 +876,7 @@ function RequestChangesModal({ onClose, onSend }: { onClose: () => void; onSend:
   );
 }
 
-function Comments({ model, id }: { model: string; id: any }) {
+function Comments({ model, id, viewOnly }: { model: string; id: any; viewOnly: boolean }) {
   const { data, reload } = useAsync(() => api.get<any[]>(`/system/comments/${model}/${encodeURIComponent(id)}`), [id]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -866,10 +898,10 @@ function Comments({ model, id }: { model: string; id: any }) {
               )}
               <Time dateTime={c.created_at}>{fmtDate(c.created_at)}</Time>
               <Text className="ml-auto flex gap-1">
-                <Button size="xs" variant="ghost" onClick={async () => (await act(() => api.patch(`/system/comments/${c.id}`, { resolved: !c.resolved }))) && reload()}>
+                {!viewOnly && <Button size="xs" variant="ghost" onClick={async () => (await act(() => api.patch(`/system/comments/${c.id}`, { resolved: !c.resolved }))) && reload()}>
                   {c.resolved ? "Reopen" : "Resolve"}
-                </Button>
-                {c.author === me && (
+                </Button>}
+                {c.author === me && !viewOnly && (
                   <DeleteButton question="Delete this comment?" buttonProps={{ size: "xs", "aria-label": "Delete comment", icon: <Trash2 className="h-3.5 w-3.5" /> }} onDelete={() => api.del(`/system/comments/${c.id}`)} onDeleted={reload} />
                 )}
               </Text>
@@ -878,7 +910,7 @@ function Comments({ model, id }: { model: string; id: any }) {
           </Card>
         ))
       )}
-      <Box className="flex flex-col gap-2">
+      <Box className={viewOnly ? "hidden" : "flex flex-col gap-2"}>
         <Textarea rows={3} label="Add a comment" value={text} onChange={setText} placeholder="Notes for other editors…" />
         <Box>
           <Button
@@ -951,7 +983,7 @@ function Translations({ model, id, row, disabled, onSaved }: { model: ModelDef; 
   );
 }
 
-function Revisions({ model, id, current, onRolledBack }: { model: ModelDef; id: any; current: Record<string, any>; onRolledBack: () => void }) {
+function Revisions({ model, id, current, viewOnly, onRolledBack }: { model: ModelDef; id: any; current: Record<string, any>; viewOnly: boolean; onRolledBack: () => void }) {
   const { data } = useAsync(() => api.get(`/system/revisions/${model.name}/${id}`), [id]);
   const [open, setOpen] = useState<number | null>(null);
   const act = useAction();
@@ -961,7 +993,7 @@ function Revisions({ model, id, current, onRolledBack }: { model: ModelDef; id: 
     <Box className="flex flex-col gap-2">
       {data.map((rev: any) => {
         const snap = rev.snapshot ?? {};
-        const keys = [...new Set([...Object.keys(snap), ...Object.keys(current)])].filter((k) => !["updated_at", "created_at", "_locale"].includes(k) && !model.fields.some((f) => f.name === k && f.type === "virtual") && typeof current[k] !== "object");
+        const keys = [...new Set([...Object.keys(snap), ...Object.keys(current)])].filter((k) => !["updated_at", "created_at", "_locale"].includes(k) && !model.fields.some((f) => f.name === k && (f.type === "virtual" || f.type === "password")) && typeof current[k] !== "object");
         const changed = keys.filter((k) => JSON.stringify(snap[k] ?? null) !== JSON.stringify(current[k] ?? null));
         return (
           <Accordion
@@ -1003,7 +1035,7 @@ function Revisions({ model, id, current, onRolledBack }: { model: ModelDef; id: 
                     </TableBody>
                   </Table>
                 )}
-                {rev.snapshot && (
+                {rev.snapshot && !viewOnly && (
                   <Box className="mt-3">
                     <Button size="xs" variant="secondary" icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={async () => (await act(() => api.post(`/system/revisions/${rev.id}/rollback`), "Rolled back")) && onRolledBack()}>
                       Roll back to this version

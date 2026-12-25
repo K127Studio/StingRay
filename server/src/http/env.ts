@@ -4,7 +4,6 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import { config } from "../config.js";
 import { clientAddress } from "./ip.js";
 import { resolveContext } from "../core/auth.js";
-import { isAdmin } from "../core/permissions.js";
 import { replyStore, requestStore, safeHeaders, type RequestInfo } from "../core/requestinfo.js";
 import { checkRateLimit } from "../core/ratelimit.js";
 import { HttpError, type RequestContext } from "../core/types.js";
@@ -79,12 +78,6 @@ export const rateLimit: MiddlewareHandler<AppEnv> = async (c, next) => {
       throw new HttpError(429, "Too many requests");
     }
   }
-  await next();
-};
-
-export const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const ctx = c.get("ctx");
-  if (!isAdmin(ctx)) throw new HttpError(ctx.kind === "public" ? 401 : 403, "Admin access required");
   await next();
 };
 

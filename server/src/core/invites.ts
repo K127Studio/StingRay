@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { config } from "../config.js";
+import { PANEL, publicLink } from "../config.js";
 import { hashPassword, sha256 } from "./auth.js";
 import { get, run, now } from "./db.js";
 import { sendEmail } from "./email/send.js";
 import { canSendEmail } from "./email/store.js";
+import { assertCanAssign, assertCanManage } from "./permissions.js";
 import { HttpError, type RequestContext } from "./types.js";
 
 /**
- * Invitations: the admin enters an email and a role; Stingray creates the user without a password
+ * Invitations: an administrator enters an email and a role; Stingray creates the user without a password
  * and sends a link (valid 7 days) where they choose one. Without email configured the admin gets the
  * link to pass on. The token is stored hashed, like password resets.
  */
@@ -16,7 +17,7 @@ const INVITE_TTL_MS = 7 * 24 * 3600_000;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function inviteLink(token: string) {
-  return `${config.publicUrl.replace(/\/$/, "")}/admin/accept-invite#token=${encodeURIComponent(token)}`;
+  return publicLink(`${PANEL}/accept-invite#token=${encodeURIComponent(token)}`);
 }
 
 async function deliver(email: string, role: string, invitedBy: string, token: string) {
@@ -26,7 +27,7 @@ async function deliver(email: string, role: string, invitedBy: string, token: st
     await sendEmail({
       to: email,
       subject: "You are invited to Stingray",
-      body: `${invitedBy} invited you to the Stingray admin as ${role}.\n\nChoose your password here (the link is valid for 7 days):\n${link}\n\nIf you were not expecting this, ignore this email.`,
+      body: `${invitedBy} invited you to the Stingray panel as ${role}.\n\nChoose your password here (the link is valid for 7 days):\n${link}\n\nIf you were not expecting this, ignore this email.`,
     });
     return { link, emailed: true };
   } catch (error) {
@@ -43,8 +44,8 @@ function newToken(userId: number) {
 export async function inviteUser(ctx: RequestContext, input: { email?: string; role?: string }) {
   const email = String(input.email ?? "").trim().toLowerCase();
   if (!EMAIL.test(email)) throw new HttpError(400, "A valid email is required");
-  const role = String(input.role ?? "authenticated");
-  if (!get(`SELECT 1 FROM _sr_roles WHERE name = ?`, [role])) throw new HttpError(400, `Unknown role: ${role}`);
+  const role = String(input.role ?? "");
+  assertCanAssign(ctx, role);
   if (get(`SELECT 1 FROM _sr_users WHERE email = ?`, [email])) throw new HttpError(409, "A user with this email already exists");
   const res = run(`INSERT INTO _sr_users (email, role, provider, created_at) VALUES (?, ?, 'local', ?)`, [email, role, now()]);
   const id = Number(res.lastInsertRowid);
@@ -56,6 +57,7 @@ export async function inviteUser(ctx: RequestContext, input: { email?: string; r
 export async function resendInvite(ctx: RequestContext, userId: number) {
   const user = get<{ email: string; role: string; password_hash: string | null; invited_at: string | null }>(`SELECT email, role, password_hash, invited_at FROM _sr_users WHERE id = ?`, [userId]);
   if (!user) throw new HttpError(404, "User not found");
+  assertCanManage(ctx, user.role);
   if (user.password_hash) throw new HttpError(409, "This user already has a password");
   const sent = await deliver(user.email, user.role, ctx.user?.email ?? "An administrator", newToken(userId));
   return { id: userId, email: user.email, ...sent };

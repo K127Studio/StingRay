@@ -1,4 +1,5 @@
 import { all, db, get, run, now } from "./db.js";
+import { isAdmin } from "./permissions.js";
 import { HttpError, type RequestContext } from "./types.js";
 
 /**
@@ -96,6 +97,13 @@ export function addComment(ctx: RequestContext, model: string, id: string | numb
   return get(`SELECT * FROM _sr_comments WHERE id = ?`, [Number(res.lastInsertRowid)]);
 }
 
+/** The model a comment is on, to check who may touch it. */
+export function commentTarget(id: number) {
+  const row = get<{ model: string; record_id: string }>(`SELECT model, record_id FROM _sr_comments WHERE id = ?`, [id]);
+  if (!row) throw new HttpError(404, "Comment not found");
+  return row;
+}
+
 export function resolveComment(id: number, resolved: boolean) {
   run(`UPDATE _sr_comments SET resolved = ? WHERE id = ?`, [resolved ? 1 : 0, id]);
 }
@@ -103,6 +111,6 @@ export function resolveComment(id: number, resolved: boolean) {
 export function deleteComment(ctx: RequestContext, id: number) {
   const row = get<{ user_id: number | null }>(`SELECT user_id FROM _sr_comments WHERE id = ?`, [id]);
   if (!row) throw new HttpError(404, "Comment not found");
-  if (ctx.role !== "admin" && row.user_id !== ctx.user?.id) throw new HttpError(403, "Only the author or an admin can delete a comment");
+  if (!isAdmin(ctx) && row.user_id !== ctx.user?.id) throw new HttpError(403, "Only the author or an admin can delete a comment");
   run(`DELETE FROM _sr_comments WHERE id = ?`, [id]);
 }

@@ -1,8 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { AdminShell, LoginForm } from "@dem-ui/core/ui";
-import { Badge, Box, Button, Text } from "@dem-ui/core/base";
-import { Blocks, Boxes, ClipboardCheck, Code2, Database, FileClock, Gauge, Image as ImageIcon, KeyRound, LogOut, Settings, ShieldCheck, Table2, Webhook, Workflow } from "lucide-react";
+import { AdminShell, FormNote, LoginForm } from "@dem-ui/core/ui";
+import { Badge, Box, Button, Heading, Paragraph, Text } from "@dem-ui/core/base";
+import { Blocks, Boxes, ClipboardCheck, Code2, Database, FileClock, Gauge, Image as ImageIcon, KeyRound, Lock, LogOut, Settings, ShieldCheck, Table2, Webhook, Workflow } from "lucide-react";
 import { api, session, type ComponentDef, type ModelDef, type PaginationSettings, type Session } from "./lib/api";
+import { AccessProvider, type PanelLevels, type Section } from "./lib/access";
+import { Empty, Loading } from "./lib/ui";
 import { match, navigate, usePath } from "./lib/router";
 import { Logo } from "./components/Logo";
 import { FacingLogo, MantaOverlay } from "./components/Manta";
@@ -50,10 +52,6 @@ function useSession() {
 
 function Login() {
   const [step, setStep] = useState<TwoFactorStepData | null>(null);
-  const finish = (s: Session) => {
-    if (s.user.role !== "admin") throw new Error("This account is not an administrator.");
-    session.set(s);
-  };
   // OAuth redirects land here with tokens, or a two-factor step, in the fragment.
   useEffect(() => {
     const h = new URLSearchParams(window.location.hash.slice(1));
@@ -72,37 +70,51 @@ function Login() {
       api.get("/auth/me").then((me) => session.set({ accessToken: at, refreshToken: rt, user: me.user }));
     }
   }, []);
-  if (step) return <TwoFactorStep step={step} logo={<Logo />} onCancel={() => setStep(null)} onSession={(s) => finish(s)} />;
+  if (step) return <TwoFactorStep step={step} logo={<Logo />} onCancel={() => setStep(null)} onSession={(s) => session.set(s)} />;
   return (
     <LoginForm
       logo={<Logo />}
-      title="Admin panel"
-      subtitle="Sign in with an administrator account."
+      title="Stingray"
+      subtitle="Sign in to manage data, APIs and settings."
       onSubmit={async ({ email, password }) => {
         const res = await api.post<any>("/auth/login", { email, password });
         if (res.twoFactorRequired) return setStep(res);
-        finish(res);
+        session.set(res);
       }}
     />
   );
 }
 
-const routes: [string, (p: Record<string, string>) => ReactNode][] = [
+function Blocked({ title, text, children }: { title: string; text: string; children: ReactNode }) {
+  return (
+    <Box as="main" className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 p-6 text-center">
+      <Logo />
+      <Heading level={1} size="xl" className="text-foreground">
+        {title}
+      </Heading>
+      <Paragraph isMuted>{text}</Paragraph>
+      <Box className="flex gap-2">{children}</Box>
+    </Box>
+  );
+}
+
+/** Address, page, and the section it belongs to (none = open to everyone in the panel). */
+const routes: [string, (p: Record<string, string>) => ReactNode, Section?][] = [
   ["/", () => <Dashboard />],
-  ["/schema", () => <SchemaPage />],
-  ["/schema/:model", (p) => <SchemaPage selected={p.model} />],
-  ["/content", () => <ContentIndex />],
-  ["/content/:model", (p) => <ContentPage key={p.model} model={p.model} />],
-  ["/access", () => <AccessPage />],
-  ["/api-keys", () => <ApiKeysPage />],
-  ["/webhooks", () => <WebhooksPage />],
-  ["/media", () => <MediaPage />],
-  ["/automations", () => <AutomationsPage />],
-  ["/apps", () => <AppsPage />],
-  ["/apps/:id", (p) => <AppPage key={p.id} id={p.id} />],
-  ["/review", () => <ReviewPage />],
+  ["/schema", () => <SchemaPage />, "schema"],
+  ["/schema/:model", (p) => <SchemaPage selected={p.model} />, "schema"],
+  ["/content", () => <ContentIndex />, "content"],
+  ["/content/:model", (p) => <ContentPage key={p.model} model={p.model} />, "content"],
+  ["/access", () => <AccessPage />, "users"],
+  ["/api-keys", () => <ApiKeysPage />, "apiKeys"],
+  ["/webhooks", () => <WebhooksPage />, "webhooks"],
+  ["/media", () => <MediaPage />, "media"],
+  ["/automations", () => <AutomationsPage />, "automations"],
+  ["/apps", () => <AppsPage />, "apps"],
+  ["/apps/:id", (p) => <AppPage key={p.id} id={p.id} />, "apps"],
+  ["/review", () => <ReviewPage />, "content"],
   ["/explorer", () => <ExplorerPage />],
-  ["/migrations", () => <MigrationsPage />],
+  ["/migrations", () => <MigrationsPage />, "schema"],
   ["/settings", () => <SettingsPage />],
 ];
 
@@ -112,25 +124,70 @@ export function App() {
   const [schema, setSchema] = useState<{ models: ModelDef[]; components: ComponentDef[]; env?: string; pagination?: PaginationInfo }>({ models: [], components: [] });
   const reload = async () => setSchema(await api.get("/system/models"));
 
+  // What this person may open. Asked again with every new token, so a changed role shows within minutes.
+  const [levels, setLevels] = useState<PanelLevels | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const enter = async () => {
+    setFailed(null);
+    try {
+      const me = await api.get<{ panel: PanelLevels }>("/auth/me");
+      setLevels(me.panel);
+      if (Object.values(me.panel).some((l) => l !== "none")) await reload();
+    } catch (e) {
+      setFailed((e as Error).message);
+    }
+  };
   useEffect(() => {
-    if (s?.user.role === "admin") reload().catch(() => {});
+    if (s) enter();
+    else setLevels(null);
   }, [s?.accessToken]);
+  const signOut = async () => {
+    await api.post("/auth/logout", { refreshToken: s?.refreshToken }).catch(() => {});
+    session.set(null);
+    navigate("/");
+  };
 
-  // Invitation links work signed out (and for invited non-admins).
+  // Invitation links work signed out.
   if (path === "/accept-invite") return <AcceptInvite />;
-  if (!s || s.user.role !== "admin") return <Login />;
+  if (!s) return <Login />;
+  if (!levels)
+    return failed ? (
+      <Blocked title="Stingray does not answer" text={failed}>
+        <Button onClick={enter}>Try again</Button>
+        <Button variant="secondary" onClick={signOut}>
+          Sign out
+        </Button>
+      </Blocked>
+    ) : (
+      <Loading />
+    );
+  if (Object.values(levels).every((l) => l === "none"))
+    return (
+      <Blocked title="No access" text={`${s.user.email} can sign in, but its role opens no section of the panel. Ask an administrator to change it.`}>
+        <Button onClick={signOut}>Sign out</Button>
+      </Blocked>
+    );
 
   let page: ReactNode = null;
-  for (const [pattern, render] of routes) {
+  let section: Section | undefined;
+  for (const [pattern, render, needs] of routes) {
     const params = match(pattern, path);
     if (params) {
-      page = render(params);
+      section = needs;
+      page =
+        needs && levels[needs] === "none" ? (
+          <Empty icon={Lock} title="No access">
+            Your role does not open this section.
+          </Empty>
+        ) : (
+          render(params)
+        );
       break;
     }
   }
   if (!page) page = <Dashboard />;
 
-  const items = [
+  const items = ([
     { name: "Dashboard", href: "/", icon: Gauge },
     { name: "Content", href: "/content", icon: Table2 },
     { name: "Review", href: "/review", icon: ClipboardCheck },
@@ -144,9 +201,13 @@ export function App() {
     { name: "Media", href: "/media", icon: ImageIcon },
     { name: "Migrations", href: "/migrations", icon: FileClock },
     { name: "Settings", href: "/settings", icon: Settings },
-  ];
+  ]).filter((i) => {
+    const needs = routes.find(([pattern]) => pattern === i.href)?.[2];
+    return !needs || levels[needs] !== "none";
+  });
 
   return (
+    <AccessProvider value={levels}>
     <SchemaContext.Provider value={{ ...schema, reload }}>
       <AdminShell
         sidebar={{
@@ -178,11 +239,7 @@ export function App() {
                 variant="ghost"
                 size="sm"
                 icon={<LogOut className="h-4 w-4" />}
-                onClick={async () => {
-                  await api.post("/auth/logout", { refreshToken: s.refreshToken }).catch(() => {});
-                  session.set(null);
-                  navigate("/");
-                }}
+                onClick={signOut}
               >
                 Sign out
               </Button>
@@ -190,10 +247,14 @@ export function App() {
           ),
         }}
       >
-        <Box className="mx-auto max-w-[1400px]">{page}</Box>
+        <Box className="mx-auto flex max-w-[1400px] flex-col gap-4">
+          {section && levels[section] === "read" && <FormNote>View only: your role can look at this section, not change it.</FormNote>}
+          {page}
+        </Box>
       </AdminShell>
       {/* Outside the shell: a backdrop-filter ancestor would turn "fixed" into "absolute". */}
       <MantaOverlay />
     </SchemaContext.Provider>
+    </AccessProvider>
   );
 }

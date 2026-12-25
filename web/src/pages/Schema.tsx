@@ -5,6 +5,7 @@ import { DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-u
 import { ArrowDownToLine, Boxes, Database, GripVertical, Layers, Link2, Plus, Puzzle, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
 import { api, type ComponentDef, type FieldCondition, type FieldDef, type FieldValidation, type FieldType, type ModelDef, type ModelPagination, type RelationDef, type RelationType } from "../lib/api";
+import { Editable, useAccess } from "../lib/access";
 import { COUNT_OPTIONS, MODE_OPTIONS } from "./PaginationSettings";
 import { navigate } from "../lib/router";
 import { Empty, Panel, preview, useAction, useAsync, useToast } from "../lib/ui";
@@ -23,6 +24,7 @@ const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "uuid", label: "UUID" },
   { value: "media", label: "Media (file)" },
   { value: "component", label: "Component" },
+  { value: "password", label: "Password (hashed)" },
   { value: "virtual", label: "Virtual / computed" },
 ];
 
@@ -63,13 +65,14 @@ const CONDITION_OPS: { value: FieldCondition["op"]; label: string }[] = [
 
 export function SchemaPage({ selected }: { selected?: string }) {
   const { models, components, reload } = useSchema();
+  const edit = useAccess().canEdit("schema");
   const [creating, setCreating] = useState(false);
   const [componentEdit, setComponentEdit] = useState<ComponentDef | null>(null);
   const current = models.find((m) => m.name === selected);
 
   return (
     <Box className="flex flex-col gap-6">
-      <TabHeading title="Schema" subtitle="Visual schema builder · every save generates a SQL migration + declarative JSON" buttonLabel="New model" onButtonClick={() => setCreating(true)} />
+      <TabHeading title="Schema" subtitle="Visual schema builder · every save generates a SQL migration + declarative JSON" buttonLabel={edit ? "New model" : undefined} onButtonClick={() => setCreating(true)} />
       <Box className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)]">
         <Box className="flex flex-col gap-4">
           <Panel title="Models">
@@ -89,7 +92,7 @@ export function SchemaPage({ selected }: { selected?: string }) {
           <Panel
             title="Components"
             actions={
-              <Button size="xs" variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setComponentEdit({ name: "", fields: [{ name: "label", type: "string" }] })}>
+              edit && <Button size="xs" variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setComponentEdit({ name: "", fields: [{ name: "label", type: "string" }] })}>
                 New
               </Button>
             }
@@ -107,7 +110,7 @@ export function SchemaPage({ selected }: { selected?: string }) {
               </Box>
             )}
           </Panel>
-          <IntrospectionPanel onDone={reload} />
+          {edit && <IntrospectionPanel onDone={reload} />}
         </Box>
         <Box>
           {current ? (
@@ -244,7 +247,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
             <Button variant="secondary" size="sm" href={`/content/${m.name}`}>
               Open content
             </Button>
-            <DeleteButton
+            <Editable section="schema"><DeleteButton
               title={`Delete ${m.name}?`}
               question={m.introspected ? "The model is removed from the APIs. The table stays intact." : "The table and all its data will be deleted (DROP TABLE)."}
               detail="The migration is recorded."
@@ -260,7 +263,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
             </DeleteButton>
             <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={save} isLoading={busy} disabled={!m.name}>
               Save & migrate
-            </Button>
+            </Button></Editable>
           </Box>
         </Box>
       )}
@@ -317,6 +320,8 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                   <Select size="sm" label="Component" value={f.component ?? ""} disabled={ro} onChange={(v) => setField(i, { component: v })} options={components.map((c) => ({ value: c.name, label: c.name }))} placeholder="Choose…" />
                 ) : f.type === "virtual" ? (
                   <Input size="sm" label="SQL expression" value={f.expression ?? ""} disabled={ro} placeholder="length(title)" onChange={(v) => setField(i, { expression: v })} />
+                ) : f.type === "password" ? (
+                  <Text size="xs" isMuted className="self-center pt-5">Never returned. Check it with POST /api/{m.name || "model"}/verify</Text>
                 ) : (
                   <Input size="sm" label="Default" value={f.default === undefined || f.default === null ? "" : String(f.default)} disabled={ro} placeholder={f.type === "datetime" ? "$now" : f.type === "uuid" ? "$uuid" : ""} onChange={(v) => setField(i, { default: v === "" ? undefined : ["integer", "float"].includes(f.type) && !v.startsWith("$") ? Number(v) : f.type === "boolean" ? v === "true" : v })} />
                 )}
@@ -325,7 +330,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
               {f.type !== "virtual" && (
                 <Box className="mt-3 flex flex-wrap gap-x-5 gap-y-2 pl-7">
                   <Checkbox label="NOT NULL" checked={!!f.required} disabled={ro} onChange={(v) => setField(i, { required: v })} />
-                  <Checkbox label="UNIQUE" checked={!!f.unique} disabled={ro} onChange={(v) => setField(i, { unique: v })} />
+                  {f.type !== "password" && <Checkbox label="UNIQUE" checked={!!f.unique} disabled={ro} onChange={(v) => setField(i, { unique: v })} />}
                   {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v })} />}
                   {f.type === "component" && <Checkbox label="Repeatable" checked={!!f.repeatable} disabled={ro} onChange={(v) => setField(i, { repeatable: v })} />}
                   <Button variant="text" size="text" className="gap-1 text-sm" aria-expanded={!!openRules[i]} onClick={() => setOpenRules((o) => ({ ...o, [i]: !o[i] }))} icon={<SlidersHorizontal className="h-3.5 w-3.5" />}>
@@ -335,7 +340,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                   </Button>
                 </Box>
               )}
-              {f.type !== "virtual" && openRules[i] && <FieldRules f={f} others={m.fields.filter((o, j) => j !== i && o.type !== "virtual")} onChange={(patch) => setField(i, patch)} />}
+              {f.type !== "virtual" && openRules[i] && <FieldRules f={f} others={m.fields.filter((o, j) => j !== i && o.type !== "virtual" && o.type !== "password")} onChange={(patch) => setField(i, patch)} />}
             </Card>
           ))}
           {m.fields.length === 0 && <Paragraph size="sm" isMuted>No fields.</Paragraph>}
@@ -385,9 +390,9 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
 
       {/* Static, not sticky: a sticky bar sat on top of the fields while scrolling. Existing models also have Save in the header. */}
       <Box className="flex justify-end gap-2 pt-1">
-        <Button icon={<Save className="h-4 w-4" />} onClick={save} isLoading={busy} disabled={!m.name}>
+        <Editable section="schema"><Button icon={<Save className="h-4 w-4" />} onClick={save} isLoading={busy} disabled={!m.name}>
           {isNew ? "Create model" : "Save & migrate"}
-        </Button>
+        </Button></Editable>
       </Box>
 
     </Box>
@@ -398,11 +403,12 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
 
 function ComponentEditor({ initial, onDone }: { initial: ComponentDef; onDone: () => void }) {
   const { reload } = useSchema();
+  const edit = useAccess().canEdit("schema");
   const [c, setC] = useState<ComponentDef>(() => structuredClone(initial));
   const act = useAction();
   const toast = useToast();
   const isNew = !initial.name;
-  const types = useMemo(() => FIELD_TYPES.filter((t) => !["component", "virtual", "media"].includes(t.value)), []);
+  const types = useMemo(() => FIELD_TYPES.filter((t) => !["component", "virtual", "media", "password"].includes(t.value)), []);
   const setField = (i: number, patch: Partial<FieldDef>) => setC((x) => ({ ...x, fields: x.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) }));
   useEffect(() => setC(structuredClone(initial)), [initial]);
   return (
@@ -421,7 +427,7 @@ function ComponentEditor({ initial, onDone }: { initial: ComponentDef; onDone: (
           <Button size="icon-sm" variant="ghost" aria-label="Remove" icon={<Trash2 className="h-4 w-4" />} onClick={() => setC({ ...c, fields: c.fields.filter((_, j) => j !== i) })} />
         </Box>
       ))}
-      <ModalFooter>
+      {edit && <ModalFooter>
         {!isNew && (
           <DeleteButton question={`Delete the component "${c.name}"?`} buttonProps={{ variant: "danger" }} onDelete={() => api.del(`/system/components/${c.name}`)} onDeleted={async () => (toast("ok", "Component deleted"), await reload(), onDone())}>
             Delete
@@ -442,7 +448,7 @@ function ComponentEditor({ initial, onDone }: { initial: ComponentDef; onDone: (
         >
           Save
         </Button>
-      </ModalFooter>
+      </ModalFooter>}
     </Box>
   );
 }
@@ -460,7 +466,7 @@ function ModelPaginationPanel({ m, set }: { m: ModelDef; set: (patch: Partial<Mo
     set({ pagination: Object.keys(clean).length ? clean : undefined });
   };
   const num = (k: "defaultLimit" | "maxLimit" | "includeLimit") => (v: string) => patch({ [k]: v === "" ? undefined : Number(v) });
-  const orderFields = [m.primaryKey, ...(m.timestamps ? ["created_at", "updated_at"] : []), ...m.fields.filter((f) => !["json", "component"].includes(f.type)).map((f) => f.name)];
+  const orderFields = [m.primaryKey, ...(m.timestamps ? ["created_at", "updated_at"] : []), ...m.fields.filter((f) => !["json", "component", "password"].includes(f.type)).map((f) => f.name)];
   const label = (opts: { value: string; label: string }[], v?: string) => opts.find((o) => o.value === v)?.label ?? v;
   const overridden = Object.keys(p).length;
 
@@ -585,7 +591,7 @@ function FieldRules({ f, others, onChange }: { f: FieldDef; others: FieldDef[]; 
   };
   const num = (x: string) => (x === "" ? undefined : Number(x));
   const isNumber = f.type === "integer" || f.type === "float";
-  const isText = ["string", "text", "richtext"].includes(f.type);
+  const isText = ["string", "text", "richtext", "password"].includes(f.type);
   const c = f.condition;
   const target = others.find((o) => o.name === c?.field);
   const needsValue = c && (c.op === "eq" || c.op === "neq" || c.op === "in");

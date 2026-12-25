@@ -12,6 +12,11 @@ if (errors.length) {
   process.exit(1);
 }
 
+/** Where the admin panel lives. Everything else on the domain is free for the site. */
+export const PANEL = "/stingray";
+/** The whole API again under the panel path, so one proxy rule for /stingray/* is enough. */
+export const PANEL_API = `${PANEL}/_`;
+
 export const config = {
   port: Number(env.STINGRAY_PORT ?? 4000),
   env: env.STINGRAY_ENV ?? "development",
@@ -45,3 +50,6 @@ export const config = {
   /** How often scheduled publishing and scheduled automations are checked (ms). Lower it in tests. */
   schedulerIntervalMs: Math.max(Number(env.STINGRAY_SCHEDULER_INTERVAL_MS) || 30_000, 200),
 };
+
+/** Absolute address of a path, on the public URL. */
+export const publicLink = (path: string) => `${config.publicUrl.replace(/\/$/, "")}${path}`;

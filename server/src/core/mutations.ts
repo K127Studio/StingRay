@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { hashPassword } from "./auth.js";
 import { all, get, q, run, tx, now } from "./db.js";
 import { cache } from "./cache.js";
 import { publish, type DataEvent } from "./events.js";
 import { runAfter, runBefore } from "./hooks.js";
-import { authorize, isAdmin, type Grant, type Where } from "./permissions.js";
+import { authorize, authorizeWhole, isAdmin, keyMayPublish, stripFields, type Grant, type Where } from "./permissions.js";
 import { compileForBulk, decodeRow, matchesFilter, rawRecord } from "./query.js";
 import { getComponent, getModel, listModels, relationOf } from "./registry.js";
 import { assertNotLocked, addComment } from "./collab.js";
@@ -19,7 +20,7 @@ type Data = Record<string, any>;
 function validateValue(f: FieldDef, value: unknown, path: string): unknown {
   const v = coerceValue(f, value, path);
   checkRules(f, v, path);
-  return v;
+  return f.type === "password" && v !== null ? hashPassword(v as string) : v;
 }
 
 function coerceValue(f: FieldDef, value: unknown, path: string): unknown {
@@ -29,6 +30,7 @@ function coerceValue(f: FieldDef, value: unknown, path: string): unknown {
     case "string":
     case "text":
     case "uuid":
+    case "password":
       if (typeof value === "object") throw bad("a string");
       return String(value);
     case "enum":
@@ -106,9 +108,9 @@ interface Prepared {
   translations: Record<string, Data>;
 }
 
-/** Admins and, with the review workflow on, its publish roles. Without workflow anyone who may update. */
+/** Admins and, with the review workflow on, its publish roles and the API keys that may publish. Without workflow anyone who may update. */
 export function canPublish(ctx: RequestContext, model: ModelDef) {
-  return isAdmin(ctx) || !model.workflow.enabled || model.workflow.publishRoles.includes(ctx.role);
+  return isAdmin(ctx) || !model.workflow.enabled || (ctx.kind === "user" && model.workflow.publishRoles.includes(ctx.role)) || keyMayPublish(ctx, model.name);
 }
 
 const STATUSES: PublishStatus[] = ["draft", "in_review", "published"];
@@ -144,6 +146,8 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
     const field = model.fields.find((f) => f.name === key);
     if (field) {
       if (field.type === "virtual") throw new HttpError(400, `Field "${key}" is computed and cannot be written`);
+      // The stored password is never shown, so a form sends it back empty: that keeps it.
+      if (field.type === "password" && value === "") continue;
       columns[key] = validateValue(field, value, key);
       continue;
     }
@@ -217,6 +221,7 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
     const merged = { ...(previous ?? {}), ...columns };
     for (const f of model.fields) {
       if (!f.required || !conditionMet(f.condition, merged)) continue;
+      if (f.type === "password" && !(f.name in columns)) continue;
       // Unconditional fields are checked when written; conditional ones whenever their condition holds.
       if ((f.name in columns || f.condition) && isEmpty(merged[f.name])) throw new HttpError(400, `Field "${f.name}" is required`);
     }
@@ -297,8 +302,7 @@ function redact(ctx: RequestContext, model: ModelDef, row: Data | null) {
   } catch {
     return { [model.primaryKey]: row[model.primaryKey] };
   }
-  for (const h of hidden) delete row[h];
-  return row;
+  return stripFields(row, hidden);
 }
 
 function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, id: string | number, record: Data | null, previous: Data | null) {
@@ -445,6 +449,12 @@ export async function deleteRecord(ctx: RequestContext, modelName: string, id: s
 /* ----------------------------------------------------------------- bulk (transactional) */
 
 const BULK_MAX = 1000;
+/** Hashing takes about 50 ms each, on purpose. */
+const BULK_PASSWORDS = 100;
+function checkPasswords(model: ModelDef, items: (Data | undefined)[]) {
+  const names = model.fields.filter((f) => f.type === "password").map((f) => f.name);
+  if (names.length && items.filter((d) => names.some((n) => d?.[n])).length > BULK_PASSWORDS) throw new HttpError(400, `At most ${BULK_PASSWORDS} records with a password per call`);
+}
 
 function resolveIds(ctx: RequestContext, model: ModelDef, op: "update" | "delete", body: { ids?: (string | number)[]; where?: Where }) {
   if (body.ids) return body.ids;
@@ -458,6 +468,7 @@ export async function bulkCreate(ctx: RequestContext, modelName: string, items: 
   const model = getModel(modelName);
   if (!Array.isArray(items)) throw new HttpError(400, "Body must be { items: [...] }");
   if (items.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} items per call`);
+  checkPasswords(model, items);
   const plans: CreatePlan[] = [];
   for (const [i, item] of items.entries()) {
     try {
@@ -476,6 +487,7 @@ export async function bulkUpdate(ctx: RequestContext, modelName: string, body: {
   const model = getModel(modelName);
   const pairs = body.items ?? resolveIds(ctx, model, "update", body).map((id) => ({ id, data: body.data ?? {} }));
   if (pairs.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} records per call`);
+  checkPasswords(model, pairs.map((p) => p.data));
   const plans: UpdatePlan[] = [];
   for (const p of pairs) plans.push(await planUpdate(ctx, model, p.id, p.data));
   const records = tx(() => plans.map((p) => applyUpdate(ctx, p)));
@@ -494,15 +506,11 @@ export async function bulkDelete(ctx: RequestContext, modelName: string, body: {
   return { deleted: ids.length, ids };
 }
 
-/* ----------------------------------------------------------------- trash & revisions (admin) */
-
-function requireAdmin(ctx: RequestContext) {
-  if (!isAdmin(ctx)) throw new HttpError(403, "Admin only");
-}
+/* ----------------------------------------------------------------- trash & revisions (panel) */
 
 export function restoreRecord(ctx: RequestContext, modelName: string, id: string | number) {
-  requireAdmin(ctx);
   const model = getModel(modelName);
+  authorizeWhole(ctx, model.name, "update");
   if (!model.softDelete) throw new HttpError(400, "Model has no soft delete");
   run(`UPDATE ${q(model.table)} SET "deleted_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
   const record = rawRecord(model, id);
@@ -512,8 +520,8 @@ export function restoreRecord(ctx: RequestContext, modelName: string, id: string
 }
 
 export function purgeRecord(ctx: RequestContext, modelName: string, id: string | number) {
-  requireAdmin(ctx);
   const model = getModel(modelName);
+  authorizeWhole(ctx, model.name, "delete");
   const previous = rawRecord(model, id);
   if (!previous) throw new HttpError(404, "Not found");
   try {
@@ -537,10 +545,10 @@ export function listRevisions(modelName: string, id: string | number) {
 
 /** Restores the record to a snapshot (re-creating it when it was hard-deleted). */
 export function rollbackRevision(ctx: RequestContext, revisionId: number) {
-  requireAdmin(ctx);
   const rev = get(`SELECT * FROM _sr_revisions WHERE id = ?`, [revisionId]);
   if (!rev?.snapshot) throw new HttpError(404, "Revision has no snapshot");
   const model = getModel(rev.model);
+  authorizeWhole(ctx, model.name, "update");
   const snapshot = JSON.parse(rev.snapshot) as Data;
   const current = rawRecord(model, rev.record_id);
   const cols = Object.keys(snapshot).filter((c) => c !== model.primaryKey && !model.fields.find((f) => f.name === c && f.type === "virtual"));

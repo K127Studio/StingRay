@@ -4,6 +4,7 @@ import { Badge, Box, Button, Card, Checkbox, Code, Heading, Input, List, ListIte
 import { DataTable, DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { ArrowDown, ArrowUp, History, Play, Plus, Trash2, Workflow } from "lucide-react";
 import { useSchema } from "../App";
+import { Editable, useAccess } from "../lib/access";
 import { api } from "../lib/api";
 import { Empty, fmtDate, JsonField, Loading, useAction, useAsync, useToast } from "../lib/ui";
 
@@ -47,13 +48,16 @@ export function AutomationsPage() {
   const [editing, setEditing] = useState<Automation | null>(null);
   const [runsOf, setRunsOf] = useState<Automation | null>(null);
   const act = useAction();
+  const edit = useAccess().canEdit("automations");
   const toast = useToast();
   return (
     <Box className="flex flex-col gap-6">
       <TabHeading title="Automations" subtitle="When something happens, do something: emails, webhooks and record changes, no code">
-        <Button size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => setEditing(blank())}>
-          New automation
-        </Button>
+        {edit && (
+          <Button size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => setEditing(blank())}>
+            New automation
+          </Button>
+        )}
       </TabHeading>
       {data && data.length === 0 ? (
         <Empty icon={Workflow} title="No automations yet">
@@ -75,7 +79,7 @@ export function AutomationsPage() {
               key: "enabled",
               header: "On",
               render: (a: Automation) => (
-                <Text onClick={(e) => e.stopPropagation()}>
+                <Text onClick={(e) => e.stopPropagation()} inert={!edit}>
                   <Switch size="sm" aria-label={`${a.name} on`} checked={a.enabled} onChange={async (v) => (await act(() => api.put(`/system/automations/${a.id}`, { ...a, enabled: v }))) && reload()} />
                 </Text>
               ),
@@ -86,13 +90,13 @@ export function AutomationsPage() {
               <Button size="xs" variant="ghost" icon={<History className="h-3.5 w-3.5" />} onClick={() => setRunsOf(a)}>
                 Runs
               </Button>
-              <DeleteButton
+              {edit && <DeleteButton
                 title={`Delete "${a.name}"?`}
                 question="The automation and its run history are removed."
                 buttonProps={{ size: "xs", "aria-label": `Delete ${a.name}`, icon: <Trash2 className="h-3.5 w-3.5" /> }}
                 onDelete={() => api.del(`/system/automations/${a.id}`)}
                 onDeleted={() => (toast("ok", "Automation deleted"), reload())}
-              />
+              />}
             </Box>
           )}
         />
@@ -260,9 +264,11 @@ function AutomationEditor({ initial, onClose, onSaved }: { initial: Automation; 
         <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
-        <Button onClick={save} isLoading={busy} disabled={!a.name.trim() || invalid || !a.actions.length}>
-          Save
-        </Button>
+        <Editable section="automations">
+          <Button onClick={save} isLoading={busy} disabled={!a.name.trim() || invalid || !a.actions.length}>
+            Save
+          </Button>
+        </Editable>
       </ModalFooter>
     </Modal>
   );
@@ -297,9 +303,11 @@ function RunsModal({ automation, onClose }: { automation: Automation; onClose: (
             ) : (
               <Paragraph size="sm" isMuted className="sm:col-span-2">Run every action now, ignoring the schedule.</Paragraph>
             )}
-            <Button size="sm" icon={<Play className="h-4 w-4" />} isLoading={busy} onClick={run} disabled={!!model && !id}>
-              Run now
-            </Button>
+            <Editable section="automations">
+              <Button size="sm" icon={<Play className="h-4 w-4" />} isLoading={busy} onClick={run} disabled={!!model && !id}>
+                Run now
+              </Button>
+            </Editable>
           </Card>
           {!data ? (
             <Loading />

@@ -1,6 +1,6 @@
 import { forwardRef, useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from "react";
 
-export const BASE = "/admin";
+export const BASE = "/stingray";
 
 const listeners = new Set<() => void>();
 const subscribe = (fn: () => void) => {
@@ -20,7 +20,7 @@ export function navigate(to: string, replace = false) {
   listeners.forEach((fn) => fn());
 }
 
-/** Current path without the /admin base, e.g. "/content/posts". */
+/** Current path without the base, e.g. "/content/posts". */
 export const usePath = () => useSyncExternalStore(subscribe, read);
 
 export function match(pattern: string, path: string): Record<string, string> | null {
@@ -35,7 +35,7 @@ export function match(pattern: string, path: string): Record<string, string> | n
   return params;
 }
 
-/** The `Link` Dem UI renders: client-side navigation inside the admin. */
+/** The `Link` Dem UI renders: client-side navigation inside the panel. */
 export const RouterLink = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorElement>>(function RouterLink({ href = "/", onClick, ...props }, ref) {
   const full = href.startsWith("http") || href.startsWith(BASE) ? href : `${BASE}${href}`;
   return (

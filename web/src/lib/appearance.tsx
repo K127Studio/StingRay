@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { UIProvider } from "@dem-ui/core";
 import theme from "../theme";
+import { apiUrl } from "./api";
 import { backgroundFromClasses } from "./colors";
 
 /** Settings → Appearance, applied as Dem UI token overrides on top of the Stingray theme. */
@@ -152,7 +153,7 @@ export function AppearanceProvider({ children, labels, Link }: { children: React
   const [preview, setPreview] = useState<Appearance | null>(null);
   const reload = async () => {
     try {
-      const res = await fetch("/auth/appearance");
+      const res = await fetch(apiUrl("/auth/appearance"));
       if (res.ok) setSaved({ ...DEFAULT_APPEARANCE, ...(await res.json()) });
     } catch {
       // Defaults are fine when the API is unreachable.

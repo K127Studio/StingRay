@@ -45,7 +45,8 @@ function fieldColumn(f: FieldDef): string {
   let sql = `${q(f.name)} ${sqlType(f)}`;
   const def = literal(f.default);
   // A conditional field may stay empty while its condition is false: required is checked by the app.
-  if (f.required && !f.condition) sql += " NOT NULL";
+  // So is a password: rolling back a deleted record brings it back without one.
+  if (f.required && !f.condition && f.type !== "password") sql += " NOT NULL";
   if (f.unique) sql += " UNIQUE";
   if (def !== null) sql += ` DEFAULT ${def}`;
   if (f.type === "enum" && f.enumValues?.length) {
@@ -145,6 +146,12 @@ export function planModel(next: ModelDef, opts: { renames?: Record<string, strin
   const statements: string[] = [];
   let rebuild = false;
   const prev = hasModel(next.name) ? getModel(next.name) : undefined;
+
+  for (const f of next.fields) {
+    const before = prev?.fields.find((p) => (opts.renames?.[p.name] ?? p.name) === f.name);
+    if (before && before.type !== f.type && (before.type === "password" || f.type === "password"))
+      throw new HttpError(400, `Field "${f.name}": a password cannot change type, nor another field become one. Remove it and add a new one`);
+  }
 
   if (prev && prev.table !== next.table && tableExists(prev.table)) {
     statements.push(`ALTER TABLE ${q(prev.table)} RENAME TO ${q(next.table)}`);
@@ -247,10 +254,24 @@ const stamp = () => new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
 
 /* ----------------------------------------------------------------- public operations */
 
+/** A computed field is SQL: it must not read a password of another model either. */
+function guardPasswords(next: ModelDef[]) {
+  const all = new Map([...listModels(), ...next].map((m) => [m.name, m]));
+  const secret = new Set([...all.values()].flatMap((m) => m.fields.filter((f) => f.type === "password").map((f) => f.name.toLowerCase())));
+  if (!secret.size) return;
+  for (const m of all.values())
+    for (const f of m.fields) {
+      const words: string[] = f.type === "virtual" ? (f.expression?.toLowerCase().match(/\w+/g) ?? []) : [];
+      if (words.includes("select") && words.some((w) => secret.has(w))) throw new HttpError(400, `Virtual field "${m.name}.${f.name}" cannot read a password field`);
+    }
+}
+
 export function saveModel(input: Partial<ModelDef> & { name: string }, opts: { renames?: Record<string, string>; inverse?: boolean } = {}) {
   const next = normalizeModel(input);
+  guardPasswords([next]);
   const prev = hasModel(next.name) ? getModel(next.name) : undefined;
 
+  if (next.introspected && !prev) throw new HttpError(400, "To use a table that already exists, import it with introspection");
   if (next.introspected || prev?.introspected) {
     // Introspected tables are never altered: only API settings change.
     const merged = normalizeModel({ ...prev!, ...next, fields: prev?.fields ?? next.fields, introspected: true, table: prev?.table ?? next.table });
@@ -328,10 +349,15 @@ export function deleteModel(name: string, opts: { dropTable?: boolean } = {}) {
   emitSchemaChange();
 }
 
+function checkComponent(def: ComponentDef) {
+  if (def.fields?.some((f) => f.type === "password")) throw new HttpError(400, "A component is stored as JSON and always readable: put the password field on the model");
+}
+
 export function saveComponent(input: ComponentDef) {
   if (!IDENT.test(input.name)) throw new HttpError(400, `Invalid component name: ${input.name}`);
   const def: ComponentDef = { name: input.name, description: input.description, fields: input.fields ?? [] };
   for (const f of def.fields) if (!IDENT.test(f.name)) throw new HttpError(400, `Invalid field name: ${f.name}`);
+  checkComponent(def);
   storeComponent(def);
   recordMigration(`${stamp()}_component_${def.name}`, [`-- component ${def.name} (stored as JSON, no DDL)`]);
   emitSchemaChange();
@@ -348,9 +374,13 @@ export function deleteComponent(name: string) {
 /** Schema-as-code: apply a declarative schema (from another environment) to this database. */
 export function applySchema(schema: { models: ModelDef[]; components?: ComponentDef[] }, opts: { dryRun?: boolean } = {}) {
   const report: { model: string; statements: string[] }[] = [];
-  for (const c of schema.components ?? []) if (!opts.dryRun) storeComponent(c);
+  for (const c of schema.components ?? []) {
+    checkComponent(c);
+    if (!opts.dryRun) storeComponent(c);
+  }
   // Models without relations first, then the rest, so targets exist.
   const pendingModels = new Map(schema.models.map((m) => [m.name, normalizeModel(m)]));
+  guardPasswords([...pendingModels.values()]);
   const ordered = [...pendingModels.values()].sort((a, b) => a.relations.length - b.relations.length);
   const done = new Set<string>();
   const visit = (m: ModelDef, stack = new Set<string>()) => {

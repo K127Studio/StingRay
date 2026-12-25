@@ -9,7 +9,7 @@ One server, one process, one SQLite file. Run a single instance: cache, rate lim
 | `NODE_ENV` | `production`. Turns on the start-up checks below, hides internal errors and closes GraphQL introspection to anonymous callers. The Docker image sets it. |
 | `JWT_SECRET` | Random, at least 32 characters: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Changing it signs everyone out and makes stored secrets (SMTP password, storage keys, 2FA) unreadable, unless `SETTINGS_ENCRYPTION_KEY` is set. |
 | `SETTINGS_ENCRYPTION_KEY` | Optional, random: encrypts stored secrets independently of `JWT_SECRET`. Set it from the start and keep a copy with your backups. |
-| `PUBLIC_URL` | `https://cms.example.com`: used in emailed links, OAuth callbacks and HSTS. |
+| `PUBLIC_URL` | `https://cms.example.com`: used in emailed links, OAuth callbacks (`/stingray/_/auth/oauth/<provider>/callback`) and HSTS. |
 | `STINGRAY_TRUST_PROXY` | The number of proxies in front of the server. See below. |
 | `STINGRAY_CORS_ORIGINS` | The sites that call the API from a browser, comma-separated. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Only used while no admin exists. Remove the password afterwards. |
@@ -26,6 +26,29 @@ Without `STINGRAY_TRUST_PROXY` the server sees the proxy's address for every vis
 - Cloudflare, then Nginx: `2`
 
 Do not set it higher than the real number, and do not leave the server's own port reachable from outside: in both cases a visitor could pretend to have any address.
+
+### On the same domain as your site
+
+Under `/stingray/` the server answers the panel and, at `/stingray/_/…`, every API the panel uses. If your site owns the rest of the domain, one rule is enough for the panel; the site's own server calls the API directly (`http://127.0.0.1:4000`). Set `PUBLIC_URL` to the domain.
+
+Next.js, `next.config.js`:
+
+```js
+rewrites: async () => [
+  { source: "/stingray/:path*", destination: "http://127.0.0.1:4000/stingray/:path*" },
+],
+```
+
+Caddy:
+
+```
+example.com {
+  reverse_proxy /stingray/* 127.0.0.1:4000
+  reverse_proxy 127.0.0.1:3000
+}
+```
+
+If browsers load images straight from Stingray, forward `/media/*` in the same way; if they call its API, `/api/*` too.
 
 ## Docker Compose
 
@@ -91,6 +114,7 @@ On `SIGTERM` or `SIGINT` (or the PM2 `shutdown` message) the server takes no new
 
 - [ ] HTTPS works and the server's own port is closed from outside
 - [ ] `STINGRAY_TRUST_PROXY` matches the setup: *Settings → Security* should log your own address, not the proxy's
+- [ ] Every person has the lowest panel role that is enough (*Roles & users*)
 - [ ] Two-factor authentication required for admins (*Settings → Security*)
 - [ ] Email configured and tested (*Settings → Email*)
 - [ ] Automatic backups on, stored off the server (S3 / R2), and one restore tried

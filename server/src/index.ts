@@ -1,12 +1,13 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { bodyLimit } from "hono/body-limit";
-import { Hono } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { config } from "./config.js";
+import { getPath } from "hono/utils/url";
+import { config, PANEL, PANEL_API } from "./config.js";
 import { ADMIN_DIST } from "./paths.js";
 import { seedAdmin } from "./core/auth.js";
 import { cache } from "./core/cache.js";
@@ -20,6 +21,7 @@ import { bulkCreate, bulkDelete, bulkUpdate, createRecord, deleteRecord, updateR
 import { loadRoles } from "./core/permissions.js";
 import { findOne, query } from "./core/query.js";
 import { loadRegistry, onSchemaChange } from "./core/registry.js";
+import { sealStoredSecrets } from "./core/settingsecrets.js";
 import { bootstrapSystemTables } from "./core/system.js";
 import { bootstrapCollabTables } from "./core/collab.js";
 import { runScheduledPublishing } from "./core/mutations.js";
@@ -35,10 +37,13 @@ import { HttpError, SYSTEM_CTX } from "./core/types.js";
 import { buildOpenApi } from "./api/openapi.js";
 import { authRoutes } from "./http/auth.js";
 import { dataRoutes, graphqlRoutes, realtimeRoutes } from "./http/data.js";
+import { mediaAccess } from "./http/access.js";
+import { mediaRoutes } from "./http/media.js";
 import { rateLimit, withContext, type AppEnv } from "./http/env.js";
 import { systemRoutes } from "./http/system.js";
 
 bootstrapSystemTables();
+sealStoredSecrets(); // storage and OAuth keys saved in clear by earlier versions
 bootstrapCollabTables();
 bootstrapBackupTables();
 bootstrapAutomationTables();
@@ -51,7 +56,13 @@ onSchemaChange(() => cache.clear());
 await loadHookFiles(config.extensionsDir);
 startApps();
 
-const app = new Hono<AppEnv>();
+// /stingray/_/api/… is /api/…: a site on the same domain only has to pass /stingray/* on.
+const app = new Hono<AppEnv>({
+  getPath: (request) => {
+    const path = getPath(request);
+    return path.startsWith(`${PANEL_API}/`) ? path.slice(PANEL_API.length) : path;
+  },
+});
 
 app.onError((error, c) => {
   if (error instanceof HttpError) return c.json({ error: error.message, details: error.details }, error.status as any);
@@ -72,8 +83,8 @@ app.use(
   }),
 );
 
-/* Security headers on every answer; the admin also gets a strict CSP and cannot be framed. */
-const ADMIN_CSP = [
+/* Security headers on every answer; the panel also gets a strict CSP and cannot be framed. */
+const PANEL_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
@@ -90,8 +101,8 @@ app.use("*", async (c, next) => {
   c.header("x-content-type-options", "nosniff");
   c.header("referrer-policy", "strict-origin-when-cross-origin");
   if (config.publicUrl.startsWith("https://")) c.header("strict-transport-security", "max-age=31536000; includeSubDomains");
-  if (c.req.path === "/admin" || c.req.path.startsWith("/admin/")) {
-    c.header("content-security-policy", ADMIN_CSP);
+  if (c.req.path === PANEL || c.req.path.startsWith(`${PANEL}/`)) {
+    c.header("content-security-policy", PANEL_CSP);
     c.header("x-frame-options", "DENY");
   }
 });
@@ -100,7 +111,7 @@ app.use("*", async (c, next) => {
 const tooLarge = (max: string) => () => {
   throw new HttpError(413, `Request too large (max ${max})`);
 };
-app.use("/system/*", bodyLimit({ maxSize: 64 * 1024 * 1024, onError: tooLarge("64 MB") }));
+for (const path of ["/system/*", "/media", "/media/*"]) app.use(path, bodyLimit({ maxSize: 64 * 1024 * 1024, onError: tooLarge("64 MB") }));
 for (const prefix of ["/api", "/graphql", "/auth", "/custom"]) {
   app.use(prefix, bodyLimit({ maxSize: 5 * 1024 * 1024, onError: tooLarge("5 MB") }));
   app.use(`${prefix}/*`, bodyLimit({ maxSize: 5 * 1024 * 1024, onError: tooLarge("5 MB") }));
@@ -136,6 +147,14 @@ app.route("/realtime", realtimeRoutes);
 app.route("/auth", authRoutes);
 app.route("/system", systemRoutes);
 
+/* The media library for API keys: list, upload, edit, delete. Reading a file (below) is public. */
+const libraryOnly = (mw: MiddlewareHandler<AppEnv>): MiddlewareHandler<AppEnv> => (c, next) => {
+  const delivery = (c.req.method === "GET" || c.req.method === "HEAD") && /^\/media\/(?!folders$)/.test(c.req.path);
+  return delivery ? next() : mw(c, next);
+};
+for (const path of ["/media", "/media/*"]) app.use(path, libraryOnly(withContext), libraryOnly(rateLimit), libraryOnly(mediaAccess));
+app.route("/media", mediaRoutes);
+
 /* Media delivery with on-the-fly transforms: /media/12/photo.jpg?w=400&format=webp */
 app.get("/media/:id/:name?", async (c) => {
   const num = (v?: string) => (v ? Number(v) : undefined);
@@ -169,7 +188,7 @@ app.get("/preview/:model/:id", (c) => {
   return c.json({ data: previewRecord(model, id, { locale: c.req.query("locale"), richText: c.req.query("richText") }) });
 });
 
-/* Icons and screenshots of apps, for <img> in the admin. An SVG opened on its own cannot run scripts. */
+/* Icons and screenshots of apps, for <img> in the panel. An SVG opened on its own cannot run scripts. */
 app.get("/app-assets/:id/*", async (c) => {
   const id = c.req.param("id");
   const { body, mime } = await appAsset(id, decodeURIComponent(c.req.path.slice(`/app-assets/${id}/`.length)));
@@ -200,16 +219,18 @@ if (existsSync(endpointsDir)) {
 }
 app.route("/custom", custom);
 
-/* Admin panel (built with `npm run build`). In development Vite serves it on :5173. */
+/* The panel (built with `npm run build`). In development Vite serves it on :5173. */
 const dist = ADMIN_DIST;
 if (existsSync(dist)) {
-  // Absolute root: the admin lives in the package, wherever the project (cwd) is.
-  app.use("/admin/*", serveStatic({ root: dist, rewriteRequestPath: (p) => p.replace(/^\/admin/, "") }));
+  // Absolute root: the panel lives in the package, wherever the project (cwd) is.
+  app.use(`${PANEL}/*`, serveStatic({ root: dist, rewriteRequestPath: (p) => p.slice(PANEL.length) }));
   // Read on each request: a rebuild changes the asset hashes while the server keeps running.
-  app.get("/admin/*", (c) => c.html(readFileSync(join(dist, "index.html"), "utf8")));
-  app.get("/admin", (c) => c.redirect("/admin/"));
+  const page = (c: Context<AppEnv>) => c.html(readFileSync(join(dist, "index.html"), "utf8"));
+  app.get(`${PANEL}/*`, page);
+  // No redirect to add the slash: Next.js in front removes it, and the two would loop.
+  app.get(PANEL, page);
 }
-app.get("/", (c) => c.redirect(existsSync(dist) ? "/admin/" : "/openapi.json"));
+app.get("/", (c) => c.redirect(existsSync(dist) ? `${PANEL}/` : "/openapi.json"));
 
 startWebhookWorker();
 // Scheduled publishing: every 30 s, records whose _publish_at has passed go live.

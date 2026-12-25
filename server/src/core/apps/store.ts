@@ -246,7 +246,7 @@ const pickable = (f: AppInput, model: ModelDef) =>
   f.type === "locales"
     ? model.i18n.locales.filter((l) => l !== model.i18n.defaultLocale)
     : [
-        ...model.fields.filter((x) => (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable)).map((x) => x.name),
+        ...model.fields.filter((x) => x.type !== "password" && (!f.fieldTypes || f.fieldTypes.includes(x.type)) && (!f.translatable || x.translatable)).map((x) => x.name),
         ...(f.relations ? model.relations.flatMap((r) => (r.type === "belongsTo" && r.foreignKey ? [r.foreignKey] : [])) : []),
       ];
 

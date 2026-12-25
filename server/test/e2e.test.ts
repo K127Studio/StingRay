@@ -314,7 +314,7 @@ test("media: folders, metadata, focal crops, replace", async () => {
 });
 
 test("invitations", async () => {
-  const r = await call("POST", "/system/users/invite", { email: "invitee@e2e.test", role: "authenticated" });
+  const r = await call("POST", "/system/users/invite", { email: "invitee@e2e.test", role: "viewer" });
   assert.equal(r.status, 201);
   assert.equal(r.json.emailed, false, "no email configured: the admin gets the link");
   const inviteToken = decodeURIComponent(r.json.link.split("token=")[1]);

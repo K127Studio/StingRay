@@ -1,12 +1,14 @@
 import { TabHeading } from "@dem-ui/core/ui";
 import { Badge, Box, Button, Code, Link, List, ListItem, Paragraph, Progress, Text } from "@dem-ui/core/base";
 import { Activity, Boxes, ClipboardCheck, Database, Gauge, Plug, RefreshCw, Users, Webhook, Zap } from "lucide-react";
+import { useAccess } from "../lib/access";
 import { api } from "../lib/api";
 import { Empty, fmtDate, Loading, Panel, Stat, useAction, useAsync } from "../lib/ui";
 
 export function Dashboard() {
   const { data, reload } = useAsync(() => api.get("/system/overview"), []);
   const act = useAction();
+  const access = useAccess();
   if (!data) return <Loading />;
   const hitPct = Math.round((data.cache.hitRate ?? 0) * 100);
   const totalRows = data.models.reduce((s: number, m: any) => s + m.rows, 0);
@@ -25,7 +27,7 @@ export function Dashboard() {
         <Stat label="Cache hit-rate" value={`${hitPct}%`} hint={`${data.cache.hits} hit · ${data.cache.misses} miss · ${data.cache.entries} entries`} icon={Zap} />
         <Stat label="Users" value={data.counts.users} hint={`${data.counts.apiKeys} API keys`} icon={Users} />
         <Stat label="Webhooks" value={data.counts.webhooks} hint={`${d.success ?? 0} ok · ${d.retrying ?? 0} retry · ${d.failed ?? 0} failed`} icon={Webhook} />
-        {data.review && (
+        {data.review && access.canView("content") && (
           <Link href="/review" variant="inherit" className="block">
             <Stat
               label="Review"
@@ -42,7 +44,7 @@ export function Dashboard() {
           title="Data model"
           subtitle="Rows, cache and options per model"
           actions={
-            <Button size="sm" variant="secondary" href="/schema">
+            access.canView("schema") && <Button size="sm" variant="secondary" href="/schema">
               Schema builder
             </Button>
           }
@@ -103,7 +105,7 @@ export function Dashboard() {
             title="Cache"
             subtitle={`${data.cache.sets} writes · ${data.cache.invalidations} invalidations`}
             actions={
-              <Button size="sm" variant="ghost" icon={<Gauge className="h-4 w-4" />} onClick={async () => (await act(() => api.post("/system/cache/clear"), "Cache cleared")) && reload()}>
+              access.canEdit("settings") && <Button size="sm" variant="ghost" icon={<Gauge className="h-4 w-4" />} onClick={async () => (await act(() => api.post("/system/cache/clear"), "Cache cleared")) && reload()}>
                 Clear
               </Button>
             }

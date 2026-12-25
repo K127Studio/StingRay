@@ -340,16 +340,16 @@ test("catalog: checked download, vendor connection, actions, update, removal", a
   };
   const outcome = async (res: Response) => {
     const to = new URL(res.headers.get("location")!, B);
-    assert.equal(to.pathname, "/admin/apps/vendor");
+    assert.equal(to.pathname, "/stingray/apps/vendor");
     return ok("GET", `${url}/connect/${to.searchParams.get("connect")}`);
   };
   const at = await start();
-  assert.deepEqual([at.origin + at.pathname, at.searchParams.get("shop"), at.searchParams.get("redirect_uri")], [`${S}/authorize`, "acme", `${B}/app-connect/callback`]);
+  assert.deepEqual([at.origin + at.pathname, at.searchParams.get("shop"), at.searchParams.get("redirect_uri")], [`${S}/authorize`, "acme", `${B}/stingray/_/app-connect/callback`]);
   const failed = await outcome(await back(at, { code: "stolen-code" }));
   assert.equal(failed.ok, false);
   assert.ok(!failed.message.includes("stolen-code"), "codes are removed from errors");
   assert.equal((await back(at, { code: "good-code-123" })).status, 400, "a state works once");
-  assert.equal((await fetch(`${B}/app-connect/callback?state=guess&code=good-code-123`)).status, 400);
+  assert.equal((await fetch(`${B}/stingray/_/app-connect/callback?state=guess&code=good-code-123`)).status, 400);
   assert.deepEqual(await outcome(await back(await start(), { error: "access_denied" })), { ok: false, message: "The other site refused: access_denied" });
   assert.equal((await outcome(await back(await start(), { code: "good-code-123" }))).ok, true);
   info = await ok("GET", url);

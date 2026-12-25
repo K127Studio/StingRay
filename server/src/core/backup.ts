@@ -8,6 +8,7 @@ import { adapterFor } from "./media.js";
 import { loadRoles } from "./permissions.js";
 import { emitSchemaChange, listModels, loadRegistry } from "./registry.js";
 import { reindex } from "./search.js";
+import { sealStoredSecrets } from "./settingsecrets.js";
 import { clearSettingsCache, getSetting, setSetting } from "./system.js";
 import { readTarGz, TarGzWriter } from "./tar.js";
 import { HttpError } from "./types.js";
@@ -247,6 +248,7 @@ function restoreDatabase(tmp: string) {
   }
   // Everything in memory came from the old data: reload it.
   clearSettingsCache();
+  sealStoredSecrets();
   loadRegistry();
   loadRoles();
   cache.clear();

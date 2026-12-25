@@ -1,4 +1,15 @@
+import { BASE } from "./router";
+
 const KEY = "stingray.session";
+
+/**
+ * The server answers every API path also under /stingray/_, so the panel works on a domain where the
+ * site owns everything else. Paths in the code stay the public ones ("/api/posts").
+ */
+const API = `${BASE}/_`;
+export const apiUrl = (path: string) => (path.startsWith("/") && !path.startsWith(`${API}/`) ? `${API}${path}` : path);
+/** Back to the address the site uses ("/media/12/photo.jpg"). */
+export const publicPath = (url: string) => (url.startsWith(`${API}/`) ? url.slice(API.length) : url);
 
 export interface Session {
   accessToken: string;
@@ -35,7 +46,7 @@ let refreshing: Promise<boolean> | null = null;
 async function tryRefresh() {
   const s = session.get();
   if (!s?.refreshToken) return false;
-  refreshing ??= fetch("/auth/refresh", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: s.refreshToken }) })
+  refreshing ??= fetch(apiUrl("/auth/refresh"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: s.refreshToken }) })
     .then(async (r) => {
       if (!r.ok) return false;
       session.set(await r.json());
@@ -71,7 +82,7 @@ async function send<T>(method: string, path: string, body: unknown, opts: { raw?
   if (s) headers.authorization = `Bearer ${s.accessToken}`;
   const isForm = body instanceof FormData;
   if (body !== undefined && !isForm) headers["content-type"] = "application/json";
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : isForm ? body : JSON.stringify(body) });
+  const res = await fetch(apiUrl(path), { method, headers, body: body === undefined ? undefined : isForm ? body : JSON.stringify(body) });
   if (res.status === 401 && opts.retry !== false && s) {
     if (await tryRefresh()) return request(method, path, body, { ...opts, retry: false });
     session.set(null);
@@ -96,7 +107,7 @@ export const api = {
 
 export async function download(path: string, filename: string) {
   const s = session.get();
-  const res = await fetch(path, { headers: s ? { authorization: `Bearer ${s.accessToken}` } : {} });
+  const res = await fetch(apiUrl(path), { headers: s ? { authorization: `Bearer ${s.accessToken}` } : {} });
   if (!res.ok) throw new ApiError(res.status, await res.text());
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
@@ -108,7 +119,7 @@ export async function download(path: string, filename: string) {
 
 /* ---------- shared types (mirror of the server) */
 
-export type FieldType = "string" | "text" | "integer" | "float" | "boolean" | "datetime" | "date" | "json" | "enum" | "uuid" | "media" | "component" | "virtual" | "richtext";
+export type FieldType = "string" | "text" | "integer" | "float" | "boolean" | "datetime" | "date" | "json" | "enum" | "uuid" | "media" | "component" | "virtual" | "richtext" | "password";
 export interface FieldValidation {
   min?: number;
   max?: number;
@@ -152,6 +163,16 @@ export interface RelationDef {
   required?: boolean;
   morphTypes?: string[];
 }
+export interface ModelAccess {
+  read: boolean;
+  create: boolean;
+  update: boolean;
+  delete: boolean;
+  /** Every row and field: history, trash, export and preview need it. */
+  whole: boolean;
+  hidden: string[];
+  readonly: string[];
+}
 export interface ModelDef {
   name: string;
   table: string;
@@ -172,6 +193,8 @@ export interface ModelDef {
   previewUrl?: string;
   singleton?: boolean;
   search?: { enabled: boolean; fields: string[] };
+  /** Read-only, from the server: what the signed-in person may do with its records. */
+  access?: ModelAccess;
   /** Per-model override; unset keys inherit the global settings. */
   pagination?: ModelPagination;
   /** Read-only, from the server: the resolved values and where each comes from. */

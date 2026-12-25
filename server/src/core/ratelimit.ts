@@ -1,4 +1,4 @@
-import { getRole } from "./permissions.js";
+import { getRole, isAdmin } from "./permissions.js";
 import { getSetting } from "./system.js";
 import type { RequestContext } from "./types.js";
 
@@ -26,7 +26,7 @@ export interface LimitResult {
  */
 export function checkRateLimit(ctx: RequestContext, method: string, path: string): LimitResult | null {
   const settings = getSetting("rateLimit");
-  if (!settings?.enabled || ctx.role === "admin" || ctx.kind === "system") return null;
+  if (!settings?.enabled || isAdmin(ctx)) return null;
   const endpointKey = `${method} ${path}`;
   const endpointRule = settings.endpoints?.[endpointKey] ?? settings.endpoints?.[`* ${path}`];
   const rule = ctx.apiKey?.rateLimit ?? endpointRule ?? getRole(ctx.role)?.rate_limit ?? settings.default;

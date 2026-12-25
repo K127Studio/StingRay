@@ -4,6 +4,7 @@ import { Badge, Box, Button, Code, Heading, Paragraph, Text } from "@dem-ui/core
 import { Accordion } from "@dem-ui/core/functional";
 import { Download, FileCode2, Upload } from "lucide-react";
 import { useSchema } from "../App";
+import { Editable } from "../lib/access";
 import { api, download } from "../lib/api";
 import { CodeArea, Empty, fmtDate, Panel, useAction, useAsync } from "../lib/ui";
 
@@ -61,7 +62,7 @@ export function MigrationsPage() {
             </Box>
           )}
         </Panel>
-        <Panel title="Sync environment" subtitle="development → staging → production: paste the schema exported from another environment">
+        <Editable section="schema"><Panel title="Sync environment" subtitle="development → staging → production: paste the schema exported from another environment">
           <Box className="flex flex-col gap-3">
             <CodeArea value={schemaText} onChange={setSchemaText} rows={12} placeholder='{ "models": [...], "components": [...] }' />
             <Box className="flex gap-2">
@@ -84,7 +85,7 @@ export function MigrationsPage() {
               </Box>
             )}
           </Box>
-        </Panel>
+        </Panel></Editable>
       </Box>
     </Box>
   );

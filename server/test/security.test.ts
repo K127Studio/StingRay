@@ -87,6 +87,7 @@ before(async () => {
   await call("POST", "/system/roles", { name: "reader", permissions: {} });
   await call("PUT", "/system/roles/reader", {
     name: "reader",
+    panel: { content: "custom" },
     permissions: {
       posts: { read: { filter: { owner_id: { _eq: "$user.id" } } }, create: { presets: { owner_id: "$user.id" } }, update: { filter: { owner_id: { _eq: "$user.id" } } }, fields: { hidden: ["secret"], readonly: ["owner_id"] } },
     },
@@ -153,7 +154,7 @@ test("SQL injection", async () => {
 
 test("access control: hidden fields, row-level security, drafts", async () => {
   const mine = await call("POST", "/api/posts/query", {}, readerT);
-  rec("RLS", "reader sees only own published rows", mine.json.data?.every((p: any) => p.owner_id === mine.json.data[0]?.owner_id) && mine.json.data?.length === 1, mine.json.data?.map((p: any) => p.title));
+  rec("RLS", "reader sees only own rows", mine.json.data?.every((p: any) => p.owner_id === mine.json.data[0]?.owner_id) && mine.json.data?.length === 2, mine.json.data?.map((p: any) => p.title));
   rec("RLS", "hidden field not returned", mine.json.data?.every((p: any) => !("secret" in p)), Object.keys(mine.json.data?.[0] ?? {}));
   let r = await call("POST", "/api/posts/query", { where: { secret: { _startsWith: "TOPSECRET" } } }, readerT);
   rec("RLS", "filter on hidden field", r.status === 403, `${r.status} ${r.json.error ?? ""}`);
@@ -162,7 +163,7 @@ test("access control: hidden fields, row-level security, drafts", async () => {
   r = await call("POST", "/api/posts/query", { search: "TOPSECRET" }, readerT);
   rec("RLS", "full-text search on hidden field (oracle)", !(r.json.data?.length > 0), `${r.status} ${r.json.data?.length ?? r.json.error} rows`);
   r = await call("POST", "/api/posts/query", { search: "Mine" }, readerT);
-  rec("RLS", "search still works on readable fields", r.json.data?.length === 1, `${r.status} ${r.json.data?.length ?? r.json.error} rows`);
+  rec("RLS", "search still works on readable fields", r.json.data?.length === 2, `${r.status} ${r.json.data?.length ?? r.json.error} rows`);
   r = await call("POST", "/api/posts/query", { where: { author: { ssn: { _eq: "SSN-111" } } } }, readerT);
   rec("RLS", "relation filter on unreadable model", r.status === 403 || !(r.json.data?.length > 0), `${r.status} ${r.json.error ?? r.json.data?.length + " rows"}`);
   r = await call("POST", "/api/posts/query", { include: { author: true } }, readerT);
@@ -186,8 +187,8 @@ test("access control: hidden fields, row-level security, drafts", async () => {
   rec("Drafts", "public filter _status=draft", !(r.json.data?.length > 0), `${r.status} ${r.json.data?.length ?? r.json.error}`);
   r = await call("POST", "/api/posts/query", { select: ["title", "_draft"] }, "");
   rec("Drafts", "public select _draft", r.status !== 200 || r.json.data.every((p: any) => p._draft === undefined), `${r.status} ${r.json.error ?? ""}`);
-  r = await call("GET", "/system/overview", undefined, readerT);
-  rec("AuthZ", "reader calls /system", r.status === 403, r.status);
+  r = await call("GET", "/system/users", undefined, readerT);
+  rec("AuthZ", "reader calls /system/users", r.status === 403, r.status);
   r = await call("GET", "/system/users", undefined, "");
   rec("AuthZ", "anonymous calls /system/users", r.status === 401 || r.status === 403, r.status);
   r = await call("POST", "/api/_sr_users/query", {}, readerT);
@@ -225,7 +226,7 @@ test("authentication", async () => {
   r = await call("POST", "/auth/forgot-password", { email: "reader@pt.test" }, "");
   rec("Auth", "reset token not in the response", !JSON.stringify(r.json).match(/token/i), JSON.stringify(r.json));
   r = await call("POST", "/auth/register", { email: "new@pt.test", password: "longpassword1", role: "admin" }, "");
-  rec("Auth", "register with role=admin", r.status !== 201 || r.json.user?.role !== "admin", `${r.status} ${r.json.user?.role ?? r.json.error}`);
+  rec("Auth", "nobody can register", r.status === 404 || r.json.user?.role !== "admin", `${r.status} ${r.json.user?.role ?? r.json.error}`);
 });
 
 test("XSS and file handling", async () => {
@@ -271,8 +272,8 @@ test("XSS and file handling", async () => {
     const x = await call("POST", "/api/posts", { title: "l", body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href } }] }] }] } });
     rec("XSS", `link href ${href}`, x.status === 400, x.status);
   }
-  r = await call("GET", "/admin/", undefined, "");
-  rec("Headers", "admin CSP / frame protection", /frame-ancestors 'none'/.test(r.headers.get("content-security-policy") ?? "") && r.headers.get("x-frame-options") === "DENY", `csp=${r.headers.get("content-security-policy")} xfo=${r.headers.get("x-frame-options")}`);
+  r = await call("GET", "/stingray/", undefined, "");
+  rec("Headers", "panel CSP / frame protection", /frame-ancestors 'none'/.test(r.headers.get("content-security-policy") ?? "") && r.headers.get("x-frame-options") === "DENY", `csp=${r.headers.get("content-security-policy")} xfo=${r.headers.get("x-frame-options")}`);
   r = await call("GET", "/health", undefined, "", { origin: "https://evil.test" });
   rec("Headers", "CORS without credentials", r.headers.get("access-control-allow-credentials") !== "true", `allow-origin=${r.headers.get("access-control-allow-origin")} credentials=${r.headers.get("access-control-allow-credentials")} (tokens are bearer headers, no cookies)`);
 });

@@ -28,7 +28,7 @@ export function bootstrapSystemTables() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT,
-      role TEXT NOT NULL DEFAULT 'authenticated',
+      role TEXT NOT NULL,
       provider TEXT,
       provider_id TEXT,
       reset_token TEXT,
@@ -163,15 +163,20 @@ export function bootstrapSystemTables() {
   // Invitations: a user created without a password, who sets one from the email link.
   if (!userCols.has("invited_at")) db.exec(`ALTER TABLE _sr_users ADD COLUMN invited_at TEXT`);
 
-  const seedRole = (name: string, description: string, permissions: object) =>
-    run(`INSERT OR IGNORE INTO _sr_roles (name, description, permissions) VALUES (?, ?, ?)`, [name, description, permissions]);
-  seedRole("admin", "Full access to everything, including the management panel.", {});
-  seedRole("authenticated", "Any signed-in application user.", {});
-  seedRole("public", "Requests without a token or API key.", {});
+  // What each role may open in the panel. The two starter roles are added once, then they are yours.
+  const seedRole = (name: string, description: string, panel: object) =>
+    run(`INSERT OR IGNORE INTO _sr_roles (name, description, permissions, panel) VALUES (?, ?, '{}', ?)`, [name, description, panel]);
+  if (!all<{ name: string }>(`PRAGMA table_info(_sr_roles)`).some((c) => c.name === "panel")) {
+    db.exec(`ALTER TABLE _sr_roles ADD COLUMN panel TEXT NOT NULL DEFAULT '{}'`);
+    seedRole("developer", "Builds the data model and its APIs. No settings, apps, users or backups.", { content: "write", media: "write", schema: "write", apiKeys: "write", webhooks: "write", automations: "write" });
+    seedRole("viewer", "Looks at models and content, changes nothing.", { content: "read", media: "read", schema: "read", apiKeys: "read", webhooks: "read", automations: "read" });
+  }
+  seedRole("admin", "Full access to everything.", {});
+  seedRole("public", "API requests without a token or API key. Not for people.", {});
 }
 
 const DEFAULT_SETTINGS: Record<string, unknown> = {
-  auth: { allowRegistration: true, defaultRole: "authenticated", oauthProviders: {} },
+  auth: { oauthProviders: {} },
   rateLimit: { enabled: true, default: { windowMs: 60_000, max: 300 }, endpoints: {} },
   storage: { driver: "local", s3: { endpoint: "", region: "auto", bucket: "", accessKeyId: "", secretAccessKey: "", publicUrl: "" } },
   cache: { driver: "memory" },
@@ -196,13 +201,6 @@ export function setSetting(key: string, value: unknown) {
 /** Forget cached settings (after a database restore). */
 export function clearSettingsCache() {
   settingsCache.clear();
-}
-
-export function allSettings() {
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(DEFAULT_SETTINGS)) out[key] = getSetting(key);
-  for (const row of all<{ key: string; value: string }>(`SELECT key, value FROM _sr_settings`)) out[row.key] = JSON.parse(row.value);
-  return out;
 }
 
 export { now };

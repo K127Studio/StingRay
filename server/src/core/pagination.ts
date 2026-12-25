@@ -85,7 +85,7 @@ export function normalizeModelPagination(model: Pick<ModelDef, "name" | "fields"
   if (out.defaultLimit && out.maxLimit && out.defaultLimit > out.maxLimit) throw new HttpError(400, `Model "${model.name}" pagination: defaultLimit cannot exceed maxLimit`);
   if (input.defaultOrder?.field) {
     const f = input.defaultOrder.field;
-    const known = f === model.primaryKey || (model.timestamps && (f === "created_at" || f === "updated_at")) || model.fields.some((x) => x.name === f && x.type !== "json" && x.type !== "component");
+    const known = f === model.primaryKey || (model.timestamps && (f === "created_at" || f === "updated_at")) || model.fields.some((x) => x.name === f && x.type !== "json" && x.type !== "password" && x.type !== "component");
     if (!known) throw new HttpError(400, `Model "${model.name}" pagination: unknown or unsortable defaultOrder field "${f}"`);
     out.defaultOrder = { field: f, direction: input.defaultOrder.direction === "asc" ? "asc" : "desc" };
   }

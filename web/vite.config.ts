@@ -12,13 +12,14 @@ const api = "http://127.0.0.1:4000";
 
 export default defineConfig({
   root,
-  base: "/admin/",
+  base: "/stingray/",
   plugins: [react(), tailwindcss()],
   resolve: { dedupe: ["react", "react-dom", "lucide-react"] },
   server: {
     port: 5173,
     fs: { allow: [resolve(root, ".."), demUi] },
-    proxy: Object.fromEntries(["/api", "/graphql", "/auth", "/system", "/realtime", "/custom", "/media", "/app-assets", "/app-connect", "/openapi.json"].map((p) => [p, { target: api, changeOrigin: true }])),
+    // The panel calls every API under /stingray/_ (see PANEL_API on the server).
+    proxy: { "/stingray/_/": { target: api, changeOrigin: true } },
   },
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 2000 },
 });

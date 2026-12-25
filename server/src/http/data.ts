@@ -18,11 +18,12 @@ import {
   updateRecord,
   upsertSingleton,
 } from "../core/mutations.js";
-import { authorize, canAccess, isAdmin } from "../core/permissions.js";
+import { authorize, canAccess, seesDrafts, stripFields } from "../core/permissions.js";
 import { findOne, matchesFilter, query } from "../core/query.js";
 import { getModel, hasModel, listModels } from "../core/registry.js";
 import { appsReply } from "../core/requestinfo.js";
 import { HttpError } from "../core/types.js";
+import { verifyRecordPassword } from "../core/verify.js";
 import { executeGraphQL, getSDL } from "../api/graphql.js";
 import { body, type AppEnv } from "./env.js";
 
@@ -35,6 +36,8 @@ export const dataRoutes = new Hono<AppEnv>()
   })
   .post("/:model/bulkUpdate", async (c) => c.json({ data: await bulkUpdate(c.get("ctx"), c.req.param("model"), await body(c)) }))
   .post("/:model/bulkDelete", async (c) => c.json({ data: await bulkDelete(c.get("ctx"), c.req.param("model"), await body(c)) }))
+  /* Models with a password field: is this the password of that record? */
+  .post("/:model/verify", async (c) => c.json({ data: await verifyRecordPassword(c.get("ctx"), c.req.param("model"), await body(c)) }))
   .post("/:model", async (c) => c.json({ data: await createRecord(c.get("ctx"), c.req.param("model"), await body(c)), ...appsReply() }, 201))
   /* Singletons: one record, read and written without an id. */
   .get("/:model/single", async (c) => {
@@ -126,13 +129,12 @@ export const realtimeRoutes = new Hono<AppEnv>().get("/", (c) => {
         }
         // Row-level security: deletions carry only the id, others are checked against the filter.
         if (e.event !== "delete" && grant.filter && !matchesFilter(ctx, model, e.id, grant.filter)) continue;
-        // Drafts stay with editors: others hear about a record once it is published (and when it is unpublished).
-        if (model.drafts && !isAdmin(ctx) && e.event !== "delete" && e.event !== "unpublish" && e.record?._status !== "published") continue;
-        const record = e.record ? { ...e.record } : null;
-        if (record) for (const h of grant.hidden) delete record[h];
-        if (record && !isAdmin(ctx)) delete record._draft;
+        // Drafts stay with those who may see them: others hear about a record once it is published (and when it is unpublished).
+        if (model.drafts && !seesDrafts(ctx, model.name) && e.event !== "delete" && e.event !== "unpublish" && e.record?._status !== "published") continue;
+        const record = e.record ? stripFields({ ...e.record }, grant.hidden) : null;
+        if (record && !seesDrafts(ctx, model.name)) delete record._draft;
         // An unpublished record is a draft again: subscribers learn it went away, not what it contains.
-        const sent = e.event === "unpublish" && !isAdmin(ctx) ? null : record;
+        const sent = e.event === "unpublish" && !seesDrafts(ctx, model.name) ? null : record;
         await stream.writeSSE({ event: "change", id: `${Date.now()}`, data: JSON.stringify({ model: e.model, event: e.event, id: e.id, record: sent, at: e.at }) });
       }
     } finally {

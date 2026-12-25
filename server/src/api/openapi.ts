@@ -25,6 +25,8 @@ function fieldSchema(f: FieldDef): Record<string, unknown> {
         return {};
       case "richtext":
         return { type: "object", description: "Rich text document (ProseMirror JSON: { type: 'doc', content: [...] }). Ask richText: 'html' for HTML." };
+      case "password":
+        return { type: "string", format: "password", minLength: 8, writeOnly: true };
       case "component":
         return f.repeatable ? { type: "array", items: { $ref: `#/components/schemas/component_${f.component}` } } : { $ref: `#/components/schemas/component_${f.component}` };
       default:
@@ -39,7 +41,7 @@ function modelSchema(m: ModelDef, mode: "read" | "write") {
   const required: string[] = [];
   if (mode === "read") props[m.primaryKey] = { type: m.primaryKeyType === "TEXT" ? "string" : "integer" };
   for (const f of m.fields) {
-    if (mode === "write" && f.type === "virtual") continue;
+    if (f.type === (mode === "write" ? "virtual" : "password")) continue;
     props[f.name] = fieldSchema(f);
     if (f.required && mode === "write" && (f.default === undefined || f.default === "")) required.push(f.name);
   }
@@ -116,6 +118,18 @@ export function buildOpenApi() {
     paths[`/api/${m.name}/bulkDelete`] = { post: { tags: tag, summary: "Transactional bulk delete", operationId: `bulkDelete_${m.name}`, requestBody: { content: json({ type: "object", properties: { where: { type: "object" }, ids: { type: "array" } } }) }, responses: { 200: { description: "Deleted count" } } } };
 
     const one = (description: string) => ({ 200: { description, content: json({ type: "object", properties: { data: ref } }) }, 400: err, 403: err, 404: err, 423: { description: "Another user is editing the record (admin lock)" } });
+    const passwords = m.fields.filter((f) => f.type === "password").map((f) => f.name);
+    if (passwords.length)
+      paths[`/api/${m.name}/verify`] = {
+        post: {
+          tags: tag,
+          summary: "Check a password",
+          description: "For the login of your site. Answers 401 both for an unknown record and a wrong password; after 10 wrong tries on a record, 429 for up to 15 minutes. Needs an API key that can read the model.",
+          operationId: `verify_${m.name}`,
+          requestBody: { required: true, content: json({ type: "object", required: ["where", "password"], properties: { where: { type: "object", description: "Finds one record, by a unique field" }, password: { type: "string" }, field: { type: "string", enum: passwords, description: "Needed only with more than one password field" } } }) },
+          responses: { ...one("The record"), 401: err, 429: err },
+        },
+      };
     if (m.singleton) {
       paths[`/api/${m.name}/single`] = {
         get: { tags: tag, summary: `The ${m.name} record (singleton)`, operationId: `getSingle_${m.name}`, responses: { 200: { description: "The record, or data: null before it exists", content: json({ type: "object", properties: { data: { oneOf: [ref, { type: "null" }] } } }) } } },
@@ -176,9 +190,41 @@ export function buildOpenApi() {
     }
   }
 
+  const fileBody = (many: boolean) => ({ content: { "multipart/form-data": { schema: { type: "object", required: ["file"], properties: { file: many ? { type: "array", items: { type: "string", format: "binary" } } : { type: "string", format: "binary" }, ...(many ? { alt: { type: "string" }, folder: { type: "integer" } } : {}) } } } } });
+  const mediaId = [{ name: "id", in: "path", required: true, schema: { type: "integer" } }];
+  const mediaRef = { $ref: "#/components/schemas/Media" };
+  schemas.Media = {
+    type: "object",
+    properties: { id: { type: "integer" }, url: { type: "string" }, original_name: { type: "string" }, mime: { type: "string" }, size: { type: "integer" }, width: { type: ["integer", "null"] }, height: { type: ["integer", "null"] }, alt: { type: ["string", "null"] }, title: { type: ["string", "null"] }, folder_id: { type: ["integer", "null"] } },
+  };
+  Object.assign(paths, {
+    "/media": {
+      get: {
+        tags: ["media"],
+        summary: "List the media library (key with the media read scope)",
+        parameters: [{ name: "folder", in: "query", schema: { type: "string" }, description: 'Folder id, or "root" for files in no folder' }, { name: "q", in: "query", schema: { type: "string" } }],
+        responses: { 200: { description: "Up to 500 files, newest first", content: json({ type: "array", items: mediaRef }) }, 403: err },
+      },
+      post: { tags: ["media"], summary: "Upload files", requestBody: fileBody(true), responses: { 201: { description: "The files", content: json({ type: "array", items: mediaRef }) }, 403: err, 413: err } },
+    },
+    "/media/{id}": {
+      patch: { tags: ["media"], summary: "Change alt, title, folder or focal point", parameters: mediaId, requestBody: { content: json({ type: "object", properties: { alt: { type: "string" }, title: { type: "string" }, folderId: { type: ["integer", "null"] }, focal: { type: ["object", "null"], properties: { x: { type: "number" }, y: { type: "number" } } } } }) }, responses: { 200: { description: "File", content: json(mediaRef) }, 404: err } },
+      delete: { tags: ["media"], summary: "Delete a file", parameters: mediaId, responses: { 200: { description: "Deleted" }, 404: err } },
+    },
+    "/media/{id}/replace": { post: { tags: ["media"], summary: "Replace the file, keeping its id", parameters: mediaId, requestBody: fileBody(false), responses: { 200: { description: "File", content: json(mediaRef) }, 404: err } } },
+    "/media/{id}/{name}": {
+      get: {
+        tags: ["media"],
+        summary: "The file itself, resized or converted on request (public)",
+        security: [],
+        parameters: [...mediaId, { name: "name", in: "path", required: true, schema: { type: "string" } }, ...["w", "h", "q"].map((name) => ({ name, in: "query", schema: { type: "integer" } })), { name: "fit", in: "query", schema: { type: "string", enum: ["cover", "contain", "inside", "outside", "fill"] } }, { name: "format", in: "query", schema: { type: "string", enum: ["webp", "avif", "jpeg", "png"] } }],
+        responses: { 200: { description: "File" }, 404: err },
+      },
+    },
+  });
+
   const authBody = json({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } }, required: ["email", "password"] });
   Object.assign(paths, {
-    "/auth/register": { post: { tags: ["auth"], summary: "Register", requestBody: { content: authBody }, responses: { 201: { description: "Session" } } } },
     "/auth/login": { post: { tags: ["auth"], summary: "Login", requestBody: { content: authBody }, responses: { 200: { description: "Session (access + refresh token)" } } } },
     "/auth/refresh": { post: { tags: ["auth"], summary: "Rotate refresh token", requestBody: { content: json({ type: "object", properties: { refreshToken: { type: "string" } } }) }, responses: { 200: { description: "New session" } } } },
     "/auth/logout": { post: { tags: ["auth"], summary: "Revoke the refresh token family", responses: { 200: { description: "OK" } } } },
@@ -194,7 +240,7 @@ export function buildOpenApi() {
     info: { title: "Stingray API", version: "1.0.0", description: `Generated from ${models.length} data model(s). Environment: ${config.env}.` },
     servers: [{ url: config.publicUrl }],
     security: [{ bearer: [] }, { apiKey: [] }],
-    tags: [...models.map((m) => ({ name: m.name, description: m.description })), { name: "auth" }, { name: "graphql" }, { name: "realtime" }],
+    tags: [...models.map((m) => ({ name: m.name, description: m.description })), { name: "media" }, { name: "auth" }, { name: "graphql" }, { name: "realtime" }],
     paths,
     components: {
       schemas,

@@ -31,6 +31,7 @@ function modelInterface(m: ModelDef) {
   lines.push(`export interface ${pascal(m.name)} {`);
   lines.push(`  ${m.primaryKey}: ${pk};`);
   for (const f of m.fields) {
+    if (f.type === "password") continue; // never returned
     if (f.description) lines.push(`  /** ${f.description} */`);
     lines.push(`  ${f.type === "virtual" ? "readonly " : ""}${f.name}${f.required ? "" : "?"}: ${tsType(f)}${f.required ? "" : " | null"};`);
   }
@@ -48,11 +49,12 @@ function modelInterface(m: ModelDef) {
   if (m.softDelete) lines.push(`  deleted_at?: string | null;`);
   if (m.drafts) lines.push(`  _status?: "draft" | "in_review" | "published";`, `  _published_at?: string | null;`, `  _publish_at?: string | null;`);
   lines.push(`}`);
-  const writable = m.fields.filter((f) => f.type !== "virtual").map((f) => `"${f.name}"`);
+  const writable = m.fields.filter((f) => f.type !== "virtual" && f.type !== "password").map((f) => `"${f.name}"`);
   const fks = m.relations.filter((r) => r.type === "belongsTo").map((r) => `"${r.foreignKey}"`);
+  const extra = m.fields.filter((f) => f.type === "password").map((f) => `${f.name}?: string`);
   const m2m = m.relations.filter((r) => r.type === "manyToMany");
   lines.push(
-    `export type ${pascal(m.name)}Input = Partial<Pick<${pascal(m.name)}, ${[...writable, ...fks].join(" | ") || "never"}>>${m2m.length ? ` & { ${m2m.map((r) => `${r.name}?: number[]`).join("; ")} }` : ""}${m.i18n.enabled ? ` & { _translations?: Record<string, Partial<${pascal(m.name)}>> }` : ""};`,
+    `export type ${pascal(m.name)}Input = Partial<Pick<${pascal(m.name)}, ${[...writable, ...fks].join(" | ") || "never"}>>${m2m.length || extra.length ? ` & { ${[...m2m.map((r) => `${r.name}?: number[]`), ...extra].join("; ")} }` : ""}${m.i18n.enabled ? ` & { _translations?: Record<string, Partial<${pascal(m.name)}>> }` : ""};`,
   );
   return lines.join("\n");
 }
@@ -123,7 +125,7 @@ export interface StingrayClientOptions {
   baseUrl: string;
   /** Static API key (server to server) */
   apiKey?: string;
-  /** Returns the current access token (user sessions) */
+  /** Returns the current access token (someone signed in to the panel) */
   getToken?: () => string | null | undefined | Promise<string | null | undefined>;
   fetch?: typeof fetch;
 }
@@ -132,11 +134,12 @@ export class StingrayClient {
   constructor(private options: StingrayClientOptions) {}
 
   private async request<R>(method: string, path: string, body?: unknown): Promise<R> {
-    const headers: Record<string, string> = { "content-type": "application/json" };
+    const form = body instanceof FormData;
+    const headers: Record<string, string> = form ? {} : { "content-type": "application/json" };
     if (this.options.apiKey) headers["x-api-key"] = this.options.apiKey;
     const token = await this.options.getToken?.();
     if (token) headers.authorization = "Bearer " + token;
-    const res = await (this.options.fetch ?? fetch)(this.options.baseUrl.replace(/\\/$/, "") + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await (this.options.fetch ?? fetch)(this.options.baseUrl.replace(/\\/$/, "") + path, { method, headers, body: body === undefined ? undefined : form ? (body as FormData) : JSON.stringify(body) });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new StingrayError(res.status, json.error ?? res.statusText, json.details);
     return json as R;
@@ -153,6 +156,23 @@ export class StingrayClient {
   }
   async update<M extends ModelName>(model: M, id: string | number, data: StingrayModels[M]["input"]) {
     return (await this.request<{ data: StingrayModels[M]["row"] }>("PATCH", "/api/" + model + "/" + id, data)).data;
+  }
+  /** Is this the password of that record? Resolves to the record, or null. For models with a password field. */
+  async verify<M extends ModelName>(model: M, where: Where<StingrayModels[M]["row"]>, password: string, field?: string) {
+    try {
+      return (await this.request<{ data: StingrayModels[M]["row"] }>("POST", "/api/" + model + "/verify", { where, password, field })).data;
+    } catch (error) {
+      if (error instanceof StingrayError && error.status === 401 && error.message === "Wrong credentials") return null;
+      throw error;
+    }
+  }
+  /** Adds files to the media library (API key with the media "create" scope). */
+  async upload(files: Blob | Blob[], options: { alt?: string; folder?: number } = {}) {
+    const form = new FormData();
+    for (const f of Array.isArray(files) ? files : [files]) form.append("file", f);
+    if (options.alt) form.append("alt", options.alt);
+    if (options.folder) form.append("folder", String(options.folder));
+    return this.request<{ id: number; url: string; mime: string; original_name: string; width: number | null; height: number | null }[]>("POST", "/media", form);
   }
   delete<M extends ModelName>(model: M, id: string | number) {
     return this.request<{ data: unknown }>("DELETE", "/api/" + model + "/" + id);

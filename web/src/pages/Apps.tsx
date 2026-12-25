@@ -4,7 +4,7 @@ import { Badge, Box, Button, Card, Checkbox, Code, Fieldset, Header, Heading, Im
 import { DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
 import { ExternalLink, ArrowLeft, Blocks, Check, Download, Link2, Pencil, Play, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
-import { api, type ModelDef } from "../lib/api";
+import { api, apiUrl, type ModelDef } from "../lib/api";
 import { CodeArea, Empty, fmtDate, Loading, Panel, preview, StatusBadge, useAction, useAsync, useToast } from "../lib/ui";
 import { SecretField, type SecretInput, type SecretState } from "./EmailSettings";
 
@@ -135,7 +135,7 @@ function isAsked(f: AppInput, all: AppInput[], values: Record<string, any>, even
   });
 }
 
-const asset = (id: string, path: string) => `/app-assets/${id}/${path}`;
+const asset = (id: string, path: string) => apiUrl(`/app-assets/${id}/${path}`);
 
 function permissionLines(p: Permissions) {
   return [

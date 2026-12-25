@@ -4,20 +4,39 @@ import { Badge, Box, Button, Checkbox, Input, Paragraph, Select, Strong, Switch,
 import { DataTable, DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
 import { ChevronRight, MailPlus, Plus, Save, ShieldCheck, ShieldOff, Trash2, UserPlus } from "lucide-react";
 import { useSchema } from "../App";
-import { api } from "../lib/api";
+import { SECTIONS, useAccess, type Section } from "../lib/access";
+import { api, session } from "../lib/api";
 import { CodeArea, Collapse, Copyable, fmtDate, Loading, Panel, useAction, useAsync, useToast } from "../lib/ui";
 
 type Op = "create" | "read" | "update" | "delete";
 const OPS: Op[] = ["create", "read", "update", "delete"];
 const OP_LABEL: Record<Op, string> = { create: "Create", read: "Read", update: "Update", delete: "Delete" };
 
+const LEVELS = [
+  { value: "none", label: "No access" },
+  { value: "read", label: "View" },
+  { value: "write", label: "View and change" },
+];
+const SECTION_INFO: Record<Section, [string, string]> = {
+  content: ["Content", "Records, drafts, comments, import and export"],
+  media: ["Media", "Files and folders"],
+  schema: ["Schema & APIs", "Models, components, migrations, SDK"],
+  apiKeys: ["API keys", "Keys for sites and servers"],
+  webhooks: ["Webhooks", "They receive every record of their model"],
+  automations: ["Automations", "They act on every model"],
+  apps: ["Apps", "Install, set up and connect"],
+  users: ["Roles & users", "Never above one's own access"],
+  settings: ["Settings", "Sign-in, storage, email, security, database"],
+  backups: ["Backups", "A backup holds all the data"],
+};
+
 export function AccessPage() {
   return (
     <Box className="flex flex-col gap-6">
-      <TabHeading title="Roles & users" subtitle="Per-model RBAC, Row-Level Security and field permissions" />
+      <TabHeading title="Roles & users" subtitle="Who may enter this panel, and what they may do in it. The users of your sites are records of your own models." />
       <Tabs defaultValue="roles" variant="enclosed">
         <TabsList>
-          <TabsTrigger value="roles">Roles & permissions</TabsTrigger>
+          <TabsTrigger value="roles">Roles</TabsTrigger>
           <TabsTrigger value="users">Users</TabsTrigger>
         </TabsList>
         <TabsContent value="roles">
@@ -34,7 +53,8 @@ export function AccessPage() {
 function Roles() {
   const { data: roles, reload } = useAsync(() => api.get<any[]>("/system/roles"), []);
   const { models } = useSchema();
-  const [current, setCurrent] = useState("authenticated");
+  const [current, setCurrent] = useState("admin");
+  const edit = useAccess().canEdit("users");
   const [draft, setDraft] = useState<any>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [newRole, setNewRole] = useState("");
@@ -48,6 +68,8 @@ function Roles() {
 
   if (!roles || !draft) return <Loading />;
   const isAdminRole = draft.name === "admin";
+  const isPublic = draft.name === "public";
+  const custom = draft.panel?.content === "custom";
   const perms = draft.permissions as Record<string, any>;
   const setPerm = (model: string, patch: any) => setDraft((d: any) => ({ ...d, permissions: { ...d.permissions, [model]: { ...(d.permissions[model] ?? {}), ...patch } } }));
   const toggle = (model: string, op: Op, on: boolean) => setPerm(model, { [op]: on ? (perms[model]?.[op] && perms[model][op] !== true ? perms[model][op] : true) : false });
@@ -62,10 +84,10 @@ function Roles() {
             </Button>
           ))}
         </Box>
-        <Box className="mt-4 flex items-center gap-2">
+        <Box className={edit ? "mt-4 flex items-center gap-2" : "hidden"}>
           <Input size="sm" placeholder="new-role" value={newRole} onChange={(v) => setNewRole(v.replace(/[^a-z0-9_-]/gi, ""))} />
           <Button size="icon-sm" variant="secondary" aria-label="Add role" disabled={!newRole} icon={<Plus className="h-4 w-4" />} onClick={async () => {
-            if (await act(() => api.put(`/system/roles/${newRole}`, { description: "", permissions: {} }), "Role created")) {
+            if (await act(() => api.put(`/system/roles/${newRole}`, { description: "", permissions: {}, panel: {} }), "Role created: choose what it may open")) {
               await reload();
               setCurrent(newRole);
               setNewRole("");
@@ -77,16 +99,16 @@ function Roles() {
       <Box className="flex flex-col gap-4">
         <Panel
           title={`Role ${draft.name}`}
-          subtitle={isAdminRole ? "Full access: not configurable." : "Filter variables: $user.id, $user.email, $user.role, $now"}
+          subtitle={isAdminRole ? "Full access: not configurable." : isPublic ? "API requests with no key, from anyone. It cannot be given to a person." : "People with this role can open the sections below."}
           actions={
-            !isAdminRole && (
+            !isAdminRole && edit && (
               <Box className="flex gap-2">
-                {!["authenticated", "public"].includes(draft.name) && (
-                  <DeleteButton question={`Delete the role "${draft.name}"?`} buttonProps={{ size: "sm" }} onDelete={() => api.del(`/system/roles/${draft.name}`)} onDeleted={() => (toast("ok", "Role deleted"), setCurrent("authenticated"), reload())}>
+                {!isPublic && (
+                  <DeleteButton question={`Delete the role "${draft.name}"?`} buttonProps={{ size: "sm" }} onDelete={() => api.del(`/system/roles/${draft.name}`)} onDeleted={() => (toast("ok", "Role deleted"), setCurrent("admin"), reload())}>
                     Delete
                   </DeleteButton>
                 )}
-                <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={async () => (await act(() => api.put(`/system/roles/${draft.name}`, draft), "Permissions saved")) && reload()}>
+                <Button size="sm" icon={<Save className="h-4 w-4" />} onClick={async () => (await act(() => api.put(`/system/roles/${draft.name}`, draft), "Role saved")) && reload()}>
                   Save
                 </Button>
               </Box>
@@ -100,8 +122,36 @@ function Roles() {
           </Box>
         </Panel>
 
-        {!isAdminRole && (
-          <Panel title="Model permissions" subtitle="Expand a model for RLS filters, presets and field permissions · a dot marks a filtered operation">
+        {!isAdminRole && !isPublic && (
+          <Panel title="Panel access" subtitle="What people with this role may open, section by section">
+            <Box className="grid gap-x-8 gap-y-4 xl:grid-cols-2">
+              {SECTIONS.map((section) => (
+                <Box key={section} className="flex items-center gap-4">
+                  <Box className="min-w-0 flex-1">
+                    <Text as="div" size="sm" weight="medium" className="text-foreground">
+                      {SECTION_INFO[section][0]}
+                    </Text>
+                    <Text as="div" size="xs" isMuted>
+                      {SECTION_INFO[section][1]}
+                    </Text>
+                  </Box>
+                  <Box className="w-44 shrink-0">
+                    <Select
+                      size="sm"
+                      aria-label={SECTION_INFO[section][0]}
+                      value={draft.panel?.[section] ?? "none"}
+                      options={section === "content" ? [...LEVELS, { value: "custom", label: "Model by model" }] : LEVELS}
+                      onChange={(v) => setDraft((d: any) => ({ ...d, panel: { ...d.panel, [section]: v } }))}
+                    />
+                  </Box>
+                </Box>
+              ))}
+            </Box>
+          </Panel>
+        )}
+
+        {(isPublic || custom) && (
+          <Panel title="Model permissions" subtitle={`Expand a model for row filters, presets and field permissions · a dot marks a filtered operation${custom ? " · variables: $user.id, $user.email, $user.role, $now" : ""}`}>
             <Box className="overflow-x-auto">
               <Text as="div" size="sm" className="min-w-[420px]">
                 <Box className={`${GRID} border-b border-border pb-2 text-xs font-medium tracking-wide text-foreground-muted uppercase`}>
@@ -203,15 +253,18 @@ function Users() {
   const { data: roles } = useAsync(() => api.get<any[]>("/system/roles"), []);
   const [creating, setCreating] = useState(false);
   const [inviting, setInviting] = useState(false);
-  const [invite, setInvite] = useState({ email: "", role: "authenticated" });
+  const edit = useAccess().canEdit("users");
+  const me = session.get()?.user.email;
+  const [invite, setInvite] = useState({ email: "", role: "" });
   const [inviteResult, setInviteResult] = useState<{ email: string; link: string; emailed: boolean; emailError?: string } | null>(null);
-  const [form, setForm] = useState({ email: "", password: "", role: "authenticated" });
+  const [form, setForm] = useState({ email: "", password: "", role: "" });
   const act = useAction();
   const toast = useToast();
-  const roleOptions = (roles ?? []).map((r) => ({ value: r.name, label: r.name }));
+  // "public" stands for anonymous API requests, not for a person.
+  const roleOptions = (roles ?? []).filter((r) => r.name !== "public").map((r) => ({ value: r.name, label: r.name }));
   return (
     <Box className="flex flex-col gap-4">
-      <Box className="flex justify-end gap-2">
+      <Box className={edit ? "flex justify-end gap-2" : "hidden"}>
         <Button size="sm" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>
           New user
         </Button>
@@ -239,13 +292,13 @@ function Users() {
               </Text>
             ),
           },
-          { key: "role", header: "Role", render: (u: any) => <Box className="w-44"><Select size="sm" value={u.role} options={roleOptions} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { role: v }), "Role updated")) && reload()} /></Box> },
+          { key: "role", header: "Role", render: (u: any) => <Box className="w-44"><Select size="sm" aria-label={`Role of ${u.email}`} disabled={!edit || u.email === me} value={u.role} options={roleOptions} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { role: v }), "Role updated")) && reload()} /></Box> },
           { key: "provider", header: "Provider", render: (u: any) => <Badge>{u.provider ?? "local"}</Badge> },
           { key: "two_factor_method", header: "2FA", render: (u: any) => (u.two_factor_method ? <Badge variant="success">{u.two_factor_method === "totp" ? "app" : "email"}</Badge> : <Text isMuted>off</Text>) },
           { key: "last_login_at", header: "Last login", render: (u: any) => fmtDate(u.last_login_at) },
-          { key: "disabled", header: "Active", render: (u: any) => <Switch size="sm" checked={!u.disabled} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { disabled: !v }))) && reload()} aria-label="Active" /> },
+          { key: "disabled", header: "Active", render: (u: any) => <Switch size="sm" disabled={!edit || u.email === me} checked={!u.disabled} onChange={async (v) => (await act(() => api.patch(`/system/users/${u.id}`, { disabled: !v }))) && reload()} aria-label="Active" /> },
         ]}
-        rowActions={(u: any) => (
+        rowActions={!edit ? undefined : (u: any) => (
           <Box className="flex items-center gap-1">
             {u.two_factor_method && (
               <DeleteButton
@@ -280,7 +333,7 @@ function Users() {
         <ModalBody>
           <Box className="flex flex-col gap-4">
             <Input label="Email" type="email" value={invite.email} onChange={(v) => setInvite({ ...invite, email: v })} autoFocus />
-            <Select label="Role" value={invite.role} options={roleOptions} onChange={(v) => setInvite({ ...invite, role: v })} />
+            <Select label="Role" placeholder="Choose…" value={invite.role} options={roleOptions} onChange={(v) => setInvite({ ...invite, role: v })} />
             <Paragraph size="xs" isMuted>They get an email with a link (valid 7 days) to choose their password. Without email configured you get the link to send yourself.</Paragraph>
           </Box>
         </ModalBody>
@@ -290,12 +343,12 @@ function Users() {
           </Button>
           <Button
             icon={<MailPlus className="h-4 w-4" />}
-            disabled={!invite.email.trim()}
+            disabled={!invite.email.trim() || !invite.role}
             onClick={async () => {
               const r = await act(() => api.post("/system/users/invite", invite));
               if (r) {
                 setInviting(false);
-                setInvite({ email: "", role: "authenticated" });
+                setInvite({ email: "", role: "" });
                 setInviteResult(r);
                 reload();
               }
@@ -332,17 +385,17 @@ function Users() {
           <Box className="flex flex-col gap-4">
             <Input label="Email" type="email" value={form.email} onChange={(v) => setForm({ ...form, email: v })} />
             <Input label="Password (min 8)" type="password" value={form.password} onChange={(v) => setForm({ ...form, password: v })} />
-            <Select label="Role" value={form.role} options={roleOptions} onChange={(v) => setForm({ ...form, role: v })} />
+            <Select label="Role" placeholder="Choose…" value={form.role} options={roleOptions} onChange={(v) => setForm({ ...form, role: v })} />
           </Box>
         </ModalBody>
         <ModalFooter>
           <Button variant="secondary" onClick={() => setCreating(false)}>
             Cancel
           </Button>
-          <Button onClick={async () => {
+          <Button disabled={!form.email || !form.password || !form.role} onClick={async () => {
             if (await act(() => api.post("/system/users", form), "User created")) {
               setCreating(false);
-              setForm({ email: "", password: "", role: "authenticated" });
+              setForm({ email: "", password: "", role: "" });
               reload();
             }
           }}>

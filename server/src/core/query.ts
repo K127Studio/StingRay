@@ -1,7 +1,7 @@
 import { all, get, q } from "./db.js";
 import { cache, hashPayload } from "./cache.js";
 import { runAfter, runBefore } from "./hooks.js";
-import { authorize, isAdmin, type Grant, type Where } from "./permissions.js";
+import { authorize, isEditor, seesDrafts, stripFields, type Grant, type Where } from "./permissions.js";
 import { fieldOf, getModel, physicalColumns, relationOf } from "./registry.js";
 import { effectivePagination } from "./pagination.js";
 import { richTextToHtml } from "./richtext.js";
@@ -158,7 +158,7 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
   const conds = [compileWhere(target, inner ?? {}, a, c, tgrant)];
   if (tgrant.filter) conds.push(compileWhere(target, tgrant.filter, a, c));
   if (target.softDelete) conds.push(`${a}."deleted_at" IS NULL`);
-  if (target.drafts && !isAdmin(ctx)) conds.push(`${a}."_status" = 'published'`);
+  if (target.drafts && !seesDrafts(ctx, target.name)) conds.push(`${a}."_status" = 'published'`);
   let sql: string;
   if (rel.type === "belongsTo") {
     sql = `SELECT 1 FROM ${q(target.table)} ${a} WHERE ${a}.${q(target.primaryKey)} = ${alias}.${q(rel.foreignKey!)} AND ${conds.join(" AND ")}`;
@@ -207,6 +207,11 @@ export function compileWhere(model: ModelDef, where: Where | undefined, alias: s
 export function decodeRow(model: ModelDef, row: Record<string, any>) {
   for (const f of model.fields) {
     if (!(f.name in row)) continue;
+    // Not even the hash leaves the database: no answer, revision, webhook or export ever has it.
+    if (f.type === "password") {
+      delete row[f.name];
+      continue;
+    }
     const v = row[f.name];
     if (v === null || v === undefined) continue;
     if (f.type === "boolean") row[f.name] = v === 1 || v === true;
@@ -291,8 +296,9 @@ interface SelectOptions {
 
 function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload, opts: SelectOptions = {}): QueryResult {
   const baseGrant = authorize(ctx, model.name, "read");
-  // Pending draft changes are for editors: outside the admin role they are never readable.
-  const grant: Grant = model.drafts && !isAdmin(ctx) ? { ...baseGrant, hidden: [...baseGrant.hidden, "_draft"] } : baseGrant;
+  // Pending draft changes are only for those who may see drafts.
+  const drafts = !model.drafts || seesDrafts(ctx, model.name);
+  const grant: Grant = !drafts ? { ...baseGrant, hidden: [...baseGrant.hidden, "_draft"] } : baseGrant;
   const c: Compiler = { params: [], aliasCounter: 0, ctx };
   const alias = "t0";
 
@@ -321,12 +327,12 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   const conds = [compileWhere(model, payload.where, alias, c, grant)];
   if (grant.filter) conds.push(compileWhere(model, grant.filter, alias, c));
   if (model.softDelete) {
-    const canSeeTrash = isAdmin(ctx);
+    const canSeeTrash = isEditor(ctx, model.name);
     if (payload.onlyDeleted && canSeeTrash) conds.push(`${alias}."deleted_at" IS NOT NULL`);
     else if (!(payload.withDeleted && canSeeTrash)) conds.push(`${alias}."deleted_at" IS NULL`);
   }
-  // Drafts and records in review exist only for admins; everyone else reads published content.
-  if (model.drafts && !isAdmin(ctx)) conds.push(`${alias}."_status" = 'published'`);
+  // Drafts and records in review exist only for editors; everyone else reads published content.
+  if (!drafts) conds.push(`${alias}."_status" = 'published'`);
   let rank: { sql: string; param: string } | null = null;
   if (payload.search !== undefined && payload.search !== null && String(payload.search).trim()) {
     if (!model.search.enabled) throw new HttpError(400, `Full-text search is off for ${model.name}: turn it on in the schema`);
@@ -393,6 +399,7 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);
   rows = rows.map((r) => decodeRow(model, { ...r }));
+  if (model.drafts && baseGrant.hidden.length) for (const r of rows) stripFields(r, baseGrant.hidden);
 
   let total: number | undefined;
   const wantCount = pg.countTotal === "always" || (pg.countTotal === "onRequest" && payload.count === true);

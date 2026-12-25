@@ -1,4 +1,4 @@
-import { all, q } from "./db.js";
+import { all, get, q } from "./db.js";
 import { emitSchemaChange, hasModel, listModels, normalizeModel, storeModel } from "./registry.js";
 import { IDENT, type FieldDef, type FieldType, type ModelDef, type RelationDef } from "./types.js";
 
@@ -57,14 +57,16 @@ export function introspect(opts: { tables?: string[] } = {}) {
     }
     const pk = pkCols[0];
     const fkCols = new Set(fks.map((f) => f.from));
+    // A column of Stingray password hashes (a table kept when its model was deleted) stays unreadable.
+    const hashed = new Set(cols.filter((c) => get(`SELECT 1 FROM ${q(table)} WHERE ${q(c.name)} LIKE 'scrypt$%' LIMIT 1`)).map((c) => c.name));
     const fields: FieldDef[] = cols
       .filter((c) => c.pk === 0 && !fkCols.has(c.name) && IDENT.test(c.name))
       .map((c) => ({
         name: c.name,
-        type: mapType(c.type, c.name),
+        type: hashed.has(c.name) ? ("password" as const) : mapType(c.type, c.name),
         required: !!c.notnull,
-        unique: uniqueCols.has(c.name) || undefined,
-        default: parseDefault(c.dflt_value),
+        unique: (!hashed.has(c.name) && uniqueCols.has(c.name)) || undefined,
+        default: hashed.has(c.name) ? undefined : parseDefault(c.dflt_value),
       }));
     const relations: RelationDef[] = fks
       .filter((f) => IDENT.test(f.from))

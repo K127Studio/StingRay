@@ -197,7 +197,7 @@ function build(): GraphQLSchema {
           const fields: GraphQLFieldConfigMap<any, GqlContext> = {
             [m.primaryKey]: { type: new GraphQLNonNull(GraphQLID) },
           };
-          for (const f of m.fields) fields[f.name] = { type: f.required && f.type !== "virtual" ? new GraphQLNonNull(scalarFor(m, f, enums)) : scalarFor(m, f, enums), description: f.description };
+          for (const f of m.fields) if (f.type !== "password") fields[f.name] = { type: f.required && f.type !== "virtual" ? new GraphQLNonNull(scalarFor(m, f, enums)) : scalarFor(m, f, enums), description: f.description };
           for (const r of m.relations) {
             if (r.type === "belongsTo") fields[r.foreignKey!] = { type: pkType(getModel(r.target!)) as any };
             if (r.type === "morphTo") {
@@ -214,7 +214,7 @@ function build(): GraphQLSchema {
             fields._status = { type: GraphQLString, description: "draft, in_review or published" };
             fields._published_at = { type: GraphQLString };
             fields._publish_at = { type: GraphQLString, description: "Scheduled publication" };
-            fields._draft = { type: JSONScalar, description: "Pending changes (admins only)" };
+            fields._draft = { type: JSONScalar, description: "Pending changes (only for those who may see drafts)" };
           }
           for (const r of m.relations) if (!(r.name in fields)) fields[r.name] = relationField(m, r) as any;
           return fields;

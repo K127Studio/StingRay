@@ -5,32 +5,34 @@ import { all, get, q, run, now } from "../core/db.js";
 import { newWebhookSecret, redeliver, sendTestEvent } from "../core/events.js";
 import { listHooks } from "../core/hooks.js";
 import { introspect, listUnmanagedTables } from "../core/introspect.js";
-import { createFolder, deleteFolder, deleteMedia, listFolders, listMedia, replaceMedia, updateFolder, updateMediaInfo, uploadMedia } from "../core/media.js";
-import { acquireLock, addComment, deleteComment, listComments, lockHolder, releaseLock, resolveComment } from "../core/collab.js";
+import { acquireLock, addComment, commentTarget, deleteComment, listComments, lockHolder, releaseLock, resolveComment } from "../core/collab.js";
 import { issuePreviewToken, previewUrl } from "../core/preview.js";
-import { rawRecord } from "../core/query.js";
+import { matchesFilter, rawRecord } from "../core/query.js";
 import { inviteUser, resendInvite } from "../core/invites.js";
 import { backupFile, createBackup, deleteBackup, listBackups, loadBackupSettings, restoreBackup, saveBackupSettings } from "../core/backup.js";
 import { createReadStream, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import { deleteAutomation, getAutomation, listAutomations, listRuns, runAutomation, saveAutomation } from "../core/automations.js";
 import { listRevisions, mergeTranslations, purgeRecord, readTranslations, restoreRecord, rollbackRevision } from "../core/mutations.js";
-import { deleteRole, listRoles, saveRole } from "../core/permissions.js";
+import { assertCanAssign, assertCanManage, authorize, authorizeWhole, canAccess, canAccessWhole, checkScopes, deleteRole, isAdmin, listRoles, modelAccess, panelLevel, saveRole } from "../core/permissions.js";
 import { getComponent, getModel, listComponents, listModels } from "../core/registry.js";
 import { applySchema, deleteComponent, deleteModel, exportSchema, listMigrations, saveComponent, saveModel } from "../core/schema.js";
-import { allSettings, setSetting } from "../core/system.js";
+import { publicAuth, publicStorage, saveAuth, saveStorage } from "../core/settingsecrets.js";
+import { getSetting, setSetting } from "../core/system.js";
 import { BUILTIN_PAGINATION, effectivePagination, globalPagination, HARD_MAX_LIMIT, saveGlobalPagination } from "../core/pagination.js";
 import { activeDatabase, DEFAULT_PORTS, maskDatabase, saveDatabase, testDatabase } from "../core/database.js";
 import { exportModel, importModel } from "../core/transfer.js";
 import { connectResult, disconnect, startConnect } from "../core/apps/connect.js";
 import { listAppRuns, retryRun, runOnRecord, testApp } from "../core/apps/runner.js";
 import { deleteConnection, getAppDetails, installApp, listApps, removeApp, saveConnection, saveSettings, setAppEnabled, updateApp } from "../core/apps/store.js";
-import { HttpError } from "../core/types.js";
+import { HttpError, type RequestContext } from "../core/types.js";
 import { generateClient, generateTypes } from "../api/typegen.js";
 import { getSDL } from "../api/graphql.js";
 import { OAUTH_PRESETS } from "./auth.js";
-import { adminOnly, auditMeta, body, type AppEnv } from "./env.js";
-import { config } from "../config.js";
+import { panelAccess } from "./access.js";
+import { auditMeta, body, type AppEnv } from "./env.js";
+import { mediaRoutes } from "./media.js";
+import { config, PANEL_API, publicLink } from "../config.js";
 import { EMAIL_METHODS, SENDER_FIELDS } from "../core/email/registry.js";
 import { sendEmail } from "../core/email/send.js";
 import { loadPublicEmailConfig, saveEmailConfig } from "../core/email/store.js";
@@ -42,9 +44,35 @@ import { loadAppearance, saveAppearance } from "../core/appearance.js";
 const json = (v: string | null) => (v ? JSON.parse(v) : null);
 const count = (table: string) => (get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(table)}`)?.n ?? 0) as number;
 
+/** Reading something attached to a record needs the record itself: same row filter, same hidden fields. */
+function readable(ctx: RequestContext, name: string, id: string) {
+  const model = getModel(name);
+  const grant = authorize(ctx, model.name, "read");
+  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, "Not found");
+  return { model, hidden: grant.hidden };
+}
+function editableRecord(ctx: RequestContext, name: string, id: string) {
+  const model = getModel(name);
+  if (!matchesFilter(ctx, model, id, authorize(ctx, model.name, "update").filter)) throw new HttpError(404, "Not found");
+}
+function userRole(id: number) {
+  const user = get<{ role: string }>(`SELECT role FROM _sr_users WHERE id = ?`, [id]);
+  if (!user) throw new HttpError(404, "User not found");
+  return user.role;
+}
+/** Addresses and headers of webhooks often hold a token: who may only look sees where they go, no more. */
+const shortUrl = (url: string) => {
+  try {
+    const u = new URL(url);
+    return u.pathname.length > 1 || u.search ? `${u.origin}/•••` : u.origin;
+  } catch {
+    return "•••";
+  }
+};
+
 export const systemRoutes = new Hono<AppEnv>()
-  .use("*", adminOnly)
-  // Every admin write goes to the activity log (when it is on): method, path, outcome.
+  .use("*", panelAccess)
+  // Every write from the panel goes to the activity log (when it is on): method, path, outcome.
   .use("*", async (c, next) => {
     if (c.req.method === "GET") return next();
     let status = 500;
@@ -71,7 +99,7 @@ export const systemRoutes = new Hono<AppEnv>()
       return { name: m.name, rows, cache: m.cache, softDelete: m.softDelete, introspected: !!m.introspected };
     });
     const deliveries = all(`SELECT status, COUNT(*) AS n FROM _sr_webhook_deliveries GROUP BY status`);
-    const recent = all(`SELECT id, model, record_id, action, actor, created_at FROM _sr_revisions ORDER BY id DESC LIMIT 12`);
+    const recent = all(`SELECT id, model, record_id, action, actor, created_at FROM _sr_revisions ORDER BY id DESC LIMIT 200`).filter((r) => listModels().some((m) => m.name === r.model) ? canAccess(c.get("ctx"), r.model, "read") : isAdmin(c.get("ctx"))).slice(0, 12);
     // Publishing across the models with drafts: waiting for approval, scheduled, next go-live.
     let review: { models: number; waiting: number; scheduled: number; nextAt: string | null } | null = null;
     for (const m of listModels().filter((x) => x.drafts)) {
@@ -104,7 +132,12 @@ export const systemRoutes = new Hono<AppEnv>()
   /* ---------- schema */
   .get("/models", (c) =>
     c.json({
-      models: listModels().map((m) => ({ ...m, effectivePagination: effectivePagination(m) })),
+      models: listModels().map((m) => ({
+        ...m,
+        effectivePagination: effectivePagination(m),
+        // What this person may do with its records, for the buttons of the panel.
+        access: modelAccess(c.get("ctx"), m.name),
+      })),
       components: listComponents(),
       env: config.env,
       pagination: { global: globalPagination(), builtin: BUILTIN_PAGINATION, hardMax: HARD_MAX_LIMIT },
@@ -143,11 +176,11 @@ export const systemRoutes = new Hono<AppEnv>()
   /* ---------- roles & users */
   .get("/roles", (c) => c.json(listRoles()))
   .put("/roles/:name", async (c) => {
-    saveRole({ ...(await body(c)), name: c.req.param("name") });
+    saveRole(c.get("ctx"), { ...(await body(c)), name: c.req.param("name") });
     return c.json({ ok: true });
   })
   .delete("/roles/:name", (c) => {
-    deleteRole(c.req.param("name"));
+    deleteRole(c.get("ctx"), c.req.param("name"));
     return c.json({ ok: true });
   })
   .get("/users", (c) =>
@@ -164,13 +197,22 @@ export const systemRoutes = new Hono<AppEnv>()
   .post("/users", async (c) => {
     const b = await body(c);
     if (!b.email || !b.password) throw new HttpError(400, "email and password required");
-    const res = run(`INSERT INTO _sr_users (email, password_hash, role, provider, created_at) VALUES (?, ?, ?, 'local', ?)`, [b.email, hashPassword(b.password), b.role ?? "authenticated", now()]);
+    const role = String(b.role ?? "");
+    assertCanAssign(c.get("ctx"), role);
+    if (get(`SELECT 1 FROM _sr_users WHERE email = ?`, [b.email])) throw new HttpError(409, "A user with this email already exists");
+    const res = run(`INSERT INTO _sr_users (email, password_hash, role, provider, created_at) VALUES (?, ?, ?, 'local', ?)`, [b.email, hashPassword(b.password), role, now()]);
     return c.json({ id: Number(res.lastInsertRowid) }, 201);
   })
   .patch("/users/:id", async (c) => {
     const b = await body(c);
     const id = Number(c.req.param("id"));
-    if (b.role !== undefined) run(`UPDATE _sr_users SET role = ? WHERE id = ?`, [b.role, id]);
+    const role = userRole(id);
+    assertCanManage(c.get("ctx"), role);
+    if (b.role !== undefined && b.role !== role) {
+      if (id === c.get("ctx").user?.id) throw new HttpError(400, "You cannot change your own role");
+      assertCanAssign(c.get("ctx"), String(b.role));
+      run(`UPDATE _sr_users SET role = ? WHERE id = ?`, [b.role, id]);
+    }
     if (b.disabled !== undefined) {
       if (id === c.get("ctx").user?.id && b.disabled) throw new HttpError(400, "You cannot disable yourself");
       run(`UPDATE _sr_users SET disabled = ? WHERE id = ?`, [b.disabled ? 1 : 0, id]);
@@ -182,6 +224,7 @@ export const systemRoutes = new Hono<AppEnv>()
   .delete("/users/:id", (c) => {
     const id = Number(c.req.param("id"));
     if (id === c.get("ctx").user?.id) throw new HttpError(400, "You cannot delete yourself");
+    assertCanManage(c.get("ctx"), userRole(id));
     run(`DELETE FROM _sr_users WHERE id = ?`, [id]);
     return c.json({ ok: true });
   })
@@ -200,13 +243,18 @@ export const systemRoutes = new Hono<AppEnv>()
   .post("/api-keys", async (c) => {
     const b = await body(c);
     if (!b.name) throw new HttpError(400, "name required");
-    return c.json(createApiKey(b), 201);
+    return c.json(createApiKey({ ...b, scopes: checkScopes(c.get("ctx"), b.scopes) }), 201);
   })
   .patch("/api-keys/:id", async (c) => {
     const b = await body(c);
     const id = Number(c.req.param("id"));
+    const key = get<{ scopes: string }>(`SELECT scopes FROM _sr_api_keys WHERE id = ?`, [id]);
+    if (!key) throw new HttpError(404, "API key not found");
+    // Anyone who manages keys may revoke one; changing it takes at least the access it gives.
+    if (!isAdmin(c.get("ctx")) && Object.keys(b).some((k) => k !== "revoked" || !b.revoked)) checkScopes(c.get("ctx"), json(key.scopes) ?? {});
     if (b.revoked !== undefined) run(`UPDATE _sr_api_keys SET revoked = ? WHERE id = ?`, [b.revoked ? 1 : 0, id]);
-    if (b.scopes) run(`UPDATE _sr_api_keys SET scopes = ? WHERE id = ?`, [b.scopes, id]);
+    if (b.scopes) run(`UPDATE _sr_api_keys SET scopes = ? WHERE id = ?`, [checkScopes(c.get("ctx"), b.scopes), id]);
+    cache.clear();
     if (b.ipWhitelist) run(`UPDATE _sr_api_keys SET ip_whitelist = ? WHERE id = ?`, [b.ipWhitelist, id]);
     if (b.rateLimit !== undefined) run(`UPDATE _sr_api_keys SET rate_limit = ? WHERE id = ?`, [b.rateLimit, id]);
     if (b.expiresAt !== undefined) run(`UPDATE _sr_api_keys SET expires_at = ? WHERE id = ?`, [b.expiresAt || null, id]);
@@ -224,7 +272,7 @@ export const systemRoutes = new Hono<AppEnv>()
         `SELECT w.*, (SELECT COUNT(*) FROM _sr_webhook_deliveries d WHERE d.webhook_id = w.id AND d.status = 'failed') AS failed,
                 (SELECT COUNT(*) FROM _sr_webhook_deliveries d WHERE d.webhook_id = w.id) AS total
          FROM _sr_webhooks w ORDER BY w.id DESC`,
-      ).map((w) => ({ ...w, events: json(w.events), enabled: !!w.enabled })),
+      ).map((w) => ({ ...w, ...(panelLevel(c.get("ctx"), "webhooks") === "write" ? {} : { secret: null, url: shortUrl(w.url) }), events: json(w.events), enabled: !!w.enabled })),
     ),
   )
   .post("/webhooks", async (c) => {
@@ -271,48 +319,64 @@ export const systemRoutes = new Hono<AppEnv>()
       `SELECT d.*, w.name AS webhook_name, w.url FROM _sr_webhook_deliveries d JOIN _sr_webhooks w ON w.id = d.webhook_id WHERE ${where} ORDER BY d.id DESC LIMIT ${Math.min(Number(b.limit ?? 100), 500)}`,
       params,
     );
-    return c.json(rows.map((r) => ({ ...r, payload: json(r.payload) })));
+    const write = panelLevel(c.get("ctx"), "webhooks") === "write";
+    // The payload is the record: shown to whoever may read it anyway.
+    return c.json(rows.map((r) => ({ ...r, url: write ? r.url : shortUrl(r.url), payload: write || ["read", "write"].includes(panelLevel(c.get("ctx"), "content")) ? json(r.payload) : null })));
   })
   .post("/deliveries/:id/redeliver", (c) => c.json({ deliveryId: redeliver(Number(c.req.param("id"))) }))
 
   /* ---------- history & trash */
-  .get("/revisions/:model/:id", (c) => c.json(listRevisions(c.req.param("model"), c.req.param("id"))))
+  .get("/revisions/:model/:id", (c) => {
+    // A deleted model keeps its history, for admins.
+    if (!isAdmin(c.get("ctx"))) authorizeWhole(c.get("ctx"), c.req.param("model"), "read");
+    return c.json(listRevisions(c.req.param("model"), c.req.param("id")));
+  })
   .post("/revisions/:id/rollback", (c) => c.json({ data: rollbackRevision(c.get("ctx"), Number(c.req.param("id"))) }))
   .post("/trash/:model/:id/restore", (c) => c.json({ data: restoreRecord(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
   .delete("/trash/:model/:id", (c) => c.json(purgeRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"))))
   /* Live translations by locale; ?draft=1 puts the pending ones on top, as the editor sees them. */
   .get("/translations/:model/:id", (c) => {
-    const model = getModel(c.req.param("model"));
+    const { model, hidden } = readable(c.get("ctx"), c.req.param("model"), c.req.param("id"));
     const live = readTranslations(model, c.req.param("id"));
-    if (!c.req.query("draft") || !model.drafts) return c.json(live);
-    return c.json(mergeTranslations(live, rawRecord(model, c.req.param("id"))?._draft?.__translations));
+    const all = !c.req.query("draft") || !model.drafts ? live : mergeTranslations(live, rawRecord(model, c.req.param("id"))?._draft?.__translations);
+    return c.json(Object.fromEntries(Object.entries(all).map(([locale, values]) => [locale, Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.includes(k)))])));
   })
 
   /* ---------- preview, locks, comments, review */
   .post("/preview/:model/:id", async (c) => {
     const model = getModel(c.req.param("model"));
+    authorizeWhole(c.get("ctx"), model.name, "read");
     const id = c.req.param("id");
     const record = rawRecord(model, id);
     if (!record) throw new HttpError(404, "Not found");
     const b = await body(c).catch(() => ({}));
     const { token, expiresAt } = issuePreviewToken(model.name, id, Number(b?.ttl) || undefined);
-    return c.json({ token, expiresAt, url: previewUrl(model, record, token), apiUrl: `${config.publicUrl.replace(/\/$/, "")}/preview/${model.name}/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}` });
+    return c.json({ token, expiresAt, url: previewUrl(model, record, token), apiUrl: publicLink(`${PANEL_API}/preview/${model.name}/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}`) });
   })
-  .get("/locks/:model/:id", (c) => c.json({ holder: lockHolder(c.req.param("model"), c.req.param("id")) }))
+  .get("/locks/:model/:id", (c) => {
+    readable(c.get("ctx"), c.req.param("model"), c.req.param("id"));
+    return c.json({ holder: lockHolder(c.req.param("model"), c.req.param("id")) });
+  })
   .post("/locks/:model/:id", async (c) => {
     const b = await body(c).catch(() => ({}));
+    editableRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"));
     return c.json(acquireLock(c.get("ctx"), c.req.param("model"), c.req.param("id"), !!b?.force));
   })
   .delete("/locks/:model/:id", (c) => {
     releaseLock(c.get("ctx"), c.req.param("model"), c.req.param("id"));
     return c.json({ ok: true });
   })
-  .get("/comments/:model/:id", (c) => c.json(listComments(c.req.param("model"), c.req.param("id"))))
+  .get("/comments/:model/:id", (c) => {
+    readable(c.get("ctx"), c.req.param("model"), c.req.param("id"));
+    return c.json(listComments(c.req.param("model"), c.req.param("id")));
+  })
   .post("/comments/:model/:id", async (c) => {
-    getModel(c.req.param("model"));
+    readable(c.get("ctx"), c.req.param("model"), c.req.param("id"));
     return c.json(addComment(c.get("ctx"), c.req.param("model"), c.req.param("id"), (await body(c)).body), 201);
   })
   .patch("/comments/:id", async (c) => {
+    const on = commentTarget(Number(c.req.param("id")));
+    readable(c.get("ctx"), on.model, on.record_id);
     resolveComment(Number(c.req.param("id")), !!(await body(c)).resolved);
     return c.json({ ok: true });
   })
@@ -323,7 +387,7 @@ export const systemRoutes = new Hono<AppEnv>()
   /** Everything waiting for an approver, and what is scheduled, across models. */
   .get("/review", (c) => {
     const items: any[] = [];
-    for (const m of listModels().filter((x) => x.drafts)) {
+    for (const m of listModels().filter((x) => x.drafts && canAccessWhole(c.get("ctx"), x.name, "read"))) {
       const label = m.fields.find((f) => f.type === "string")?.name;
       const rows = all(
         `SELECT ${q(m.primaryKey)} AS id, ${label ? `${q(label)} AS label, ` : ""}"_status" AS status, "_publish_at" AS publish_at, "_draft" AS draft${m.timestamps ? ', "updated_at" AS updated_at' : ""} FROM ${q(m.table)}
@@ -404,7 +468,11 @@ export const systemRoutes = new Hono<AppEnv>()
   })
 
   /* ---------- automations */
-  .get("/automations", (c) => c.json(listAutomations()))
+  .get("/automations", (c) => {
+    const list = listAutomations();
+    if (panelLevel(c.get("ctx"), "automations") === "write") return c.json(list);
+    return c.json(list.map((a: any) => ({ ...a, actions: a.actions?.map((x: any) => (x.type === "webhook" ? { ...x, url: shortUrl(x.url), headers: undefined } : x)) })));
+  })
   .post("/automations", async (c) => c.json(saveAutomation(null, await body(c)), 201))
   .put("/automations/:id", async (c) => c.json(saveAutomation(Number(c.req.param("id")), await body(c))))
   .delete("/automations/:id", (c) => {
@@ -426,8 +494,23 @@ export const systemRoutes = new Hono<AppEnv>()
   })
 
   /* ---------- settings, cache, hooks */
-  // email holds encrypted secrets: never sent raw, its own routes below give the public view.
-  .get("/settings", (c) => c.json({ settings: { ...allSettings(), database: maskDatabase(), pagination: globalPagination(), email: undefined, security: undefined, appearance: loadAppearance() }, oauthPresets: OAUTH_PRESETS }))
+  // Only these, each without its secrets: email, security and apps have their own routes.
+  .get("/settings", (c) =>
+    c.json({
+      settings: {
+        auth: publicAuth(),
+        storage: publicStorage(),
+        database: maskDatabase(),
+        pagination: globalPagination(),
+        appearance: loadAppearance(),
+        rateLimit: getSetting("rateLimit"),
+        cache: getSetting("cache"),
+        i18n: getSetting("i18n"),
+      },
+      oauthPresets: OAUTH_PRESETS,
+      oauthCallback: publicLink(`${PANEL_API}/auth/oauth/<provider>/callback`),
+    }),
+  )
   .get("/security", (c) => c.json({ config: publicSecurity() }))
   .put("/security", async (c) => c.json({ config: saveSecurity(await body(c)) }))
   .post("/security/logs/test", async (c) => c.json(await testLogStorage()))
@@ -436,7 +519,10 @@ export const systemRoutes = new Hono<AppEnv>()
     return c.json({ entries: recentAudit(), status: auditStatus() });
   })
   .put("/appearance", async (c) => c.json(saveAppearance(await body(c))))
-  .post("/users/:id/2fa/reset", (c) => c.json(resetTwoFactor(Number(c.req.param("id")), auditMeta(c))))
+  .post("/users/:id/2fa/reset", (c) => {
+    assertCanManage(c.get("ctx"), userRole(Number(c.req.param("id"))));
+    return c.json(resetTwoFactor(Number(c.req.param("id")), auditMeta(c)));
+  })
   .get("/email", (c) => c.json({ config: loadPublicEmailConfig(), methods: EMAIL_METHODS, senderFields: SENDER_FIELDS }))
   .put("/email", async (c) => c.json({ config: saveEmailConfig(await body(c)) }))
   .post("/email/test", async (c) => {
@@ -461,7 +547,11 @@ export const systemRoutes = new Hono<AppEnv>()
   .put("/settings/:key", async (c) => {
     const key = c.req.param("key");
     if (key === "pagination") return c.json(saveGlobalPagination(await body(c)));
-    if (!["auth", "rateLimit", "storage", "cache", "i18n"].includes(key)) throw new HttpError(400, "Unknown settings key");
+    if (key === "auth" || key === "storage") {
+      (key === "auth" ? saveAuth : saveStorage)(await body(c));
+      return c.json({ ok: true });
+    }
+    if (!["rateLimit", "cache", "i18n"].includes(key)) throw new HttpError(400, "Unknown settings key");
     setSetting(key, await body(c));
     return c.json({ ok: true });
   })
@@ -474,40 +564,13 @@ export const systemRoutes = new Hono<AppEnv>()
   .get("/hooks", (c) => c.json(listHooks()))
 
   /* ---------- media */
-  .get("/media", (c) => c.json(listMedia(c.req.query("folder"), c.req.query("q"))))
-  .get("/media/folders", (c) => c.json(listFolders()))
-  .post("/media/folders", async (c) => {
-    const b = await body(c);
-    return c.json(createFolder(b.name, b.parentId), 201);
-  })
-  .patch("/media/folders/:id", async (c) => c.json(updateFolder(Number(c.req.param("id")), await body(c))))
-  .delete("/media/folders/:id", (c) => {
-    deleteFolder(Number(c.req.param("id")));
-    return c.json({ ok: true });
-  })
-  .post("/media", async (c) => {
-    const form = await c.req.parseBody({ all: true });
-    const files = ([] as unknown[]).concat(form.file ?? form["file[]"] ?? []).filter((f): f is File => f instanceof File);
-    if (!files.length) throw new HttpError(400, "No file in field 'file'");
-    const out: any[] = [];
-    for (const f of files) out.push(await uploadMedia(f, typeof form.alt === "string" ? form.alt : undefined, typeof form.folder === "string" ? form.folder : undefined));
-    return c.json(out, 201);
-  })
-  .post("/media/:id/replace", async (c) => {
-    const form = await c.req.parseBody();
-    if (!(form.file instanceof File)) throw new HttpError(400, "No file in field 'file'");
-    return c.json(await replaceMedia(Number(c.req.param("id")), form.file));
-  })
-  .patch("/media/:id", async (c) => c.json(updateMediaInfo(Number(c.req.param("id")), await body(c))))
-  .delete("/media/:id", async (c) => {
-    await deleteMedia(Number(c.req.param("id")));
-    return c.json({ ok: true });
-  })
+  .route("/media", mediaRoutes)
 
   /* ---------- import / export / SDK */
   .get("/data/:model/export", (c) => {
     const format = c.req.query("format") === "json" ? "json" : "csv";
     const model = c.req.param("model");
+    authorizeWhole(c.get("ctx"), model, "read");
     c.header("content-disposition", `attachment; filename="${model}.${format}"`);
     c.header("content-type", format === "json" ? "application/json" : "text/csv; charset=utf-8");
     return c.body(exportModel(model, format));

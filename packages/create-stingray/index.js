@@ -91,4 +91,4 @@ Next steps:
 ${install ? "" : "  npm install\n"}  set ADMIN_EMAIL and ADMIN_PASSWORD in .env
   npm run dev
 
-Admin: http://localhost:4000/admin/`);
+Panel: http://localhost:4000/stingray/`);

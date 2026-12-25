@@ -7,6 +7,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import sharp from "sharp";
 import { config } from "../config.js";
 import { all, get, run, now } from "./db.js";
+import { openSecret } from "./settingsecrets.js";
 import { getSetting } from "./system.js";
 import { HttpError } from "./types.js";
 
@@ -146,7 +147,7 @@ export class S3Adapter implements StorageAdapter {
 export function adapterFor(driver?: string): StorageAdapter {
   const settings = getSetting("storage");
   const d = driver ?? settings.driver ?? "local";
-  if (d === "s3" || d === "r2") return new S3Adapter(d, settings.s3);
+  if (d === "s3" || d === "r2") return new S3Adapter(d, { ...settings.s3, secretAccessKey: openSecret(settings.s3?.secretAccessKey) });
   return new LocalAdapter();
 }
 

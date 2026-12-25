@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { config } from "../../config.js";
+import { PANEL, PANEL_API, publicLink } from "../../config.js";
 import { HttpError } from "../types.js";
 import { findApp, loadModule } from "./catalog.js";
 import { createServices } from "./services.js";
@@ -20,7 +20,7 @@ const results = new Map<string, { app: string; ok: boolean; message: string; at:
 const forgetOld = () => {
   for (const map of [pending, results]) for (const [k, v] of map) if (Date.now() - v.at > WAIT_MS) map.delete(k);
 };
-const redirectUri = () => `${config.publicUrl.replace(/\/$/, "")}/app-connect/callback`;
+const redirectUri = () => publicLink(`${PANEL_API}/app-connect/callback`);
 
 export function startConnect(id: string) {
   const { manifest } = findApp(id);
@@ -75,7 +75,7 @@ export async function finishConnect(query: Record<string, string>): Promise<stri
   }
   const key = randomBytes(16).toString("base64url");
   results.set(key, { app: id, at: Date.now(), ...result });
-  return `/admin/apps/${encodeURIComponent(id)}?connect=${key}`;
+  return `${PANEL}/apps/${encodeURIComponent(id)}?connect=${key}`;
 }
 
 export function connectResult(id: string, key: string) {

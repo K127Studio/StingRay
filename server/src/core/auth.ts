@@ -1,7 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { config } from "../config.js";
 import { get, run, now } from "./db.js";
-import { getSetting } from "./system.js";
 import { HttpError, type ApiKeyInfo, type RequestContext, type User } from "./types.js";
 
 /* ----------------------------------------------------------------- passwords */
@@ -99,19 +98,6 @@ export function login(email: string, password: string) {
   return issueSession(user);
 }
 
-export function register(email: string, password: string, role?: string) {
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, "Invalid email");
-  if (get(`SELECT 1 FROM _sr_users WHERE email = ?`, [email])) throw new HttpError(409, "Email already registered");
-  const finalRole = role ?? getSetting("auth").defaultRole ?? "authenticated";
-  const res = run(`INSERT INTO _sr_users (email, password_hash, role, provider, created_at) VALUES (?, ?, ?, 'local', ?)`, [
-    email,
-    hashPassword(password),
-    finalRole,
-    now(),
-  ]);
-  return get<UserRow>(`SELECT * FROM _sr_users WHERE id = ?`, [Number(res.lastInsertRowid)])!;
-}
-
 /** Refresh token rotation with reuse detection: a revoked token used again kills its whole family. */
 export function refresh(token: string) {
   const row = get<{ user_id: number; family: string; revoked: number; expires_at: string }>(
@@ -150,23 +136,16 @@ export function resetPassword(token: string, password: string) {
   run(`UPDATE _sr_refresh_tokens SET revoked = 1 WHERE user_id = ?`, [user.id]);
 }
 
-export function upsertOAuthUser(provider: string, providerId: string, email: string) {
+/**
+ * OAuth signs in people who already have a Stingray account; it never creates one. The first time
+ * the account is found by email, which the provider must have verified.
+ */
+export function findOAuthUser(provider: string, providerId: string, email: string | null) {
   let user = get<UserRow>(`SELECT * FROM _sr_users WHERE provider = ? AND provider_id = ?`, [provider, providerId]);
-  if (!user) user = get<UserRow>(`SELECT * FROM _sr_users WHERE email = ?`, [email]);
-  if (user) {
-    run(`UPDATE _sr_users SET provider = COALESCE(provider, ?), provider_id = COALESCE(provider_id, ?), last_login_at = ? WHERE id = ?`, [provider, providerId, now(), user.id]);
-  } else {
-    const res = run(`INSERT INTO _sr_users (email, role, provider, provider_id, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?)`, [
-      email,
-      getSetting("auth").defaultRole ?? "authenticated",
-      provider,
-      providerId,
-      now(),
-      now(),
-    ]);
-    user = get<UserRow>(`SELECT * FROM _sr_users WHERE id = ?`, [Number(res.lastInsertRowid)]);
-  }
-  if (!user || user.disabled) throw new HttpError(401, "User disabled");
+  if (!user && email) user = get<UserRow>(`SELECT * FROM _sr_users WHERE email = ? AND provider_id IS NULL`, [email]);
+  if (!user) throw new HttpError(403, "No Stingray account for this sign-in: ask an administrator for an invitation");
+  if (user.disabled) throw new HttpError(401, "User disabled");
+  run(`UPDATE _sr_users SET provider = ?, provider_id = ?, last_login_at = ? WHERE id = ?`, [provider, providerId, now(), user.id]);
   return user;
 }
 

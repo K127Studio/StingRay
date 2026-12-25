@@ -28,13 +28,16 @@ export const RULES = {
   resetPerIp: { max: 10, windowMs: 60 * 60_000 },
   /** Reset and invitation tokens tried from one address. */
   tokenPerIp: { max: 20, windowMs: 15 * 60_000 },
-  registerPerIp: { max: 10, windowMs: 60 * 60_000 },
+  /** Wrong passwords for one record through POST /api/:model/verify. */
+  verifyPerRecord: { max: 10, windowMs: 15 * 60_000 },
 } satisfies Record<string, Rule>;
 
 function bucket(key: string, rule: Rule) {
   const now = Date.now();
   let w = buckets.get(key);
   if (!w || w.resetAt <= now) {
+    // Keys come from what callers send: do not keep the finished ones forever.
+    if (buckets.size > 10_000) for (const [k, v] of buckets) if (v.resetAt <= now) buckets.delete(k);
     w = { count: 0, resetAt: now + rule.windowMs };
     buckets.set(key, w);
   }

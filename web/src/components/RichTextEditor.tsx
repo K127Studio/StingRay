@@ -5,13 +5,27 @@ import Image from "@tiptap/extension-image";
 import { Box, Button, Card, Divider, Image as Picture, Input, Label, Select } from "@dem-ui/core/base";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { Bold, Code, Heading2, Heading3, ImageIcon, Italic, Link2, List, ListOrdered, Minus, Quote, Redo2, SquareCode, Strikethrough, Underline, Undo2 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, apiUrl, publicPath } from "../lib/api";
 import { useAsync } from "../lib/ui";
 
 /**
  * Rich text field: a Tiptap editor that reads and writes the ProseMirror JSON document Stingray
  * stores ({ type: "doc", content: [...] }). The nodes and marks match what the API accepts.
  */
+
+/** The document keeps the public address of an image (/media/…); on screen it goes through the panel's own path. */
+const MediaImage = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      src: {
+        default: null,
+        parseHTML: (el: HTMLElement) => publicPath(el.getAttribute("src") ?? "") || null,
+        renderHTML: (a: { src?: string | null }) => ({ src: a.src ? apiUrl(a.src) : null }),
+      },
+    };
+  },
+});
 
 export type RichDoc = { type: "doc"; content?: any[] };
 
@@ -21,7 +35,7 @@ export function RichTextEditor({ label, value, onChange, minHeight = 160 }: { la
   const [linking, setLinking] = useState(false);
   const [picking, setPicking] = useState(false);
   const editor = useEditor({
-    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true, protocols: ["mailto"] } }), Image],
+    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true, protocols: ["mailto"] } }), MediaImage],
     content: value && typeof value === "object" ? value : "",
     editorProps: { attributes: { class: "sr-prose focus:outline-none", style: `min-height:${minHeight}px` } },
     onUpdate: ({ editor: e }) => {
@@ -154,7 +168,7 @@ function ImageModal({ editor, onClose }: { editor: Editor; onClose: () => void }
       <ModalBody>
         <Box className="flex flex-col gap-4">
           <Select searchable label="From the media library" placeholder="— choose —" value={id} onChange={setId} options={[{ value: "", label: "— choose —" }, ...images.map((m) => ({ value: String(m.id), label: `${m.original_name} · #${m.id}` }))]} />
-          {picked && <Picture src={`${picked.url}?w=480&format=webp`} alt={picked.alt ?? ""} fit="contain" roundness="control" className="max-h-48 border border-border" />}
+          {picked && <Picture src={`${apiUrl(picked.url)}?w=480&format=webp`} alt={picked.alt ?? ""} fit="contain" roundness="control" className="max-h-48 border border-border" />}
           {!picked && <Input label="…or an image URL" value={url} onChange={setUrl} placeholder="https://…" />}
         </Box>
       </ModalBody>

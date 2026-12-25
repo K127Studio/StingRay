@@ -73,6 +73,8 @@ export function unstoreComponent(name: string) {
 }
 
 const RESERVED = new Set(["id", "created_at", "updated_at", "deleted_at", "_status", "_published_at", "_publish_at", "_draft", "_translations", "_locale"]);
+/** Users, keys, settings: a model on top of these would open them to whoever edits the schema. */
+const INTERNAL_TABLE = /^(_sr_|__sr_|sqlite_)/i;
 const SEARCHABLE = new Set(["string", "text", "richtext", "enum", "uuid"]);
 
 export function normalizeModel(input: Partial<ModelDef> & { name: string }): ModelDef {
@@ -103,6 +105,7 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
   if (def.workflow.enabled && !def.drafts) throw new HttpError(400, "The review workflow needs drafts turned on");
   if (def.previewUrl && !/^https?:\/\//.test(def.previewUrl)) throw new HttpError(400, "Preview URL must start with http(s)://");
   if (!IDENT.test(def.table)) throw new HttpError(400, `Invalid table name: ${def.table}`);
+  if (INTERNAL_TABLE.test(def.table)) throw new HttpError(400, `Table "${def.table}" belongs to Stingray`);
   const seen = new Set<string>();
   for (const f of def.fields) {
     if (!IDENT.test(f.name)) throw new HttpError(400, `Invalid field name: ${f.name}`);
@@ -111,6 +114,12 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
     if (f.type === "enum" && !f.enumValues?.length) throw new HttpError(400, `Enum field "${f.name}" needs values`);
     if (f.type === "component" && !f.component) throw new HttpError(400, `Component field "${f.name}" needs a component`);
     if (f.type === "virtual" && !f.expression) throw new HttpError(400, `Virtual field "${f.name}" needs an expression`);
+    if (f.type === "password") {
+      if (def.drafts) throw new HttpError(400, `Password field "${f.name}": not on models with drafts, where pending changes are visible`);
+      delete f.default;
+      delete f.unique;
+      delete f.translatable;
+    }
     if (f.validation?.pattern) {
       try {
         new RegExp(f.validation.pattern);
@@ -120,8 +129,13 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
     }
     seen.add(f.name);
   }
+  const passwords = def.fields.filter((f) => f.type === "password").map((f) => f.name.toLowerCase());
   for (const f of def.fields) {
+    const words: string[] = f.type === "virtual" ? (f.expression!.toLowerCase().match(/\w+/g) ?? []) : [];
+    if (words.some((w) => passwords.includes(w))) throw new HttpError(400, `Virtual field "${f.name}" cannot read a password field`);
+    if (words.some((w) => INTERNAL_TABLE.test(w))) throw new HttpError(400, `Virtual field "${f.name}" cannot read Stingray's own tables`);
     if (!f.condition) continue;
+    if (passwords.includes(f.condition.field.toLowerCase())) throw new HttpError(400, `Field "${f.name}": a condition cannot use a password`);
     if (f.condition.field === f.name || !def.fields.some((x) => x.name === f.condition!.field)) throw new HttpError(400, `Field "${f.name}": condition needs another field of this model`);
     if (!["eq", "neq", "in", "truthy", "falsy"].includes(f.condition.op)) throw new HttpError(400, `Field "${f.name}": unknown condition operator`);
   }
@@ -139,6 +153,8 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
       r.foreignKey ||= `${def.name}_id`;
       r.otherKey ||= r.foreignKey === `${r.target}_id` ? `${r.name}_id` : `${r.target}_id`;
     }
+    for (const name of [r.foreignKey, r.through, r.otherKey]) if (name && !IDENT.test(name)) throw new HttpError(400, `Relation "${r.name}": invalid name ${name}`);
+    if (r.through && INTERNAL_TABLE.test(r.through)) throw new HttpError(400, `Table "${r.through}" belongs to Stingray`);
     if (r.type === "morphTo") r.morphTypes ??= [];
   }
   const pagination = normalizeModelPagination(def, input.pagination);
@@ -146,9 +162,9 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
   return def;
 }
 
-/** Physical columns readable on a model (pk, fields, fks, system columns), virtual excluded. */
+/** Physical columns readable on a model (pk, fields, fks, system columns): no virtual ones, no passwords. */
 export function physicalColumns(model: ModelDef): string[] {
-  const cols = [model.primaryKey, ...model.fields.filter((f) => f.type !== "virtual").map((f) => f.name)];
+  const cols = [model.primaryKey, ...model.fields.filter((f) => f.type !== "virtual" && f.type !== "password").map((f) => f.name)];
   for (const r of model.relations) {
     if (r.type === "belongsTo") cols.push(r.foreignKey!);
     if (r.type === "morphTo") cols.push(`${r.name}_type`, `${r.name}_id`);

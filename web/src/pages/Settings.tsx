@@ -1,99 +1,119 @@
 import { useEffect, useState } from "react";
-import { TabHeading } from "@dem-ui/core/ui";
+import { FormNote, TabHeading } from "@dem-ui/core/ui";
 import { Badge, Box, Button, Card, Code, Fieldset, Input, Select, Switch, Text } from "@dem-ui/core/base";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
 import { Download, Plus, Save, Trash2 } from "lucide-react";
+import { useAccess } from "../lib/access";
 import { api, download } from "../lib/api";
 import { Loading, Panel, useAction, useAsync } from "../lib/ui";
 import { DatabaseSettings } from "./DatabaseSettings";
 import { PaginationSettingsPanel } from "./PaginationSettings";
-import { EmailSettings } from "./EmailSettings";
-import { SecuritySettings } from "./SecuritySettings";
+import { EmailSettings, SecretField, type SecretInput } from "./EmailSettings";
+import { MyTwoFactor, SecuritySettings } from "./SecuritySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { BackupSettings } from "./BackupSettings";
 
 export function SettingsPage() {
-  const { data, reload } = useAsync(() => api.get("/system/settings"), []);
+  const access = useAccess();
+  const settings = access.canView("settings");
+  const { data, reload } = useAsync(() => (settings ? api.get("/system/settings") : Promise.resolve(null)), []);
   const [s, setS] = useState<any>(null);
   const act = useAction();
   useEffect(() => data && setS(structuredClone(data.settings)), [data]);
-  if (!s) return <Loading />;
+  if (settings && !s) return <Loading />;
   const save = async (key: string) => (await act(() => api.put(`/system/settings/${key}`, s[key]), "Settings saved")) && reload();
   const patch = (key: string, value: any) => setS((x: any) => ({ ...x, [key]: { ...x[key], ...value } }));
 
   return (
     <Box className="flex flex-col gap-6">
       <TabHeading title="Settings" />
-      <Tabs defaultValue="auth" variant="enclosed">
+      {access.level("settings") === "read" && <FormNote>View only: your role can look at these settings, not change them.</FormNote>}
+      <Tabs defaultValue={settings ? "auth" : "account"} variant="enclosed">
         <TabsList>
-          <TabsTrigger value="auth">Authentication</TabsTrigger>
-          <TabsTrigger value="rate">Rate limiting</TabsTrigger>
-          <TabsTrigger value="pagination">Pagination</TabsTrigger>
-          <TabsTrigger value="database">Database</TabsTrigger>
-          <TabsTrigger value="storage">Storage</TabsTrigger>
-          <TabsTrigger value="backups">Backups</TabsTrigger>
-          <TabsTrigger value="email">Email</TabsTrigger>
-          <TabsTrigger value="security">Security</TabsTrigger>
-          <TabsTrigger value="appearance">Appearance</TabsTrigger>
-          <TabsTrigger value="sdk">SDK & types</TabsTrigger>
+          <TabsTrigger value="account">My account</TabsTrigger>
+          {settings && <TabsTrigger value="auth">Sign-in</TabsTrigger>}
+          {settings && <TabsTrigger value="rate">Rate limiting</TabsTrigger>}
+          {settings && <TabsTrigger value="pagination">Pagination</TabsTrigger>}
+          {settings && <TabsTrigger value="database">Database</TabsTrigger>}
+          {settings && <TabsTrigger value="storage">Storage</TabsTrigger>}
+          {access.canView("backups") && <TabsTrigger value="backups">Backups</TabsTrigger>}
+          {settings && <TabsTrigger value="email">Email</TabsTrigger>}
+          {settings && <TabsTrigger value="security">Security</TabsTrigger>}
+          {settings && <TabsTrigger value="appearance">Appearance</TabsTrigger>}
+          {access.canView("schema") && <TabsTrigger value="sdk">SDK & types</TabsTrigger>}
         </TabsList>
 
-        <TabsContent value="auth">
-          <Box className="flex flex-col gap-6">
-            <Panel title="Application users" subtitle="JWT HS256 (15 min) + refresh tokens with rotation and reuse detection" actions={<Button size="sm" icon={<Save className="h-4 w-4" />} onClick={() => save("auth")}>Save</Button>}>
-              <Box className="grid items-start gap-4 md:grid-cols-2">
-                <Switch checked={!!s.auth.allowRegistration} onChange={(v) => patch("auth", { allowRegistration: v })} label="Public registration" description="POST /auth/register" />
-                <Input label="Default role" value={s.auth.defaultRole ?? "authenticated"} onChange={(v) => patch("auth", { defaultRole: v })} />
-              </Box>
-            </Panel>
-            <OAuthProviders s={s} setS={setS} presets={data.oauthPresets} onSave={() => save("auth")} />
-          </Box>
+        <TabsContent value="account">
+          <MyTwoFactor />
         </TabsContent>
 
-        <TabsContent value="rate">
-          <RateLimits s={s} setS={setS} onSave={() => save("rateLimit")} />
-        </TabsContent>
+        {settings && s && (
+          <TabsContent value="auth">
+            <Box className="flex flex-col gap-6">
+              <OAuthProviders s={s} setS={setS} presets={data.oauthPresets} callback={data.oauthCallback} onSave={() => save("auth")} />
+            </Box>
+          </TabsContent>
+        )}
 
-        <TabsContent value="pagination">
-          <PaginationSettingsPanel />
-        </TabsContent>
+        {settings && s && (
+          <TabsContent value="rate">
+            <RateLimits s={s} setS={setS} onSave={() => save("rateLimit")} />
+          </TabsContent>
+        )}
 
-        <TabsContent value="database">
-          <DatabaseSettings />
-        </TabsContent>
+        {settings && s && (
+          <TabsContent value="pagination">
+            <PaginationSettingsPanel />
+          </TabsContent>
+        )}
+
+        {settings && s && (
+          <TabsContent value="database">
+            <DatabaseSettings />
+          </TabsContent>
+        )}
 
         <TabsContent value="backups">
           <BackupSettings />
         </TabsContent>
 
-        <TabsContent value="email">
-          <EmailSettings />
-        </TabsContent>
+        {settings && s && (
+          <TabsContent value="email">
+            <EmailSettings />
+          </TabsContent>
+        )}
 
-        <TabsContent value="security">
-          <SecuritySettings />
-        </TabsContent>
+        {settings && s && (
+          <TabsContent value="security">
+            <SecuritySettings />
+          </TabsContent>
+        )}
 
-        <TabsContent value="appearance">
-          <AppearanceSettings />
-        </TabsContent>
+        {settings && s && (
+          <TabsContent value="appearance">
+            <AppearanceSettings />
+          </TabsContent>
+        )}
 
-        <TabsContent value="storage">
-          <Panel title="Storage adapter" subtitle="Existing files stay on the driver they were uploaded with" actions={<Button size="sm" icon={<Save className="h-4 w-4" />} onClick={() => save("storage")}>Save</Button>}>
-            <Box className="flex flex-col gap-4">
-              <Box className="w-full sm:w-72">
-                <Select label="Driver" value={s.storage.driver} onChange={(v) => patch("storage", { driver: v })} options={[{ value: "local", label: "Local filesystem (data/media)" }, { value: "s3", label: "Amazon S3" }, { value: "r2", label: "Cloudflare R2" }]} />
-              </Box>
-              {s.storage.driver !== "local" && (
-                <Box className="grid gap-4 md:grid-cols-2">
-                  {(["endpoint", "region", "bucket", "accessKeyId", "secretAccessKey"] as const).map((k) => (
-                    <Input key={k} label={k} type={k === "secretAccessKey" ? "password" : "text"} value={s.storage.s3?.[k] ?? ""} placeholder={k === "endpoint" ? (s.storage.driver === "r2" ? "https://<account>.r2.cloudflarestorage.com" : "https://s3.eu-west-1.amazonaws.com") : ""} onChange={(v) => patch("storage", { s3: { ...s.storage.s3, [k]: v } })} />
-                  ))}
+        {settings && s && (
+          <TabsContent value="storage">
+            <Panel title="Storage adapter" subtitle="Existing files stay on the driver they were uploaded with" actions={<Button size="sm" icon={<Save className="h-4 w-4" />} onClick={() => save("storage")}>Save</Button>}>
+              <Box className="flex flex-col gap-4">
+                <Box className="w-full sm:w-72">
+                  <Select label="Driver" value={s.storage.driver} onChange={(v) => patch("storage", { driver: v })} options={[{ value: "local", label: "Local filesystem (data/media)" }, { value: "s3", label: "Amazon S3" }, { value: "r2", label: "Cloudflare R2" }]} />
                 </Box>
-              )}
-            </Box>
-          </Panel>
-        </TabsContent>
+                {s.storage.driver !== "local" && (
+                  <Box className="grid gap-4 md:grid-cols-2">
+                    {(["endpoint", "region", "bucket", "accessKeyId"] as const).map((k) => (
+                      <Input key={k} label={k} value={s.storage.s3?.[k] ?? ""} placeholder={k === "endpoint" ? (s.storage.driver === "r2" ? "https://<account>.r2.cloudflarestorage.com" : "https://s3.eu-west-1.amazonaws.com") : ""} onChange={(v) => patch("storage", { s3: { ...s.storage.s3, [k]: v } })} />
+                    ))}
+                    <SecretField label="Secret access key" state={s.storage.secret} value={secretInput(s.storage.s3?.secretAccessKey)} onChange={(v) => patch("storage", { s3: { ...s.storage.s3, secretAccessKey: secretValue(v) } })} />
+                  </Box>
+                )}
+              </Box>
+            </Panel>
+          </TabsContent>
+        )}
 
         <TabsContent value="sdk">
           <Sdk />
@@ -103,12 +123,16 @@ export function SettingsPage() {
   );
 }
 
-function OAuthProviders({ s, setS, presets, onSave }: { s: any; setS: (f: any) => void; presets: Record<string, any>; onSave: () => void }) {
+/** In the settings a secret travels as text: empty keeps the stored one, null removes it. */
+const secretInput = (v: string | null | undefined): SecretInput => (v === null ? { action: "clear" } : v ? { action: "replace", value: v } : { action: "keep" });
+const secretValue = (v: SecretInput) => (v.action === "clear" ? null : v.action === "replace" ? v.value : "");
+
+function OAuthProviders({ s, setS, presets, callback, onSave }: { s: any; setS: (f: any) => void; presets: Record<string, any>; callback: string; onSave: () => void }) {
   const providers: Record<string, any> = s.auth.oauthProviders ?? {};
   const [name, setName] = useState("github");
   const set = (p: string, v: any) => setS((x: any) => ({ ...x, auth: { ...x.auth, oauthProviders: { ...x.auth.oauthProviders, [p]: v } } }));
   return (
-    <Panel title="OAuth2 providers" subtitle={<Text className="break-all">Callback: {window.location.origin.replace(":5173", ":4000")}/auth/oauth/&lt;provider&gt;/callback</Text>} actions={<Button size="sm" icon={<Save className="h-4 w-4" />} onClick={onSave}>Save</Button>}>
+    <Panel title="OAuth2 providers" subtitle={<Text className="break-all">Signs in people who already have a Stingray account with that email. Callback: {callback}</Text>} actions={<Button size="sm" icon={<Save className="h-4 w-4" />} onClick={onSave}>Save</Button>}>
       <Box className="flex flex-col gap-4">
         {Object.entries(providers).map(([p, cfg]) => (
           <Card key={p} variant="inset" className="p-4">
@@ -123,9 +147,8 @@ function OAuthProviders({ s, setS, presets, onSave }: { s: any; setS: (f: any) =
             </Box>
             <Box className="grid gap-3 md:grid-cols-2">
               <Input size="sm" label="Client ID" value={cfg.clientId ?? ""} onChange={(v) => set(p, { ...cfg, clientId: v })} />
-              <Input size="sm" label="Client secret" type="password" value={cfg.clientSecret ?? ""} onChange={(v) => set(p, { ...cfg, clientSecret: v })} />
+              <SecretField label="Client secret" state={cfg.secret} value={secretInput(cfg.clientSecret)} onChange={(v) => set(p, { ...cfg, clientSecret: secretValue(v) })} />
               {!presets[p] && (["authorizeUrl", "tokenUrl", "userInfoUrl", "scope"] as const).map((k) => <Input key={k} size="sm" label={k} value={cfg[k] ?? ""} onChange={(v) => set(p, { ...cfg, [k]: v })} />)}
-              <Input size="sm" label="Redirect after login" value={cfg.redirectUrl ?? ""} placeholder="https://app.example.com/auth/callback" onChange={(v) => set(p, { ...cfg, redirectUrl: v })} />
             </Box>
           </Card>
         ))}

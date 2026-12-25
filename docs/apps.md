@@ -36,7 +36,7 @@ The catalog is read when an admin opens **Apps**, at most every ten minutes. Ins
 
 Backups do not hold the files of apps. After restoring one on a new server, the app says "files missing": **Download again** brings them back, with settings and connections as they were.
 
-Apps that connect to a vendor's site need the right `PUBLIC_URL`: people come back to `PUBLIC_URL/app-connect/callback`.
+Apps that connect to a vendor's site need the right `PUBLIC_URL`: people come back to `PUBLIC_URL/stingray/_/app-connect/callback`.
 
 Some apps ask to see who changes records: IP address, device and account. Behind a proxy, set `STINGRAY_TRUST_PROXY` (see [deploy.md](deploy.md)), or they see the proxy's address. Passwords, tokens and cookies are never passed on.
 

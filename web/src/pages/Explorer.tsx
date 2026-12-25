@@ -4,7 +4,7 @@ import { Badge, Box, Button, Code, Input, Link, Paragraph, Select, Text } from "
 import { Accordion, Tabs, TabsContent, TabsList, TabsTrigger } from "@dem-ui/core/functional";
 import { Play, Radio, Square } from "lucide-react";
 import { useSchema } from "../App";
-import { api, session } from "../lib/api";
+import { api, apiUrl, session } from "../lib/api";
 import { CodeArea, Loading, Panel, useAsync } from "../lib/ui";
 
 export function ExplorerPage() {
@@ -193,7 +193,7 @@ function Realtime() {
   useEffect(() => () => src.current?.close(), []);
   const start = () => {
     src.current?.close();
-    const url = new URL("/realtime", window.location.origin);
+    const url = new URL(apiUrl("/realtime"), window.location.origin);
     if (selected.length) url.searchParams.set("models", selected.join(","));
     url.searchParams.set("access_token", session.get()?.accessToken ?? "");
     const es = new EventSource(url);
@@ -253,7 +253,7 @@ function OpenApiDocs() {
       <Box className="flex flex-wrap items-center gap-3 text-sm text-foreground-muted">
         <Badge variant="primary">OpenAPI {data.openapi}</Badge>
         {data.info.description}
-        <Link href="/openapi.json" isExternal>
+        <Link href={apiUrl("/openapi.json")} isExternal>
           /openapi.json
         </Link>
       </Box>

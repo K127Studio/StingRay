@@ -13,7 +13,9 @@ export type FieldType =
   | "component"
   | "virtual"
   /** Formatted text as a ProseMirror/Tiptap JSON document ({ type: "doc", content: [...] }). */
-  | "richtext";
+  | "richtext"
+  /** Written in clear, stored as a scrypt hash, never returned: checked with POST /api/:model/verify. */
+  | "password";
 
 /** Checks applied on every write, after the type check. All optional. */
 export interface FieldValidation {

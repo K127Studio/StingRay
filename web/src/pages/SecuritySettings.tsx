@@ -67,8 +67,6 @@ export function SecuritySettings() {
         </Box>
       </Panel>
 
-      <MyTwoFactor />
-
       <Panel title="Activity log" subtitle="One JSON line per sensitive operation: sign-ins, 2FA, every admin change. Secrets are never written." actions={saveBtn}>
         <Box className="flex flex-col gap-5">
           <Switch checked={logs.enabled} onChange={(v) => setLogs({ enabled: v })} label="Write the activity log" description={logs.enabled ? "On" : "Off: nothing is recorded"} />
@@ -109,7 +107,7 @@ export function SecuritySettings() {
 }
 
 /** The signed-in admin's own 2FA. */
-function MyTwoFactor() {
+export function MyTwoFactor() {
   const { data: st, reload } = useAsync(() => api.get("/auth/2fa"), []);
   const [setup, setSetup] = useState<(Enrolment & { challenge: string }) | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);

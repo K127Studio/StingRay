@@ -12,15 +12,51 @@ cd my-app
 npm run dev
 ```
 
-The admin panel is at http://localhost:4000/admin/, the API at http://localhost:4000 (`/openapi.json`, `/graphql`).
+The panel is at http://localhost:4000/stingray/, the API at http://localhost:4000 (`/openapi.json`, `/graphql`).
+
+## How it fits in a project
+
+- **The panel, `/stingray/`**, is for the people who build and run the project: they model data, manage APIs, keys and settings. Its *roles and users* are only about who may enter the panel.
+- **Your site** (Next.js or anything else), with its own `/admin` or `/backend` if it needs one, calls Stingray's APIs with an API key kept on its server.
+- **The users of your site** are ordinary data: a `website_user` model, a `website_user_role` model, or whatever the project needs. Stingray gives each model its APIs and knows nothing special about them; what a user of the site may do is decided by the site.
+
+### Panel roles
+
+*Roles & users → Roles*: for each section (content, media, schema & APIs, API keys, webhooks, automations, apps, roles & users, settings, backups) a role has *no access*, *view*, or *view and change*. Content can also be set *model by model*, with row filters, preset values and hidden or read-only fields. `admin` can do everything; a new project also has `developer` (models, APIs, keys, content, media, webhooks and automations, but no settings, apps, users or backups) and `viewer` (read-only), both editable. Nobody can hand out more access than they have. `public` is not for people: it is what API requests without a key may do.
+
+A webhook receives every record of its model and an automation can change any model, so give those sections only to people who may see all the content.
+
+### API keys
+
+*API keys* gives a key, per model or for all models, `read`, `create`, `update`, `delete`, and:
+
+- `drafts`: also returns records that are not published yet;
+- `publish`: approves records of models with the approval workflow.
+
+*Media library* is a separate line: with it a key can use `GET /media`, `POST /media` (multipart, field `file`), `POST /media/:id/replace`, `PATCH /media/:id`, `DELETE /media/:id` and `/media/folders`.
+
+```ts
+const [file] = await stingray.upload(new File([bytes], "photo.jpg", { type: "image/jpeg" }), { alt: "A manta ray" });
+```
+
+### Passwords of your site's users
+
+The **Password** field type stores a hash (scrypt), never the text. The API never returns it, and it cannot be filtered or sorted. Leave it out, or empty, in an update to keep the current one. To sign a user in, your server asks:
+
+```
+POST /api/website_user/verify
+{ "where": { "email": "ada@example.com" }, "password": "…" }
+```
+
+It answers with the record, or `401 Wrong credentials`, the same for an unknown user and a wrong password. Ten wrong tries lock that record for 15 minutes. The session (cookie, JWT) is up to your site. Lifecycle hooks and apps that run before a write receive the password as typed.
 
 ## Features
 
-Each one is turned on per model in the admin's schema builder (Schema → model → *Publishing & search*, or a field's *Rules*), unless noted.
+Each one is turned on per model in the panel's schema builder (Schema → model → *Publishing & search*, or a field's *Rules*), unless noted.
 
 ### Drafts, publishing and approval
 
-With **Drafts & publishing** on, a record is `draft`, `in_review` or `published` (column `_status`). The public API and anyone who is not an admin only see published records. Editing a published record keeps the changes, translations included, aside, in `_draft`, until they are published, so the live version never shows half-done work.
+With **Drafts & publishing** on, a record is `draft`, `in_review` or `published` (column `_status`). Anonymous API requests and keys without `drafts` only see published records; people who can open the content in the panel see all of them. Editing a published record keeps the changes, translations included, aside, in `_draft`, until they are published, so the live version never shows half-done work.
 
 | Route | What it does |
 | --- | --- |
@@ -32,7 +68,7 @@ With **Drafts & publishing** on, a record is `draft`, `in_review` or `published`
 | `POST /api/:model/:id/submit` | Submit for review (`{ "note": "…" }`) |
 | `POST /api/:model/:id/request-changes` | Send back to the editor (`{ "comment": "…" }`) |
 
-With **Approval workflow** on, only admins and the roles listed under *Who can publish* can publish; other roles with update access save drafts and submit them. The same actions exist as GraphQL mutations (`saveDraft_posts`, `publish_posts(id, at)`, `unpublish_posts`, `cancelSchedule_posts`, `submit_posts`, `requestChanges_posts`) and as SDK methods (`saveDraft`, `publish`, `unpublish`, `cancelSchedule`, `submitForReview`, `requestChanges`). Publishing emits `publish` / `unpublish` events to webhooks, realtime and automations.
+With **Approval workflow** on, only admins, the roles listed under *Who can publish* and API keys with `publish` can publish; others with update access save drafts and submit them. The same actions exist as GraphQL mutations (`saveDraft_posts`, `publish_posts(id, at)`, `unpublish_posts`, `cancelSchedule_posts`, `submit_posts`, `requestChanges_posts`) and as SDK methods (`saveDraft`, `publish`, `unpublish`, `cancelSchedule`, `submitForReview`, `requestChanges`). Publishing emits `publish` / `unpublish` events to webhooks, realtime and automations.
 
 The admin's **Review** page lists what is waiting for approval and what is scheduled.
 
@@ -73,7 +109,7 @@ Folders (nested), title, alt text and caption on every file, a **focal point** (
 
 ### Invitations
 
-*Roles & users → Invite* creates the user without a password and emails a link, valid seven days, to `/admin/accept-invite` where they choose one. Without email configured, the admin gets the link to pass on.
+*Roles & users → Invite* (people of the panel, not users of your site) creates the user without a password and emails a link, valid seven days, to `/stingray/accept-invite` where they choose one. Without email configured, the admin gets the link to pass on.
 
 ### Backups
 
@@ -98,10 +134,12 @@ Webhooks receive `create`, `update`, `delete`, `publish` and `unpublish`. A webh
 ## Security
 
 - **Queries** are parameterized; field, relation and operator names are checked against the schema.
+- **Panel**: every section is checked on the server by the level of the role; signing in with Google, GitHub or another provider only works for people who already have an account.
+- **Stored secrets** (storage keys, OAuth client secrets, SMTP password, app keys) are encrypted in the database and never sent back to the browser. Versions before this one kept storage and OAuth keys in clear: they are encrypted at the first start, but backups made earlier still hold them.
 - **Roles**: hidden fields cannot be filtered, sorted or full-text searched; row filters apply to includes, relation filters and search.
 - **Sign-in**: 5 wrong passwords for one account from one address, or 30 from one address, lock sign-in for 15 minutes; password-reset and invitation endpoints are limited too. Reset tokens are never returned by the API (without email they go to the server log).
 - **Uploads** are served with `X-Content-Type-Options: nosniff` and a sandboxing CSP; anything that is not an image, video, audio or PDF is a download, so an uploaded HTML or SVG file cannot run scripts.
-- **Admin** pages send a strict Content-Security-Policy and cannot be framed.
+- **Panel** pages send a strict Content-Security-Policy and cannot be framed.
 - **Limits**: request bodies 5 MB on the API (64 MB on admin routes, for uploads and imports); GraphQL queries at most 8 levels deep, 300 fields and 20 top-level fields; in production the GraphQL schema is not shown to anonymous callers.
 - **CORS**: tokens travel in headers, never cookies, so CORS sends no credentials. Set `STINGRAY_CORS_ORIGINS` (comma-separated origins) to allow only your sites.
 

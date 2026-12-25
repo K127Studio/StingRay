@@ -5,7 +5,7 @@ npm run dev     # server on http://localhost:4000, restarts when extensions/ or 
 npm start       # production
 ```
 
-Admin panel: http://localhost:4000/admin/ (set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` before the first start).
+Panel: http://localhost:4000/stingray/ (set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` before the first start).
 
 Going online: set `NODE_ENV=production`, `PUBLIC_URL` and, behind a proxy, `STINGRAY_TRUST_PROXY`. Full guide: https://github.com/K127Studio/StingRay/blob/main/docs/deploy.md
 

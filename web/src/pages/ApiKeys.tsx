@@ -4,10 +4,14 @@ import { Badge, Box, Button, Card, Checkbox, Code, Fieldset, Input, Paragraph, T
 import { DataTable, DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
+import { useAccess } from "../lib/access";
 import { api } from "../lib/api";
 import { Copyable, Empty, fmtDate, useAction, useAsync, useToast } from "../lib/ui";
 
 const OPS = ["read", "create", "update", "delete"] as const;
+/** The media library as a scope: API keys list, upload and edit files with it. */
+const MEDIA = "_media";
+const scopeName = (m: string) => (m === MEDIA ? "media" : m === "*" ? "all models" : m);
 
 export function ApiKeysPage() {
   const { data, reload } = useAsync(() => api.get<any[]>("/system/api-keys"), []);
@@ -17,6 +21,14 @@ export function ApiKeysPage() {
   const [form, setForm] = useState({ name: "", ips: "", expiresAt: "", max: "", windowMs: "60000" });
   const [scopes, setScopes] = useState<Record<string, string[]>>({});
   const act = useAction();
+  const edit = useAccess().canEdit("apiKeys");
+  // Drafts and publishing only mean something on models with drafts (or on all of them).
+  const extras = (m: string) => {
+    if (m === MEDIA) return [];
+    const model = models.find((x) => x.name === m);
+    if (m !== "*" && !model?.drafts) return [];
+    return m === "*" || model?.workflow?.enabled ? ["drafts", "publish"] : ["drafts"];
+  };
   const toast = useToast();
 
   const toggle = (model: string, op: string, on: boolean) =>
@@ -46,7 +58,7 @@ export function ApiKeysPage() {
 
   return (
     <Box className="flex flex-col gap-6">
-      <TabHeading title="API Keys" subtitle="Static server-to-server tokens · per-model and per-operation scopes, IP whitelist, expiry, rate limit" buttonLabel="New key" onButtonClick={() => setOpen(true)} />
+      <TabHeading title="API Keys" subtitle="Static server-to-server tokens · per-model and per-operation scopes, IP whitelist, expiry, rate limit" buttonLabel={edit ? "New key" : undefined} onButtonClick={() => setOpen(true)} />
       {secret && (
         <FormNote className="rounded-card p-4">
           <Paragraph size="sm" weight="medium" className="mb-2">Copy the key now: it won't be shown again.</Paragraph>
@@ -66,13 +78,13 @@ export function ApiKeysPage() {
           columns={[
             { key: "name", header: "Name" },
             { key: "prefix", header: "Prefix", render: (k: any) => <Code size="xs">{k.prefix}…</Code> },
-            { key: "scopes", header: "Scopes", render: (k: any) => <Box className="flex flex-wrap gap-1">{Object.entries(k.scopes ?? {}).map(([m, ops]: any) => <Badge key={m}>{m}: {ops.join(",")}</Badge>)}</Box> },
+            { key: "scopes", header: "Scopes", render: (k: any) => <Box className="flex flex-wrap gap-1">{Object.entries(k.scopes ?? {}).map(([m, ops]: any) => <Badge key={m}>{scopeName(m)}: {ops.join(",")}</Badge>)}</Box> },
             { key: "ip_whitelist", header: "IP", render: (k: any) => (k.ip_whitelist?.length ? k.ip_whitelist.join(", ") : "any") },
             { key: "expires_at", header: "Expires", render: (k: any) => fmtDate(k.expires_at) },
             { key: "last_used_at", header: "Last used", render: (k: any) => fmtDate(k.last_used_at) },
             { key: "revoked", header: "Status", render: (k: any) => <Badge variant={k.revoked ? "danger" : "success"}>{k.revoked ? "revoked" : "active"}</Badge> },
           ]}
-          rowActions={(k: any) => (
+          rowActions={!edit ? undefined : (k: any) => (
             <Box className="flex gap-1">
               <Button size="xs" variant="ghost" onClick={async () => (await act(() => api.patch(`/system/api-keys/${k.id}`, { revoked: !k.revoked }))) && reload()}>
                 {k.revoked ? "Reactivate" : "Revoke"}
@@ -103,15 +115,18 @@ export function ApiKeysPage() {
             </Box>
             <Fieldset legend="Scopes">
               <Card variant="outline" roundness="lg" className="divide-y divide-border">
-                {["*", ...models.map((m) => m.name)].map((m) => (
-                  <Box key={m} className="flex items-center gap-4 px-3 py-2">
-                    <Text size="sm" className="w-40 text-foreground">{m === "*" ? "* all models" : m}</Text>
-                    {OPS.map((op) => (
+                {["*", MEDIA, ...models.map((m) => m.name)].map((m) => (
+                  <Box key={m} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
+                    <Text size="sm" className="w-28 text-foreground">{m === "*" ? "* all models" : m === MEDIA ? "Media library" : m}</Text>
+                    {[...OPS, ...extras(m)].map((op) => (
                       <Checkbox key={op} label={op} checked={scopes[m]?.includes(op) ?? false} onChange={(v) => toggle(m, op, v)} />
                     ))}
                   </Box>
                 ))}
               </Card>
+              <Paragraph size="xs" isMuted className="mt-2 leading-relaxed">
+                A model with its own line ignores "all models". <Code>drafts</Code> also returns records not published yet, <Code>publish</Code> approves records of models with the review workflow. Keep keys on your server, never in the browser.
+              </Paragraph>
             </Fieldset>
           </Box>
         </ModalBody>

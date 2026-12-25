@@ -3,7 +3,8 @@ import { TabHeading } from "@dem-ui/core/ui";
 import { Badge, Box, Button, Card, Code, Divider, Figure, Image, Input, Nav, Paragraph, Select, Text, Textarea } from "@dem-ui/core/base";
 import { DeleteButton, ListToolbar, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { Crosshair, FileText, Folder, FolderPlus, Files, ImageIcon, Pencil, RefreshCw, Search, Trash2, Upload } from "lucide-react";
-import { api } from "../lib/api";
+import { useAccess } from "../lib/access";
+import { api, apiUrl } from "../lib/api";
 import { Empty, FileButton, fmtDate, useAction, useAsync, useToast } from "../lib/ui";
 
 const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
@@ -39,6 +40,7 @@ export function MediaPage() {
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<any>(null);
+  const edit = useAccess().canEdit("media");
   const [editingFolder, setEditingFolder] = useState<Partial<FolderRow> | null>(null);
   const act = useAction();
   const toast = useToast();
@@ -79,7 +81,7 @@ export function MediaPage() {
           </Text>
         )}
       </Button>
-      {f && (
+      {f && edit && (
         <Box className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
           <Button variant="text" size="text" className="p-1" aria-label={`Rename ${f.name}`} icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setEditingFolder(f)} />
           <DeleteButton
@@ -102,12 +104,12 @@ export function MediaPage() {
   return (
     <Box className="flex flex-col gap-6">
       <TabHeading title="Media library" subtitle="Folders, focal-point crops, alt text and captions · on-the-fly transforms ?w=&h=&fit=&format=webp|avif">
-        <Button size="sm" variant="secondary" icon={<FolderPlus className="h-4 w-4" />} onClick={() => setEditingFolder({ parent_id: current ? current.id : null })}>
+        {edit && <Button size="sm" variant="secondary" icon={<FolderPlus className="h-4 w-4" />} onClick={() => setEditingFolder({ parent_id: current ? current.id : null })}>
           Folder
-        </Button>
-        <FileButton multiple size="sm" icon={<Upload className="h-4 w-4" />} isLoading={busy} onPick={upload}>
+        </Button>}
+        {edit && <FileButton multiple size="sm" icon={<Upload className="h-4 w-4" />} isLoading={busy} onPick={upload}>
           Upload
-        </FileButton>
+        </FileButton>}
       </TabHeading>
 
       <Box className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -125,7 +127,7 @@ export function MediaPage() {
             </Text>
           </ListToolbar>
 
-          <Box
+          {edit && <Box
             onDragOver={(e) => (e.preventDefault(), setDrag(true))}
             onDragLeave={() => setDrag(false)}
             onDrop={(e) => {
@@ -136,7 +138,7 @@ export function MediaPage() {
             className={`rounded-card border border-dashed px-6 py-6 text-center text-sm transition-colors ${drag ? "border-accent bg-accent/10 text-foreground" : "border-border text-foreground-muted"}`}
           >
             Drop images and files here{current ? ` to add them to "${current.name}"` : ""}
-          </Box>
+          </Box>}
 
           {data && data.length === 0 ? (
             <Empty icon={ImageIcon} title={q ? "No matches" : "No files here"} />
@@ -146,7 +148,7 @@ export function MediaPage() {
                 <Button key={m.id} variant="tile" className="overflow-hidden p-0" onClick={() => setOpen(m)}>
                   <Box className="flex aspect-square items-center justify-center overflow-hidden bg-black/30">
                     {m.mime.startsWith("image/") ? (
-                      <Image src={`${m.url}?w=320&h=320&fit=cover&format=webp&${ver(m)}`} alt={m.alt ?? ""} className="h-full w-full transition-transform group-hover:scale-[1.03]" />
+                      <Image src={`${apiUrl(m.url)}?w=320&h=320&fit=cover&format=webp&${ver(m)}`} alt={m.alt ?? ""} className="h-full w-full transition-transform group-hover:scale-[1.03]" />
                     ) : (
                       <FileText className="h-10 w-10 text-foreground-muted" strokeWidth={1.25} />
                     )}
@@ -224,6 +226,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
   const [focal, setFocal] = useState<{ x: number; y: number } | null>(media.focal_x !== null && media.focal_x !== undefined ? { x: media.focal_x, y: media.focal_y } : null);
   const [w, setW] = useState("640");
   const [format, setFormat] = useState("webp");
+  const edit = useAccess().canEdit("media");
   const [busy, setBusy] = useState<string | null>(null);
   const act = useAction();
   const toast = useToast();
@@ -265,7 +268,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
                       setFocal({ x: +((e.clientX - r.left) / r.width).toFixed(3), y: +((e.clientY - r.top) / r.height).toFixed(3) });
                     }}
                   >
-                    <Image priority src={`${media.url}?w=960&format=webp&${ver(media)}`} alt={alt} className="pointer-events-none max-h-[400px] w-auto select-none" />
+                    <Image priority src={`${apiUrl(media.url)}?w=960&format=webp&${ver(media)}`} alt={alt} className="pointer-events-none max-h-[400px] w-auto select-none" />
                     {focal && (
                       <Text className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_2px_rgba(0,0,0,0.5)]" style={{ left: `${focal.x * 100}%`, top: `${focal.y * 100}%` }}>
                         <Text className="absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white" />
@@ -290,7 +293,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
                       ["portrait", 3, 4],
                     ].map(([aspect, a, b]) => (
                       <Figure key={aspect} caption={`${a}:${b}`} className="gap-1 text-center [&_figcaption]:text-xs">
-                        <Image priority aspect={aspect as "square"} roundness="control" src={`${media.url}?w=${(a as number) * 30}&h=${(b as number) * 30}&fit=cover&format=webp&${ver(media)}`} alt="" className="h-20 w-auto border border-border" />
+                        <Image priority aspect={aspect as "square"} roundness="control" src={`${apiUrl(media.url)}?w=${(a as number) * 30}&h=${(b as number) * 30}&fit=cover&format=webp&${ver(media)}`} alt="" className="h-20 w-auto border border-border" />
                       </Figure>
                     ))}
                   </Box>
@@ -299,7 +302,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
               </>
             ) : (
               <Card variant="outline" className="items-center justify-center bg-black/40">
-                {media.mime.startsWith("image/") ? <Image src={media.url} alt={alt} className="max-h-[420px]" /> : <FileText className="m-16 h-16 w-16 text-foreground-muted" />}
+                {media.mime.startsWith("image/") ? <Image src={apiUrl(media.url)} alt={alt} className="max-h-[420px]" /> : <FileText className="m-16 h-16 w-16 text-foreground-muted" />}
               </Card>
             )}
           </Box>
@@ -332,7 +335,7 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
         </Box>
       </ModalBody>
       <ModalFooter>
-        <Box className="mr-auto flex gap-2">
+        <Box className={edit ? "mr-auto flex gap-2" : "hidden"}>
           <DeleteButton title="Delete this file?" question="Records that use it will point to a missing file. This cannot be undone." buttonProps={{ variant: "danger" }} onDelete={() => api.del(`/system/media/${media.id}`)} onDeleted={() => (toast("ok", "File deleted"), onChanged())}>
             Delete
           </DeleteButton>
@@ -343,9 +346,11 @@ function MediaDetail({ media, folders, onClose, onChanged }: { media: any; folde
         <Button variant="secondary" onClick={onClose}>
           Close
         </Button>
-        <Button isLoading={busy === "save"} onClick={save}>
-          Save
-        </Button>
+        {edit && (
+          <Button isLoading={busy === "save"} onClick={save}>
+            Save
+          </Button>
+        )}
       </ModalFooter>
     </Modal>
   );
