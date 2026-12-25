@@ -48,6 +48,8 @@ export interface Grant {
   readonly: string[];
   /** Whether the grant depends on who the user is (for cache keys). */
   userScoped: boolean;
+  /** Whether the row filter compares with the current time. */
+  timeScoped: boolean;
 }
 
 const roles = new Map<string, Role>();
@@ -159,21 +161,22 @@ export function substitute<T>(value: T, ctx: RequestContext): T {
   return value;
 }
 
+const hasNow = (v: unknown) => JSON.stringify(v ?? null).includes('"$now"');
 const hasUserVar = (v: unknown) => JSON.stringify(v ?? null).includes("$user.");
 
 export function authorize(ctx: RequestContext, model: string, op: Operation): Grant {
-  if (isAdmin(ctx)) return { hidden: [], readonly: [], userScoped: false };
+  if (isAdmin(ctx)) return { hidden: [], readonly: [], userScoped: false, timeScoped: false };
 
   if (ctx.kind === "apiKey" && ctx.apiKey) {
     const ops = ctx.apiKey.scopes[model] ?? ctx.apiKey.scopes["*"] ?? [];
-    if (ops.includes(op) || ops.includes("*")) return { hidden: [], readonly: [], userScoped: false };
+    if (ops.includes(op) || ops.includes("*")) return { hidden: [], readonly: [], userScoped: false, timeScoped: false };
     throw new HttpError(403, `API key not allowed to ${op} ${model}`);
   }
 
   const role = roles.get(ctx.role);
   if (ctx.kind === "user") {
     const level = panelLevel(ctx, "content");
-    if (level === "write" || (level === "read" && op === "read")) return { hidden: [], readonly: [], userScoped: false };
+    if (level === "write" || (level === "read" && op === "read")) return { hidden: [], readonly: [], userScoped: false, timeScoped: false };
     if (level !== "custom") throw new HttpError(403, level === "read" ? "Your role can view content but not change it" : "Your role has no access to content");
   }
   const perm = role?.permissions[model] ?? role?.permissions["*"];
@@ -186,6 +189,7 @@ export function authorize(ctx: RequestContext, model: string, op: Operation): Gr
     hidden: perm?.fields?.hidden ?? [],
     readonly: perm?.fields?.readonly ?? [],
     userScoped: hasUserVar(r.filter) || hasUserVar(r.presets),
+    timeScoped: hasNow(r.filter),
   };
 }
 

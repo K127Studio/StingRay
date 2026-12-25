@@ -275,7 +275,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
           <Input label="Cache TTL (seconds)" type="number" value={String(m.cache.ttl)} onChange={(v) => set({ cache: { ...m.cache, ttl: Number(v) || 60 } })} disabled={!m.cache.enabled} />
         </Box>
         <Box className="mt-5 grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          <Switch checked={m.cache.enabled} onChange={(v) => set({ cache: { ...m.cache, enabled: v } })} label="Caching" description="Deterministic hash + tag invalidation" />
+          <Switch checked={m.cache.enabled} onChange={(v) => set({ cache: { ...m.cache, enabled: v } })} label="Caching" description="Repeated queries are answered from memory; a write drops the answers it changes" />
           <Switch checked={m.softDelete} onChange={(v) => set({ softDelete: v })} label="Soft delete" description="deleted_at, trash and restore" disabled={ro} />
           <Switch checked={m.revisions} onChange={(v) => set({ revisions: v })} label="Revision history" description="Snapshot before every change" />
           <Switch checked={m.timestamps} onChange={(v) => set({ timestamps: v })} label="Timestamps" description="created_at / updated_at" disabled={ro} />

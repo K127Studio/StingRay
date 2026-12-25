@@ -1,5 +1,6 @@
 import { all, get, q } from "./db.js";
-import { cache, hashPayload } from "./cache.js";
+import { cache, hashPayload, tableTag } from "./cache.js";
+import { isTimeDependent, tablesReadBy } from "./dependencies.js";
 import { runAfter, runBefore } from "./hooks.js";
 import { authorize, isEditor, seesDrafts, stripFields, type Grant, type Where } from "./permissions.js";
 import { fieldOf, getModel, physicalColumns, relationOf } from "./registry.js";
@@ -47,6 +48,29 @@ export interface QueryResult {
   };
 }
 
+/* ----------------------------------------------------------------- what an answer depends on */
+
+/** The tables read while an answer is built, and whether it also depends on the current time. */
+interface Reads {
+  tables: Set<string>;
+  timed: boolean;
+}
+/** Set while query() builds an answer for the cache: that part never waits, so one at a time is enough. */
+let reads: Reads | null = null;
+
+function noteTable(table: string, grant?: Grant) {
+  reads?.tables.add(table);
+  if (reads && grant?.timeScoped) reads.timed = true;
+}
+function noteExpression(expression: string) {
+  if (!reads) return;
+  for (const t of tablesReadBy(expression)) reads.tables.add(t);
+  if (isTimeDependent(expression)) reads.timed = true;
+}
+
+/** Seconds an answer that changes by itself as time passes may stay in the cache. */
+const TIMED_TTL = 60;
+
 /* ----------------------------------------------------------------- where compiler */
 
 interface Compiler {
@@ -60,7 +84,10 @@ const OPS = new Set(["_eq", "_neq", "_gt", "_gte", "_lt", "_lte", "_in", "_nin",
 function columnExpr(model: ModelDef, alias: string, name: string, grant?: Grant): string {
   if (grant?.hidden.includes(name)) throw new HttpError(403, `Field "${name}" is not readable`);
   const field = fieldOf(model, name);
-  if (field?.type === "virtual") return `(${field.expression})`;
+  if (field?.type === "virtual") {
+    noteExpression(field.expression!);
+    return `(${field.expression})`;
+  }
   if (!physicalColumns(model).includes(name)) throw new HttpError(400, `Unknown field "${name}" on ${model.name}`);
   return `${alias}.${q(name)}`;
 }
@@ -148,6 +175,8 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
   if (rel.type === "morphTo") throw new HttpError(400, `Filtering through polymorphic relation "${rel.name}" is not supported`);
   const target = getModel(rel.target!);
   const tgrant = authorize(ctx, target.name, "read");
+  noteTable(target.table, tgrant);
+  if (rel.type === "manyToMany") noteTable(rel.through!);
   const a = `t${++c.aliasCounter}`;
   let mode: "some" | "none" = "some";
   let inner: Where = sub;
@@ -296,6 +325,7 @@ interface SelectOptions {
 
 function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload, opts: SelectOptions = {}): QueryResult {
   const baseGrant = authorize(ctx, model.name, "read");
+  noteTable(model.table, baseGrant);
   // Pending draft changes are only for those who may see drafts.
   const drafts = !model.drafts || seesDrafts(ctx, model.name);
   const grant: Grant = !drafts ? { ...baseGrant, hidden: [...baseGrant.hidden, "_draft"] } : baseGrant;
@@ -320,6 +350,7 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   }
   const cols = [...needed].map((n) => {
     const f = fieldOf(model, n);
+    if (f?.type === "virtual") noteExpression(f.expression!);
     return f?.type === "virtual" ? `(${f.expression}) AS ${q(n)}` : `${alias}.${q(n)}`;
   });
 
@@ -480,6 +511,7 @@ function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string,
     } else if (rel.type === "manyToMany") {
       const target = getModel(rel.target!);
       const keys = [...new Set(rows.map((r) => r[model.primaryKey]))];
+      noteTable(rel.through!);
       const links = all(
         `SELECT ${q(rel.foreignKey!)} AS a, ${q(rel.otherKey!)} AS b FROM ${q(rel.through!)} WHERE ${q(rel.foreignKey!)} IN (${keys.map(() => "?").join(",")})`,
         keys,
@@ -536,17 +568,6 @@ function stripHelpers(rows: Record<string, any>[]) {
   }
 }
 
-function collectModels(model: ModelDef, payload: QueryPayload, out = new Set<string>()) {
-  out.add(model.name);
-  for (const [name, value] of Object.entries(payload.include ?? {})) {
-    const rel = relationOf(model, name);
-    if (!rel || !value) continue;
-    if (rel.type === "morphTo") for (const t of rel.morphTypes ?? []) out.add(t);
-    else collectModels(getModel(rel.target!), value === true ? {} : value, out);
-  }
-  return out;
-}
-
 /* ----------------------------------------------------------------- public API */
 
 /** The POST /query engine: hooks, permissions, RLS, cache, includes. */
@@ -570,15 +591,23 @@ export async function query(ctx: RequestContext, modelName: string, input: Query
     }
   }
 
-  const result = selectRows(ctx, model, payload);
-  const truncated = new Set<string>();
-  loadIncludes(ctx, model, result.data, payload, 0, "", truncated);
-  if (truncated.size) result.meta.truncatedIncludes = [...truncated];
+  const seen: Reads = { tables: new Set(), timed: false };
+  let result: QueryResult;
+  reads = cacheKey ? seen : null;
+  try {
+    result = selectRows(ctx, model, payload);
+    const truncated = new Set<string>();
+    loadIncludes(ctx, model, result.data, payload, 0, "", truncated);
+    if (truncated.size) result.meta.truncatedIncludes = [...truncated];
+  } finally {
+    reads = null;
+  }
   stripHelpers(result.data);
 
   if (cacheKey) {
-    const tags = [...collectModels(model, payload)].map((m) => `model:${m}`);
-    cache.set(cacheKey, result, model.cache.ttl || 60, tags);
+    const ttl = model.cache.ttl || 60;
+    // A copy: whoever asked may change the rows it gets.
+    cache.set(cacheKey, structuredClone(result), seen.timed ? Math.min(ttl, TIMED_TTL) : ttl, [...seen.tables].map(tableTag));
   }
   runAfter("afterQuery", { model, ctx, query: payload, result });
   return { ...result, meta: { ...result.meta, cached: false } };

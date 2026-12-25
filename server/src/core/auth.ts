@@ -185,13 +185,17 @@ function ipMatches(ip: string, rule: string) {
   return /^\d+\.\d+\.\d+\.\d+$/.test(clean) && (toInt(clean) & mask) === (toInt(m[1]) & mask);
 }
 
+/** "Last used" is for people looking at the panel: a minute of precision is enough, a write per request is not. */
+const LAST_USED_EVERY_MS = 60_000;
+
 function resolveApiKey(secret: string, ip?: string): ApiKeyInfo {
   const row = get<any>(`SELECT * FROM _sr_api_keys WHERE key_hash = ?`, [sha256(secret)]);
   if (!row || row.revoked) throw new HttpError(401, "Invalid API key");
   if (row.expires_at && row.expires_at < now()) throw new HttpError(401, "API key expired");
   const whitelist: string[] = JSON.parse(row.ip_whitelist || "[]");
   if (whitelist.length && (!ip || !whitelist.some((rule) => ipMatches(ip, rule)))) throw new HttpError(403, "IP not allowed for this API key");
-  run(`UPDATE _sr_api_keys SET last_used_at = ? WHERE id = ?`, [now(), row.id]);
+  // abs: a date in the future (the clock was moved back) is corrected too.
+  if (!row.last_used_at || Math.abs(Date.now() - Date.parse(row.last_used_at)) >= LAST_USED_EVERY_MS) run(`UPDATE _sr_api_keys SET last_used_at = ? WHERE id = ?`, [now(), row.id]);
   return { id: row.id, name: row.name, scopes: JSON.parse(row.scopes || "{}"), rateLimit: row.rate_limit ? JSON.parse(row.rate_limit) : null };
 }
 

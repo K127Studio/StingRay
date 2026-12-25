@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { get } from "./db.js";
+import { affectedTables } from "./dependencies.js";
 
 /** Recursively sorts object keys so that `{a:1,b:2}` and `{b:2,a:1}` hash the same. */
 export function stableStringify(value: unknown): string {
@@ -93,6 +95,9 @@ const bump = (model: string, field: "hits" | "misses") => {
   stats.perModel[model][field]++;
 };
 
+/** The tag of the answers that read a table. */
+export const tableTag = (table: string) => `table:${table.toLowerCase()}`;
+
 export const cache = {
   get(model: string, key: string) {
     const value = store.get(key);
@@ -109,11 +114,19 @@ export const cache = {
     stats.sets++;
     store.set(key, value, ttl, tags);
   },
-  /** Called on every write to a model: drops every cached answer that read from it. */
-  invalidateModel(model: string) {
-    const n = store.invalidateTags([`model:${model}`]);
+  /**
+   * Called on every write to a table: drops every cached answer that read it, or read a table the
+   * database changes with it (see affectedTables). `deleted`: rows were deleted, not only added or changed.
+   */
+  invalidateTable(table: string, deleted: boolean) {
+    const n = store.invalidateTags([...affectedTables(table, deleted)].map(tableTag));
     stats.invalidations += n;
     return n;
+  },
+  /** For extensions that write to a model's table with their own SQL. */
+  invalidateModel(model: string) {
+    const row = get<{ table_name: string }>(`SELECT table_name FROM _sr_models WHERE name = ?`, [model]);
+    return cache.invalidateTable(row?.table_name ?? model, true);
   },
   clear() {
     store.clear();

@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import sharp from "sharp";
 import { config } from "../config.js";
+import { cache } from "./cache.js";
 import { all, get, run, now } from "./db.js";
 import { openSecret } from "./settingsecrets.js";
 import { getSetting } from "./system.js";
@@ -308,6 +309,7 @@ export async function deleteMedia(id: number) {
   await adapterFor(row.driver).delete(row.storage_key);
   rmSync(resolve(config.mediaDir, ".cache", String(id)), { recursive: true, force: true });
   run(`DELETE FROM _sr_media WHERE id = ?`, [id]);
+  cache.invalidateTable("_sr_media", true); // records that used the file now have none
 }
 
 export interface Transform {

@@ -237,6 +237,8 @@ function writeLinks(model: ModelDef, id: string | number, links: Prepared["links
   for (const [name, ids] of Object.entries(links)) {
     const rel = relationOf(model, name)!;
     run(`DELETE FROM ${q(rel.through!)} WHERE ${q(rel.foreignKey!)} = ?`, [id]);
+    // The join table may be a model of its own.
+    cache.invalidateTable(rel.through!, true);
     for (const other of new Set(ids)) run(`INSERT OR IGNORE INTO ${q(rel.through!)} (${q(rel.foreignKey!)}, ${q(rel.otherKey!)}) VALUES (?, ?)`, [id, other]);
   }
 }
@@ -306,7 +308,7 @@ function redact(ctx: RequestContext, model: ModelDef, row: Data | null) {
 }
 
 function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, id: string | number, record: Data | null, previous: Data | null) {
-  cache.invalidateModel(model.name);
+  cache.invalidateTable(model.table, event === "delete" && !model.softDelete);
   try {
     if (event === "delete" && !model.softDelete) unindexRecord(model, id);
     else indexRecord(model, id);
@@ -531,7 +533,7 @@ export function purgeRecord(ctx: RequestContext, modelName: string, id: string |
   }
   run(`DELETE FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
   saveRevision(model, id, "purge", previous, ctx);
-  cache.invalidateModel(model.name);
+  cache.invalidateTable(model.table, true);
   unindexRecord(model, id);
   return { purged: true };
 }
