@@ -33,6 +33,8 @@ A webhook receives every record of its model and an automation can change any mo
 - `drafts`: also returns records that are not published yet;
 - `publish`: approves records of models with the approval workflow.
 
+*Last used* tells which keys are still in use, and is saved at most once a minute. Expiry, revocation, scopes, allowed addresses and rate limits are checked on every request.
+
 *Media library* is a separate line: with it a key can use `GET /media`, `POST /media` (multipart, field `file`), `POST /media/:id/replace`, `PATCH /media/:id`, `DELETE /media/:id` and `/media/folders`.
 
 ```ts
@@ -123,6 +125,24 @@ Folders (nested), title, alt text and caption on every file, a **focal point** (
 
 *Apps* are ready-made features you install in the admin, set up and connect to any model, before or after its records are created, changed, deleted or published: automatic translation, checks before a delete, services of other companies. They live in their own repository, [StingRayApps](https://github.com/K127Studio/StingRayApps), with templates and a guide to write one. See [docs/apps.md](docs/apps.md).
 
+### Caching
+
+*Schema → model → Caching* keeps the answers to that model's queries in memory. The same question, from the same role, user or API key, is then answered without reading the database (`meta.cached` is `true`).
+
+**Cache TTL** is the longest an answer is kept, in seconds. It is not how old the data may get: a write drops at once every answer it changes, so a long time (`2592000`, 30 days) is fine for content that changes little. Dropped are the answers that read the written model in any way:
+
+- as the model asked for, in an `include`, in a filter on a relation, in the row filter of a role, or in the SQL of a computed field;
+- because the database changes other records with it: an author is deleted and their articles are left without one, an article is deleted along with its comments, a trigger updates a total.
+
+Answers that change by themselves as time passes (a computed field with `date('now')`, a role filter with `$now`) are kept 60 seconds at most.
+
+Stingray sees the writes that go through it: the panel, the APIs, hooks, apps and automations. For the others:
+
+- **An extension that writes with its own SQL** (`db.run`) says so afterwards, with the name of the model: `cache.invalidateModel("posts")`.
+- **Another program that writes to the database file** is not seen. Restart Stingray, clear the cache from the dashboard, or keep the cache time short on those models.
+
+The cache holds up to 10,000 answers, the oldest leave first, and starts empty at every restart.
+
 ### Collaboration
 
 Opening a record in the admin takes an editing lock (renewed every 20 s): another admin sees who is editing and can take over, and the API refuses their writes meanwhile (HTTP 423). Every record has a *Comments* tab; review notes from the approval workflow appear there too.
@@ -191,6 +211,14 @@ export default hooks;
 `stingray-cms` exports `HttpError`, `SYSTEM_CTX`, `defineHooks` and the types `HookModule`, `HookEvent`, `ModelDef`, `RequestContext`, `AppEnv` and `StingrayServices`. Node's type stripping does not support `enum` or constructor parameter properties in extension files; the project's `tsconfig.json` (`erasableSyntaxOnly`) flags them in the editor and with `npx tsc`.
 
 On Node 22, Node prints an `ExperimentalWarning` about type stripping at every start. It is harmless; to hide it, start with `NODE_OPTIONS=--disable-warning=ExperimentalWarning`.
+
+## Updating
+
+```sh
+npm update stingray-cms
+```
+
+Then restart the server. What changed in each version: [CHANGELOG.md](https://github.com/K127Studio/StingRay/blob/main/CHANGELOG.md).
 
 ## Going online
 

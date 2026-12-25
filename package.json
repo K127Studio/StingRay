@@ -1,6 +1,6 @@
 {
   "name": "stingray-cms",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Headless BaaS & API engine, database-first: REST POST-query, GraphQL, cache, hooks, webhooks, RBAC.",
   "license": "MIT",
   "repository": {
@@ -22,7 +22,8 @@
   "files": [
     "dist",
     "web/dist",
-    "bin"
+    "bin",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "engines": {
