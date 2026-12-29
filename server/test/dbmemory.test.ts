@@ -11,7 +11,7 @@ const source = new URL("../src/core/db.ts", import.meta.url).href;
 const cacheSize = (value?: string) => {
   const dir = mkdtempSync(join(tmpdir(), "stingray-dbmemory-"));
   try {
-    const script = `const { db } = await import(${JSON.stringify(source)}); console.log("size", db.prepare("PRAGMA cache_size").get().cache_size); db.close();`;
+    const script = `const { db } = await import(${JSON.stringify(source)}); console.log("size " + db.prepare("PRAGMA cache_size").get().cache_size); db.close();`;
     const env = { ...process.env, STINGRAY_DB: join(dir, "db.sqlite"), JWT_SECRET: "test-secret-0123456789abcdef0123456789", STINGRAY_DB_CACHE_MB: value ?? "" };
     const out = execFileSync(process.execPath, ["--conditions=stingray-source", "--import", "tsx", "--input-type=module", "-e", script], { env, cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8" });
     return Number(/size (-?\d+)/.exec(out)![1]);
