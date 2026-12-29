@@ -8,10 +8,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./harness.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-pt-"));
-const port = 40000 + Math.floor(Math.random() * 10000);
+const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@pt.test", password: randomBytes(12).toString("hex") };
 const jwtSecret = randomBytes(32).toString("hex");

@@ -6,6 +6,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./harness.js";
 
 /** On Windows the server can hold its folder open for a moment after `dev` has exited, so deleting is retried. */
 const removeDir = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -34,7 +35,7 @@ test("unknown command prints usage and exits 1", () => {
 
 test("start runs in a project without .env", async () => {
   const dir = mkdtempSync(join(tmpdir(), "stingray-cli-"));
-  const port = String(40000 + Math.floor(Math.random() * 10000));
+  const port = String(await freePort());
   const env = { ...process.env, STINGRAY_PORT: port };
   delete env.JWT_SECRET;
   const child = spawn(process.execPath, [bin, "start"], { cwd: dir, env });
@@ -61,7 +62,7 @@ test("start runs in a project without .env", async () => {
 test("dev restarts when an extension changes, and stops cleanly", async () => {
   const dir = mkdtempSync(join(tmpdir(), "stingray-dev-"));
   mkdirSync(join(dir, "extensions", "endpoints"), { recursive: true });
-  const port = String(40000 + Math.floor(Math.random() * 10000));
+  const port = String(await freePort());
   const env = { ...process.env, STINGRAY_PORT: port };
   const child = spawn(process.execPath, [bin, "dev"], { cwd: dir, env });
   let log = "";
@@ -91,10 +92,10 @@ test("dev restarts when an extension changes, and stops cleanly", async () => {
 });
 
 /** Runs `stingray dev` in a fresh folder; returns helpers and a stop() that waits for exit. */
-function devIn(setup: (dir: string) => void = () => {}) {
+async function devIn(setup: (dir: string) => void = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "stingray-dev-"));
   setup(dir);
-  const port = String(40000 + Math.floor(Math.random() * 10000));
+  const port = String(await freePort());
   const env = { ...process.env, STINGRAY_PORT: port };
   const child = spawn(process.execPath, [bin, "dev"], { cwd: dir, env });
   const out = { log: "" };
@@ -120,7 +121,7 @@ function devIn(setup: (dir: string) => void = () => {}) {
 }
 
 test("dev picks up an extensions folder created after start", async () => {
-  const d = devIn();
+  const d = await devIn();
   try {
     assert.equal(await d.waitFor("/openapi.json"), 200, d.out.log);
     mkdirSync(join(d.dir, "extensions", "endpoints"), { recursive: true });
@@ -132,7 +133,7 @@ test("dev picks up an extensions folder created after start", async () => {
 });
 
 test("dev restarts when .env changes", async () => {
-  const d = devIn((dir) => writeFileSync(join(dir, ".env"), "PUBLIC_URL=http://a.test\n"));
+  const d = await devIn((dir) => writeFileSync(join(dir, ".env"), "PUBLIC_URL=http://a.test\n"));
   try {
     assert.equal(await d.waitFor("/openapi.json"), 200, d.out.log);
     writeFileSync(join(d.dir, ".env"), "PUBLIC_URL=http://b.test\n");

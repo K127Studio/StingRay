@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
+import { freePort } from "./harness.js";
 
 /**
  * End-to-end: a real server on its own temporary database, media folder and migrations, with an
@@ -17,7 +18,7 @@ import sharp from "sharp";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-e2e-"));
-const port = 40000 + Math.floor(Math.random() * 10000);
+const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@e2e.test", password: randomBytes(12).toString("hex") };
 let child: ChildProcess;

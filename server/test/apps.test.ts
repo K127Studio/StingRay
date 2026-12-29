@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./harness.js";
 
 /**
  * Apps on a real server: project apps, before and after events, permissions, then an app from an online
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-apps-"));
-const port = 50000 + Math.floor(Math.random() * 10000);
+const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@apps.test", password: randomBytes(12).toString("hex") };
 let child: ChildProcess;

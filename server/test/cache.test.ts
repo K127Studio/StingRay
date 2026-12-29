@@ -9,11 +9,12 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./harness.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-cache-"));
 const dbFile = join(dir, "db.sqlite");
-const port = 40000 + Math.floor(Math.random() * 10000);
+const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@cache.test", password: randomBytes(12).toString("hex") };
 const MONTH = 30 * 24 * 60 * 60;

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkEnv } from "../src/configcheck.js";
 import { clientAddress } from "../src/http/ip.js";
+import { freePort } from "./harness.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -21,7 +22,7 @@ async function start(env: Record<string, string> = {}, setup: (dir: string) => v
   const dir = mkdtempSync(join(tmpdir(), "stingray-prod-"));
   mkdirSync(join(dir, "data", "backups"), { recursive: true });
   setup(dir);
-  const port = 40000 + Math.floor(Math.random() * 10000);
+  const port = await freePort();
   const child = spawn(process.execPath, ["--conditions=stingray-source", "--import", import.meta.resolve("tsx"), join(root, "server", "src", "index.ts")], {
     cwd: dir,
     stdio: ["ignore", "pipe", "pipe", "ipc"],

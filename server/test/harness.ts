@@ -17,10 +17,20 @@ export async function until(check: () => unknown, ms = 10_000) {
   return false;
 }
 
+/** A port the system says is free: some are reserved, on Windows above all, and a random one may be among them. */
+export const freePort = () =>
+  new Promise<number>((done, fail) => {
+    const probe = createServer().once("error", fail);
+    probe.listen(0, () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => done(port));
+    });
+  });
+
 /** `files`: extensions to write before the start, by path inside extensions/. */
 export async function startServer(name: string, files: Record<string, string>, env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), `stingray-${name}-`));
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await freePort();
   const B = `http://localhost:${port}`;
   const admin = { email: `admin@${name}.test`, password: randomBytes(12).toString("hex") };
   let output = "";
