@@ -140,6 +140,7 @@ export interface FieldDef {
   type: FieldType;
   required?: boolean;
   unique?: boolean;
+  index?: boolean;
   default?: unknown;
   enumValues?: string[];
   component?: string;
@@ -174,6 +175,10 @@ export interface ModelAccess {
   hidden: string[];
   readonly: string[];
 }
+export interface IndexDef {
+  fields: string[];
+  unique?: boolean;
+}
 export interface ModelDef {
   name: string;
   table: string;
@@ -181,6 +186,7 @@ export interface ModelDef {
   primaryKeyType?: "INTEGER" | "TEXT";
   fields: FieldDef[];
   relations: RelationDef[];
+  indexes?: IndexDef[];
   timestamps: boolean;
   softDelete: boolean;
   revisions: boolean;

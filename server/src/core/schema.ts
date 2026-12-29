@@ -6,6 +6,7 @@ import {
   emitSchemaChange,
   getModel,
   hasModel,
+  indexableColumns,
   listComponents,
   listModels,
   normalizeModel,
@@ -114,6 +115,30 @@ function indexSql(model: ModelDef): string[] {
   return out;
 }
 
+/**
+ * The indexes chosen in the schema (fields, model.indexes) or that follow from it (the default order), by name.
+ * "ix." and "ux." mark them as ours to drop: a name with a dot is never one of a table or a field, nor one an extension
+ * would make by accident.
+ */
+function chosenIndexes(model: ModelDef): Map<string, string> {
+  const out = new Map<string, string>();
+  if (model.introspected) return out;
+  const add = (fields: string[], unique = false) => {
+    const name = [unique ? "ux" : "ix", model.table, ...fields].join(".");
+    // Pages always sort by the key last. SQLite keeps an integer key in every index by itself, a text one it does not.
+    const columns = unique || model.primaryKeyType !== "TEXT" || fields.includes(model.primaryKey) ? fields : [...fields, model.primaryKey];
+    out.set(name, `CREATE ${unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${q(model.table)} (${columns.map(q).join(", ")})`);
+  };
+  const hasOwn = (name: string) => name === model.primaryKey || model.fields.some((f) => f.name === name && f.unique);
+  for (const f of model.fields) if (f.index && !f.unique) add([f.name]);
+  for (const i of model.indexes ?? []) add(i.fields, i.unique);
+  const sorted = model.pagination?.defaultOrder?.field;
+  if (sorted && !hasOwn(sorted) && indexableColumns(model).includes(sorted)) add([sorted]);
+  return out;
+}
+
+const indexesOn = (table: string) => all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?`, [table]).map((i) => i.name);
+
 function joinTableSql(model: ModelDef, r: RelationDef, pending?: Map<string, ModelDef>): string | null {
   if (r.type !== "manyToMany") return null;
   const target = targetOf(r.target!, pending);
@@ -145,6 +170,7 @@ function isAddable(sql: string) {
 export function planModel(next: ModelDef, opts: { renames?: Record<string, string>; pending?: Map<string, ModelDef> } = {}): Plan {
   const statements: string[] = [];
   let rebuild = false;
+  let renamed = false;
   const prev = hasModel(next.name) ? getModel(next.name) : undefined;
 
   for (const f of next.fields) {
@@ -163,6 +189,7 @@ export function planModel(next: ModelDef, opts: { renames?: Record<string, strin
   } else {
     // Renames first, so data follows the column.
     const renames = Object.entries(opts.renames ?? {}).filter(([from, to]) => from !== to && IDENT.test(from) && IDENT.test(to));
+    renamed = prev.table !== next.table || renames.length > 0;
     for (const [from, to] of renames) statements.push(`ALTER TABLE ${q(next.table)} RENAME COLUMN ${q(from)} TO ${q(to)}`);
     const renamedPrev: ModelDef = {
       ...prev,
@@ -187,6 +214,11 @@ export function planModel(next: ModelDef, opts: { renames?: Record<string, strin
     }
   }
   statements.push(...indexSql(next));
+  // The chosen indexes: a rebuild drops them all with the old table; after a rename their names no longer say what they are on.
+  const wanted = chosenIndexes(next);
+  const present = new Set(prev && !rebuild ? indexesOn(prev.table).filter((name) => /^[iu]x\./.test(name)) : []);
+  for (const name of present) if (renamed || !wanted.has(name)) statements.push(`DROP INDEX IF EXISTS ${q(name)}`);
+  for (const [name, sql] of wanted) if (renamed || !present.has(name)) statements.push(sql);
   for (const r of next.relations) {
     const sql = joinTableSql(next, r, opts.pending);
     if (sql) statements.push(sql);
@@ -207,11 +239,54 @@ function execute(plan: Plan) {
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
+      const message = (error as Error).message ?? "";
+      if (/UNIQUE constraint failed/i.test(message)) throw new HttpError(409, `Some records have the same values, so they cannot be unique yet. ${message}`);
       throw error;
     }
   } finally {
     if (plan.rebuild) db.exec("PRAGMA foreign_keys = ON");
   }
+}
+
+/** Join tables are found from one side by their key; from the other ("articles of a tag") they need an index. */
+function indexJoinTables() {
+  const untouched = new Set(listModels().filter((m) => m.introspected).map((m) => m.table));
+  for (const m of listModels())
+    for (const r of m.relations) {
+      if (r.type !== "manyToMany" || untouched.has(r.through!) || !tableExists(r.through!)) continue;
+      const covered = get(`SELECT 1 FROM pragma_index_list(?) l JOIN pragma_index_info(l.name) i WHERE i.seqno = 0 AND i.name = ? COLLATE NOCASE`, [r.through!, r.otherKey!]);
+      if (!covered) db.exec(`CREATE INDEX IF NOT EXISTS ${q(`idx_${r.through}_${r.otherKey}`)} ON ${q(r.through!)}(${q(r.otherKey!)})`);
+    }
+}
+
+/**
+ * How the values are spread, which SQLite needs to choose among several indexes. Quick on big tables too: it reads a
+ * sample. `everything`: also the tables this process has not read yet.
+ */
+export function refreshStatistics(everything = false) {
+  try {
+    db.exec(`PRAGMA optimize${everything ? " = 0x10012" : ""}`);
+  } catch (error) {
+    console.warn("[stingray] index statistics:", (error as Error).message);
+  }
+}
+
+/** At the start and after a restore: the indexes that an earlier version did not make. */
+export function ensureIndexes() {
+  for (const m of listModels()) {
+    if (m.introspected || !tableExists(m.table)) continue;
+    const present = new Set(indexesOn(m.table));
+    for (const [name, sql] of chosenIndexes(m)) {
+      if (present.has(name)) continue;
+      try {
+        db.exec(sql);
+      } catch (error) {
+        console.warn(`[stingray] index of ${m.name}:`, (error as Error).message);
+      }
+    }
+  }
+  indexJoinTables();
+  refreshStatistics(true);
 }
 
 /* ----------------------------------------------------------------- migrations */
@@ -307,6 +382,8 @@ export function saveModel(input: Partial<ModelDef> & { name: string }, opts: { r
       if (!prev?.relations.some((p) => p.name === r.name) && r.target && r.target !== next.name) addInverse(next, r);
     }
   }
+  indexJoinTables();
+  if (ddl.some((s) => /^CREATE (UNIQUE )?INDEX/.test(s))) refreshStatistics(true);
   const id = ddl.length ? recordMigration(`${stamp()}_${prev ? "alter" : "create"}_${next.name}`, plan.statements) : null;
   emitSchemaChange();
   return { model: next, migration: id };
@@ -407,6 +484,8 @@ export function applySchema(schema: { models: ModelDef[]; components?: Component
       const sql = joinTableSql(m, r, pendingModels);
       if (sql) db.exec(sql);
     }
+    indexJoinTables();
+    refreshStatistics(true);
     emitSchemaChange();
   }
   return report;

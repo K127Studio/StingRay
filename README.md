@@ -143,6 +143,26 @@ A model with languages keeps the main one in the record and the others beside it
 
 *Apps* are ready-made features you install in the admin, set up and connect to any model, before or after its records are created, changed, deleted or published: automatic translation, checks before a delete, services of other companies. They live in their own repository, [StingRayApps](https://github.com/K127Studio/StingRayApps), with templates and a guide to write one. See [docs/apps.md](docs/apps.md).
 
+### Indexes
+
+With many records, a filter or a sort on a field without an index reads the whole table, and every other request waits. *Schema → model → a field → INDEX* makes one; *Indexes* makes those on several columns:
+
+```json
+{
+  "name": "posts",
+  "fields": [{ "name": "slug", "type": "string", "index": true }, { "name": "category", "type": "string" }],
+  "indexes": [{ "fields": ["category", "created_at"] }, { "fields": ["category", "slug"], "unique": true }]
+}
+```
+
+- **The order counts**: first the columns compared with a value, then the one that sorts. `["category", "created_at"]` serves "the latest of a category", and filters on `category` alone, not a sort by `created_at` alone.
+- **`unique`** refuses two records with the same values together.
+- **Already indexed**: the primary key, `UNIQUE` fields, relations (both sides of a many-to-many) and the model's default order.
+- **Not indexable**: JSON, rich text, components, passwords and computed fields. An index does not help `_contains`, `_startsWith` and `_endsWith` either: for words use the full-text search.
+- **Tables imported with introspection** are never altered: make their indexes where the table is made.
+
+Each index makes writes a little slower and the file a little bigger: index what you filter and sort by, not everything.
+
 ### Caching
 
 *Schema → model → Caching* keeps the answers to that model's queries in memory. The same question, from the same role, user or API key, is then answered without reading the database (`meta.cached` is `true`).

@@ -71,6 +71,13 @@ function noteExpression(expression: string) {
 /** Seconds an answer that changes by itself as time passes may stay in the cache. */
 const TIMED_TTL = 60;
 
+/**
+ * Almost every record is live and published, so an index on those columns finds nothing faster, yet SQLite could prefer
+ * it to the one on what is asked. The "+" says not to use it here (the trash and the scheduler still do).
+ */
+const isLive = (alias: string) => `+${alias}."deleted_at" IS NULL`;
+const isPublished = (alias: string) => `+${alias}."_status" = 'published'`;
+
 /* ----------------------------------------------------------------- where compiler */
 
 interface Compiler {
@@ -186,8 +193,8 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
   }
   const conds = [compileWhere(target, inner ?? {}, a, c, tgrant)];
   if (tgrant.filter) conds.push(compileWhere(target, tgrant.filter, a, c));
-  if (target.softDelete) conds.push(`${a}."deleted_at" IS NULL`);
-  if (target.drafts && !seesDrafts(ctx, target.name)) conds.push(`${a}."_status" = 'published'`);
+  if (target.softDelete) conds.push(isLive(a));
+  if (target.drafts && !seesDrafts(ctx, target.name)) conds.push(isPublished(a));
   let sql: string;
   if (rel.type === "belongsTo") {
     sql = `SELECT 1 FROM ${q(target.table)} ${a} WHERE ${a}.${q(target.primaryKey)} = ${alias}.${q(rel.foreignKey!)} AND ${conds.join(" AND ")}`;
@@ -360,10 +367,10 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   if (model.softDelete) {
     const canSeeTrash = isEditor(ctx, model.name);
     if (payload.onlyDeleted && canSeeTrash) conds.push(`${alias}."deleted_at" IS NOT NULL`);
-    else if (!(payload.withDeleted && canSeeTrash)) conds.push(`${alias}."deleted_at" IS NULL`);
+    else if (!(payload.withDeleted && canSeeTrash)) conds.push(isLive(alias));
   }
   // Drafts and records in review exist only for editors; everyone else reads published content.
-  if (!drafts) conds.push(`${alias}."_status" = 'published'`);
+  if (!drafts) conds.push(isPublished(alias));
   let rank: { sql: string; param: string } | null = null;
   if (payload.search !== undefined && payload.search !== null && String(payload.search).trim()) {
     if (!model.search.enabled) throw new HttpError(400, `Full-text search is off for ${model.name}: turn it on in the schema`);
@@ -637,7 +644,7 @@ export function compileForBulk(ctx: RequestContext, model: ModelDef, where: Wher
   const c: Compiler = { params: [], aliasCounter: 0, ctx };
   const conds = [compileWhere(model, where, "t0", c)];
   if (rls) conds.push(compileWhere(model, rls, "t0", c));
-  if (model.softDelete) conds.push(`t0."deleted_at" IS NULL`);
+  if (model.softDelete) conds.push(isLive("t0"));
   return { sql: conds.join(" AND "), params: c.params };
 }
 

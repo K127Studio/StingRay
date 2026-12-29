@@ -4,7 +4,7 @@ import { Badge, Box, Button, Card, Checkbox, Code, Fieldset, Heading, Input, Nav
 import { DeleteButton, Modal, ModalBody, ModalFooter, ModalHeader } from "@dem-ui/core/functional";
 import { ArrowDownToLine, Boxes, Database, GripVertical, Layers, Link2, Plus, Puzzle, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useSchema } from "../App";
-import { api, type ComponentDef, type FieldCondition, type FieldDef, type FieldValidation, type FieldType, type ModelDef, type ModelPagination, type RelationDef, type RelationType } from "../lib/api";
+import { api, type ComponentDef, type FieldCondition, type FieldDef, type FieldValidation, type FieldType, type IndexDef, type ModelDef, type ModelPagination, type RelationDef, type RelationType } from "../lib/api";
 import { Editable, useAccess } from "../lib/access";
 import { COUNT_OPTIONS, MODE_OPTIONS } from "./PaginationSettings";
 import { navigate } from "../lib/router";
@@ -54,6 +54,8 @@ const blankModel = (): ModelDef => ({
   search: { enabled: false, fields: [] },
 });
 
+/** The server ignores or refuses an index on these. */
+const UNINDEXABLE: FieldType[] = ["virtual", "password", "json", "component", "richtext"];
 const SEARCHABLE: FieldType[] = ["string", "text", "richtext", "enum", "uuid"];
 const CONDITION_OPS: { value: FieldCondition["op"]; label: string }[] = [
   { value: "eq", label: "equals" },
@@ -194,13 +196,16 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
   const setField = (i: number, patch: Partial<FieldDef>) => {
     setM((x) => {
       const fields = [...x.fields];
+      const { name } = fields[i];
       fields[i] = { ...fields[i], ...patch };
-      return { ...x, fields };
+      // Indexes on several fields follow a rename.
+      const indexes = patch.name === undefined ? x.indexes : x.indexes?.map((d) => ({ ...d, fields: d.fields.map((n) => (n === name ? patch.name! : n)) }));
+      return { ...x, fields, indexes };
     });
   };
   const setRel = (i: number, patch: Partial<RelationDef>) => setM((x) => ({ ...x, relations: x.relations.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
   const removeField = (i: number) => {
-    setM((x) => ({ ...x, fields: x.fields.filter((_, j) => j !== i) }));
+    setM((x) => ({ ...x, fields: x.fields.filter((_, j) => j !== i), indexes: x.indexes?.map((d) => ({ ...d, fields: d.fields.filter((n) => n !== x.fields[i].name) })) }));
   };
   const move = (i: number, dir: -1 | 1) =>
     setM((x) => {
@@ -218,7 +223,8 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
       if (__orig && __orig !== f.name) renames[__orig] = f.name;
       return f as FieldDef;
     });
-    const body = { model: { ...m, fields, table: m.table || m.name }, renames, inverse };
+    const indexes = (m.indexes ?? []).filter((i) => i.fields.length);
+    const body = { model: { ...m, fields, indexes, table: m.table || m.name }, renames, inverse };
     const res = await act(() => api.put(`/system/models/${m.name}`, body), isNew ? `Model ${m.name} created` : "Schema saved");
     setBusy(false);
     if (res) {
@@ -331,6 +337,9 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                 <Box className="mt-3 flex flex-wrap gap-x-5 gap-y-2 pl-7">
                   <Checkbox label="NOT NULL" checked={!!f.required} disabled={ro} onChange={(v) => setField(i, { required: v })} />
                   {f.type !== "password" && <Checkbox label="UNIQUE" checked={!!f.unique} disabled={ro} onChange={(v) => setField(i, { unique: v })} />}
+                  {!UNINDEXABLE.includes(f.type) && (
+                    <Checkbox label="INDEX" title={f.unique ? "UNIQUE already makes an index" : "Filters and sorting on this field stay fast with many records"} checked={!!f.index || !!f.unique} disabled={ro || !!f.unique} onChange={(v) => setField(i, { index: v })} />
+                  )}
                   {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v, ...(v && { perLanguage: false }) })} />}
                   {(f.perLanguage || (m.i18n.enabled && ["string", "text", "json"].includes(f.type))) && <Checkbox label="Every language inside" title={'The value itself is JSON keyed by language: {"en": "Hello", "it": "Ciao"}'} checked={!!f.perLanguage} onChange={(v) => setField(i, { perLanguage: v, ...(v && { translatable: false }) })} />}
                   {f.type === "component" && <Checkbox label="Repeatable" checked={!!f.repeatable} disabled={ro} onChange={(v) => setField(i, { repeatable: v })} />}
@@ -388,6 +397,8 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
           {m.relations.length > 0 && <Checkbox label="Automatically create the inverse relation on the target (hasMany / manyToMany)" checked={inverse} onChange={setInverse} />}
         </Box>
       </Panel>
+
+      {!ro && <IndexesPanel m={m} set={set} />}
 
       {/* Static, not sticky: a sticky bar sat on top of the fields while scrolling. Existing models also have Save in the header. */}
       <Box className="flex justify-end gap-2 pt-1">
@@ -454,6 +465,69 @@ function ComponentEditor({ initial, onDone }: { initial: ComponentDef; onDone: (
   );
 }
 
+/* ------------------------------------------------------------------ indexes */
+
+/** Indexes on several columns. One field alone has its own checkbox. */
+function IndexesPanel({ m, set }: { m: ModelDef; set: (patch: Partial<ModelDef>) => void }) {
+  const indexes = m.indexes ?? [];
+  const columns = [
+    ...m.fields.filter((f) => f.name && !UNINDEXABLE.includes(f.type)).map((f) => f.name),
+    ...m.relations.filter((r) => r.type === "belongsTo" && r.name).map((r) => r.foreignKey || `${r.name}_id`),
+    ...(m.timestamps ? ["created_at", "updated_at"] : []),
+    ...(m.drafts ? ["_status", "_published_at"] : []),
+  ];
+  const patch = (i: number, next: Partial<IndexDef>) => set({ indexes: indexes.map((d, j) => (j === i ? { ...d, ...next } : d)) });
+  /** One choice per position; the last is empty and adds one. Choosing "none" takes the column out. */
+  const choose = (i: number, at: number, value: string) => {
+    const fields = [...indexes[i].fields];
+    if (value) fields[at] = value;
+    else fields.splice(at, 1);
+    patch(i, { fields });
+  };
+  return (
+    <Panel
+      title="Indexes"
+      subtitle="On several columns together. For one field, tick INDEX on it"
+      actions={
+        <Button size="sm" variant="secondary" icon={<Plus className="h-4 w-4" />} disabled={!columns.length} onClick={() => set({ indexes: [...indexes, { fields: [] }] })}>
+          Index
+        </Button>
+      }
+    >
+      <Box className="flex flex-col gap-3">
+        {indexes.map((d, i) => {
+          const free = columns.filter((c) => !d.fields.includes(c));
+          return (
+            <Card key={i} variant="inset" className="p-3">
+              <Box className="flex flex-wrap items-end gap-3">
+                {[...d.fields, ...(free.length ? [""] : [])].map((name, at) => (
+                  <Box key={at} className="w-44">
+                    <Select
+                      size="sm"
+                      label={at === 0 ? "Column" : "Then"}
+                      placeholder="Add…"
+                      value={name}
+                      onChange={(v) => choose(i, at, v)}
+                      options={[...(name ? [{ value: "", label: "None" }, { value: name, label: name }] : []), ...free.map((c) => ({ value: c, label: c }))]}
+                    />
+                  </Box>
+                ))}
+                <Box className="ml-auto flex items-center gap-3 pb-1">
+                  <Checkbox label="Unique together" checked={!!d.unique} onChange={(v) => patch(i, { unique: v || undefined })} />
+                  <Button size="icon-sm" variant="ghost" aria-label="Remove index" icon={<Trash2 className="h-4 w-4" />} onClick={() => set({ indexes: indexes.filter((_, j) => j !== i) })} />
+                </Box>
+              </Box>
+            </Card>
+          );
+        })}
+        <Paragraph size="xs" isMuted>
+          Order counts: first the columns you filter by, then the one you sort by, e.g. <Code>category</Code> then <Code>created_at</Code>. Relations and the default order have their index already. Each index makes writes a little slower.
+        </Paragraph>
+      </Box>
+    </Panel>
+  );
+}
+
 /* ------------------------------------------------------------------ pagination override */
 
 const INHERIT = { value: "inherit", label: "Inherit" };
@@ -510,7 +584,7 @@ function ModelPaginationPanel({ m, set }: { m: ModelDef; set: (patch: Partial<Mo
           />
         </Box>
         <Paragraph size="xs" isMuted>
-          Typical overrides: event logs → max 100, count never, cursor only. Small lookup tables → default 250. Saved with the model (no SQL migration needed).
+          Typical overrides: event logs → max 100, count never, cursor only. Small lookup tables → default 250. The default order gets an index by itself.
         </Paragraph>
       </Box>
     </Panel>

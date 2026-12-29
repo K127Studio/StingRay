@@ -44,6 +44,8 @@ export interface FieldDef {
   type: FieldType;
   required?: boolean;
   unique?: boolean;
+  /** An index, so filters and sorting on this field stay fast with many records. Not for JSON, rich text, passwords and computed fields. */
+  index?: boolean;
   default?: unknown;
   enumValues?: string[];
   /** For `component` fields: name of the reusable component. */
@@ -85,6 +87,13 @@ export interface RelationDef {
   morphTypes?: string[];
 }
 
+/** An index on one or more columns. Their order counts: first the ones compared with a value, then the one that sorts. */
+export interface IndexDef {
+  fields: string[];
+  /** No two records may have the same values together. */
+  unique?: boolean;
+}
+
 export interface ModelDef {
   name: string;
   table: string;
@@ -92,6 +101,8 @@ export interface ModelDef {
   primaryKeyType?: "INTEGER" | "TEXT";
   fields: FieldDef[];
   relations: RelationDef[];
+  /** Indexes on several columns, or unique together. For one field, `index` on the field is enough. */
+  indexes?: IndexDef[];
   timestamps: boolean;
   softDelete: boolean;
   revisions: boolean;

@@ -9,6 +9,7 @@ import { isStopping, track } from "./lifecycle.js";
 import { adapterFor } from "./media.js";
 import { loadRoles } from "./permissions.js";
 import { emitSchemaChange, listModels, loadRegistry } from "./registry.js";
+import { ensureIndexes } from "./schema.js";
 import { reindex } from "./search.js";
 import { sealStoredSecrets } from "./settingsecrets.js";
 import { bootstrapSystemTables, clearSettingsCache, getSetting, setSetting } from "./system.js";
@@ -258,6 +259,7 @@ function restoreDatabase(tmp: string) {
   loadRegistry();
   loadRoles();
   cache.clear();
+  ensureIndexes();
   db.exec(`DELETE FROM _sr_fts_meta`);
   for (const m of listModels()) if (m.search.enabled) reindex(m);
   emitSchemaChange();

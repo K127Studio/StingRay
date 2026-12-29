@@ -7,7 +7,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Engine version range written into new projects. Bump it when stingray-cms ships a new minor. */
-const ENGINE_RANGE = "^0.1.0";
+const ENGINE_RANGE = "^0.3.0";
 const ENGINE = "stingray-cms";
 /** Editor-only types for extensions: hono matches the engine's own range. */
 const DEV_DEPENDENCIES = { "@types/node": "^22.18.0", hono: "^5.0.1" };

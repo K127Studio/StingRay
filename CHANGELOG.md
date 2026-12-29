@@ -2,6 +2,19 @@
 
 Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
 
+## 0.3.0
+
+### Added
+
+- **Indexes.** *INDEX* on a field, and *Indexes* on a model for several columns together, also unique: filters and sorting stay fast with many records. They are part of the schema, so they travel with schema as code, follow renames and are recorded as migrations.
+- **Indexes that make themselves**: on a model's default order, and on the second side of many-to-many relations. Existing projects get them at the first start, which on very large tables takes a little longer.
+
+### Changed
+
+- On models with soft delete or drafts, queries no longer go through the index on `deleted_at` or `_status`, which could hide a better one. SQLite's statistics on the indexes are kept up to date.
+- A field made `UNIQUE` while some records have the same value answers `409` with the reason, not `500`.
+- `npm create stingray@latest` (0.1.1) starts new projects on this version: it was still installing 0.1.
+
 ## 0.2.0
 
 Stingray does more of what every project needs, and knows nothing about yours: AI, conditions, languages and media work with any model.

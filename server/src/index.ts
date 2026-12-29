@@ -24,6 +24,7 @@ import { bootstrapSystemTables } from "./core/system.js";
 import { bootstrapCollabTables } from "./core/collab.js";
 import { runScheduledPublishing } from "./core/mutations.js";
 import { previewRecord, verifyPreviewToken } from "./core/preview.js";
+import { ensureIndexes, refreshStatistics } from "./core/schema.js";
 import { syncAllSearch } from "./core/search.js";
 import { services } from "./core/services.js";
 import { bootstrapBackupTables, runScheduledBackup } from "./core/backup.js";
@@ -48,6 +49,7 @@ bootstrapBackupTables();
 bootstrapAutomationTables();
 bootstrapAppTables();
 loadRegistry();
+ensureIndexes();
 syncAllSearch();
 loadRoles();
 seedAdmin();
@@ -242,6 +244,8 @@ setInterval(() => {
 }, config.schedulerIntervalMs).unref();
 // Automatic backups: checked every 5 minutes against the configured interval.
 setInterval(() => runScheduledBackup().catch((error) => console.error("[stingray] scheduled backup:", error)), 5 * 60_000).unref();
+// Tables grow: SQLite looks again at the ones that changed a lot.
+setInterval(() => !isStopping() && refreshStatistics(), 60 * 60_000).unref();
 startAutomations();
 
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {

@@ -1,6 +1,6 @@
 import { all, run, now } from "./db.js";
 import { normalizeModelPagination } from "./pagination.js";
-import { HttpError, IDENT, type ComponentDef, type FieldDef, type ModelDef, type RelationDef } from "./types.js";
+import { HttpError, IDENT, type ComponentDef, type FieldDef, type IndexDef, type ModelDef, type RelationDef } from "./types.js";
 
 const models = new Map<string, ModelDef>();
 const components = new Map<string, ComponentDef>();
@@ -76,6 +76,8 @@ const RESERVED = new Set(["id", "created_at", "updated_at", "deleted_at", "_stat
 /** Users, keys, settings: a model on top of these would open them to whoever edits the schema. */
 const INTERNAL_TABLE = /^(_sr_|__sr_|sqlite_)/i;
 const SEARCHABLE = new Set(["string", "text", "richtext", "enum", "uuid"]);
+/** No column to index, or one that is never compared or sorted as it is. */
+const UNINDEXABLE = new Set(["virtual", "password", "json", "component", "richtext"]);
 
 export function normalizeModel(input: Partial<ModelDef> & { name: string }): ModelDef {
   if (!input?.name || !IDENT.test(input.name)) throw new HttpError(400, `Invalid model name: ${input?.name}`);
@@ -120,6 +122,7 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
       delete f.unique;
       delete f.translatable;
     }
+    if (!f.index || UNINDEXABLE.has(f.type)) delete f.index;
     if (f.perLanguage) {
       if (!["string", "text", "json"].includes(f.type)) throw new HttpError(400, `Field "${f.name}": only string, text and json can hold every language in one column`);
       if (!def.i18n.enabled) throw new HttpError(400, `Field "${f.name}": languages need i18n turned on`);
@@ -162,10 +165,32 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
     if (r.through && INTERNAL_TABLE.test(r.through)) throw new HttpError(400, `Table "${r.through}" belongs to Stingray`);
     if (r.type === "morphTo") r.morphTypes ??= [];
   }
+  const indexes = normalizeIndexes(def, input.indexes);
+  if (indexes.length) def.indexes = indexes;
   const pagination = normalizeModelPagination(def, input.pagination);
   if (pagination) def.pagination = pagination;
   return def;
 }
+
+function normalizeIndexes(def: ModelDef, input: IndexDef[] = []): IndexDef[] {
+  if (!input.length) return [];
+  if (def.introspected) throw new HttpError(400, "Indexes need a managed table: an introspected one is never altered");
+  const usable = indexableColumns(def);
+  const seen = new Set<string>();
+  const out: IndexDef[] = [];
+  for (const { fields, unique } of input) {
+    if (!Array.isArray(fields) || !fields.length) throw new HttpError(400, "An index needs at least one field");
+    for (const name of fields) if (!usable.includes(name)) throw new HttpError(400, `Index on "${name}": not a column of ${def.name} that can be indexed`);
+    if (new Set(fields).size !== fields.length) throw new HttpError(400, `Index on ${fields.join(", ")}: the same field twice`);
+    const key = `${!!unique} ${fields.join(" ")}`;
+    if (!seen.has(key)) out.push({ fields: [...fields], ...(unique && { unique: true }) });
+    seen.add(key);
+  }
+  return out;
+}
+
+/** The columns an index can be on: relations by their column ("author_id"), not by name. */
+export const indexableColumns = (model: ModelDef) => physicalColumns(model).filter((c) => c !== "_draft" && !UNINDEXABLE.has(fieldOf(model, c)?.type ?? ""));
 
 /** Physical columns readable on a model (pk, fields, fks, system columns): no virtual ones, no passwords. */
 export function physicalColumns(model: ModelDef): string[] {
