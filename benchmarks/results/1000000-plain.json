@@ -1,0 +1,57 @@
+{
+  "posts": 1000000,
+  "date": "2026-12-29",
+  "rounds": 3,
+  "seconds": 2,
+  "unsteady": 2,
+  "reconnects": {
+    "stingray": 0
+  },
+  "node": "v26.15.1",
+  "cpu": "Intel(R) Core(TM) Ultra 9 185H",
+  "cores": 22,
+  "memoryGB": 31,
+  "os": "win32 10.0.26300",
+  "systems": {
+    "stingray": {
+      "name": "Stingray",
+      "version": "0.3.2",
+      "startMs": 307,
+      "idleMB": 84,
+      "busyMB": 222,
+      "scenarios": {
+        "contains": {
+          "ms": 2587.173,
+          "p95": null,
+          "rps": 0.3865222774047194,
+          "alone": true,
+          "rpsRounds": [
+            0.364,
+            0.382,
+            0.386
+          ]
+        },
+        "create": {
+          "ms": 0.973700000000008,
+          "p95": 21.455600000000004,
+          "rps": 999.0030823117964,
+          "rpsRounds": [
+            1004.9,
+            999,
+            942.8
+          ]
+        },
+        "update": {
+          "ms": 0.9390999999999394,
+          "p95": 18.851799999999912,
+          "rps": 1088.4550652697797,
+          "rpsRounds": [
+            1042.5,
+            1088.5,
+            1835
+          ]
+        }
+      }
+    }
+  }
+}

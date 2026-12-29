@@ -1,0 +1,305 @@
+# Stingray, Directus, Payload and Strapi on the same computer
+
+From 10,000 to 10 million records. Measured on 30 December 2026 by the author of Stingray: run it yourself before trusting it (see [Run it](#run-it)). Raw numbers, every round included: [results/](results/). As a report with charts: [English](stingray-benchmark-2026-extended-en.pdf), [Italian](stingray-benchmark-2026-extended.pdf).
+
+✕: no answer in 60 seconds. ·: too slow for 16 requests at a time, asked one at a time only. –: Strapi has no limit per parent, so it cannot answer that question.
+
+"Text in the title" is with Stingray's text index, an option of the field. We found no equivalent in the others on SQLite: see [with and without it](#searching-for-text-with-and-without-the-index).
+
+## 10 million records
+
+### Requests per second, 16 at a time (higher is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 3,978 | 547 | 610 | 619 |
+| One record by slug | 3,370 | 525 | 572 | 580 |
+| Latest 25 | 3,039 | 539 | 547 | 531 |
+| Latest 25 of a category | 2,756 | 460 | 474 | 475 |
+| 25 with author and tags | 1,339 | 243 | 15 | 305 |
+| Latest 25 with a tag | 650 | 0.09 | 0.07 | 226 |
+| 10 authors, 5 posts each | 2,077 | ✕ | 310 | – |
+| Text in the title | 140 | ✕ | ✕ | ✕ |
+| Create | 640 | 176 | 188 | 4.0 |
+| Update | 939 | 310 | 79 | 192 |
+
+### Milliseconds, one request at a time, median (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 0.26 | 1.79 | 1.67 | 1.93 |
+| One record by slug | 0.34 | 1.87 | 1.71 | 1.76 |
+| Latest 25 | 0.36 | 1.72 | 1.84 | 1.95 |
+| Latest 25 of a category | 0.41 | 2.11 | 2.08 | 2.09 |
+| 25 with author and tags | 0.77 | 4.03 | 70 | 3.30 |
+| Latest 25 with a tag | 1.58 | 11,008 | 13,409 | 4.53 |
+| 10 authors, 5 posts each | 0.50 | ✕ | 2.95 | – |
+| Text in the title | 8.79 | ✕ | ✕ | ✕ |
+| Create | 1.05 | 5.36 | 4.69 | 249 |
+| Update | 1.02 | 2.70 | 11 | 4.89 |
+
+### Milliseconds, 16 at a time, 95th percentile (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 5.8 | 32 | 29 | 31 |
+| One record by slug | 6.9 | 33 | 32 | 31 |
+| Latest 25 | 7.4 | 32 | 32 | 34 |
+| Latest 25 of a category | 7.8 | 39 | 41 | 40 |
+| 25 with author and tags | 14 | 69 | 1,049 | 56 |
+| Latest 25 with a tag | 29 | · | · | 75 |
+| 10 authors, 5 posts each | 9.8 | ✕ | 58 | – |
+| Text in the title | 150 | ✕ | ✕ | ✕ |
+| Create | 59 | 96 | 93 | 3,986 |
+| Update | 22 | 92 | 219 | 88 |
+
+### Start and memory
+
+| | Stingray | Directus | Payload | Strapi |
+| --- | ---: | ---: | ---: | ---: |
+| Start (ms) | 327 | 3,149 | 592 | 1,993 |
+| Memory idle (MB) | 85 | 269 | 115 | 221 |
+| Memory after the load (MB) | 277 | 407 | 185 | 293 |
+
+## 1 million records
+
+### Requests per second, 16 at a time (higher is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 3,444 | 481 | 561 | 590 |
+| One record by slug | 3,141 | 502 | 567 | 566 |
+| Latest 25 | 2,720 | 498 | 524 | 491 |
+| Latest 25 of a category | 2,521 | 429 | 444 | 452 |
+| 25 with author and tags | 1,255 | 230 | 64 | 276 |
+| Latest 25 with a tag | 758 | 13 | 11 | 227 |
+| 10 authors, 5 posts each | 1,865 | 0.49 | 322 | – |
+| Text in the title | 889 | 0.13 | 0.13 | 0.18 |
+| Create | 714 | 176 | 173 | 30 |
+| Update | 1,021 | 323 | 76 | 182 |
+
+### Milliseconds, one request at a time, median (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 0.33 | 1.88 | 1.84 | 1.74 |
+| One record by slug | 0.40 | 1.87 | 1.79 | 1.80 |
+| Latest 25 | 0.41 | 1.93 | 1.96 | 2.05 |
+| Latest 25 of a category | 0.44 | 2.36 | 2.28 | 2.21 |
+| 25 with author and tags | 0.85 | 4.37 | 16 | 3.53 |
+| Latest 25 with a tag | 1.47 | 80 | 93 | 4.40 |
+| 10 authors, 5 posts each | 0.58 | 1,964 | 2.99 | – |
+| Text in the title | 1.22 | 7,735 | 7,695 | 5,608 |
+| Create | 1.20 | 5.63 | 5.17 | 33 |
+| Update | 0.98 | 2.88 | 12 | 5.25 |
+
+### Milliseconds, 16 at a time, 95th percentile (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 6.3 | 36 | 31 | 31 |
+| One record by slug | 7.2 | 34 | 35 | 32 |
+| Latest 25 | 7.9 | 35 | 39 | 36 |
+| Latest 25 of a category | 8.4 | 40 | 40 | 38 |
+| 25 with author and tags | 15 | 77 | 268 | 64 |
+| Latest 25 with a tag | 25 | 1,278 | 1,524 | 74 |
+| 10 authors, 5 posts each | 11 | 32,595 | 55 | – |
+| Text in the title | 21 | · | · | · |
+| Create | 42 | 104 | 104 | 542 |
+| Update | 20 | 80 | 233 | 93 |
+
+### Start and memory
+
+| | Stingray | Directus | Payload | Strapi |
+| --- | ---: | ---: | ---: | ---: |
+| Start (ms) | 362 | 3,397 | 681 | 2,169 |
+| Memory idle (MB) | 85 | 270 | 118 | 223 |
+| Memory after the load (MB) | 271 | 386 | 189 | 277 |
+
+## 100,000 records
+
+### Requests per second, 16 at a time (higher is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 4,167 | 531 | 622 | 653 |
+| One record by slug | 3,149 | 466 | 581 | 596 |
+| Latest 25 | 2,977 | 514 | 521 | 507 |
+| Latest 25 of a category | 2,833 | 470 | 469 | 488 |
+| 25 with author and tags | 1,324 | 254 | 106 | 300 |
+| Latest 25 with a tag | 841 | 99 | 84 | 284 |
+| 10 authors, 5 posts each | 1,872 | 19 | 346 | – |
+| Text in the title | 1,770 | 2.4 | 2.5 | 2.3 |
+| Create | 859 | 183 | 194 | 152 |
+| Update | 1,358 | 259 | 78 | 204 |
+
+### Milliseconds, one request at a time, median (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 0.29 | 1.82 | 1.69 | 1.61 |
+| One record by slug | 0.36 | 1.90 | 1.76 | 1.75 |
+| Latest 25 | 0.39 | 1.75 | 1.83 | 2.00 |
+| Latest 25 of a category | 0.41 | 2.19 | 2.01 | 2.04 |
+| 25 with author and tags | 0.81 | 4.04 | 9.79 | 3.30 |
+| Latest 25 with a tag | 1.19 | 10 | 12 | 3.42 |
+| 10 authors, 5 posts each | 0.55 | 52 | 2.81 | – |
+| Text in the title | 0.61 | 413 | 413 | 448 |
+| Create | 1.08 | 5.11 | 4.83 | 6.24 |
+| Update | 0.90 | 5.12 | 12 | 4.84 |
+
+### Milliseconds, 16 at a time, 95th percentile (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 5.7 | 32 | 28 | 28 |
+| One record by slug | 7.5 | 37 | 32 | 30 |
+| Latest 25 | 7.6 | 33 | 38 | 36 |
+| Latest 25 of a category | 7.9 | 35 | 39 | 36 |
+| 25 with author and tags | 14 | 70 | 175 | 65 |
+| Latest 25 with a tag | 23 | 176 | 199 | 67 |
+| 10 authors, 5 posts each | 11 | 841 | 50 | – |
+| Text in the title | 12 | 6,616 | 7,691 | 8,006 |
+| Create | 29 | 99 | 93 | 115 |
+| Update | 17 | 87 | 214 | 83 |
+
+### Start and memory
+
+| | Stingray | Directus | Payload | Strapi |
+| --- | ---: | ---: | ---: | ---: |
+| Start (ms) | 335 | 3,029 | 649 | 2,197 |
+| Memory idle (MB) | 93 | 268 | 118 | 223 |
+| Memory after the load (MB) | 254 | 321 | 198 | 295 |
+
+## 10,000 records
+
+### Requests per second, 16 at a time (higher is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 4,307 | 508 | 623 | 667 |
+| One record by slug | 3,453 | 519 | 619 | 611 |
+| Latest 25 | 3,147 | 518 | 519 | 525 |
+| Latest 25 of a category | 2,916 | 482 | 496 | 491 |
+| 25 with author and tags | 1,435 | 268 | 162 | 315 |
+| Latest 25 with a tag | 1,199 | 379 | 321 | 332 |
+| 10 authors, 5 posts each | 2,016 | 192 | 354 | – |
+| Text in the title | 2,425 | 25 | 25 | 178 |
+| Create | 961 | 184 | 205 | 174 |
+| Update | 1,227 | 243 | 84 | 210 |
+
+### Milliseconds, one request at a time, median (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 0.26 | 1.71 | 1.70 | 1.48 |
+| One record by slug | 0.31 | 1.74 | 1.48 | 1.75 |
+| Latest 25 | 0.35 | 1.89 | 1.80 | 1.88 |
+| Latest 25 of a category | 0.36 | 2.09 | 2.07 | 2.06 |
+| 25 with author and tags | 0.75 | 3.72 | 6.50 | 3.17 |
+| Latest 25 with a tag | 0.90 | 2.62 | 3.11 | 2.96 |
+| 10 authors, 5 posts each | 0.53 | 4.95 | 2.88 | – |
+| Text in the title | 0.46 | 41 | 42 | 5.79 |
+| Create | 1.08 | 5.39 | 4.59 | 5.37 |
+| Update | 0.86 | 4.91 | 11 | 4.44 |
+
+### Milliseconds, 16 at a time, 95th percentile (lower is better)
+
+| | Stingray 0.3.2 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 5.4 | 35 | 29 | 27 |
+| One record by slug | 6.8 | 32 | 30 | 29 |
+| Latest 25 | 7.2 | 33 | 35 | 33 |
+| Latest 25 of a category | 7.5 | 35 | 39 | 36 |
+| 25 with author and tags | 13 | 65 | 112 | 53 |
+| Latest 25 with a tag | 15 | 45 | 57 | 56 |
+| 10 authors, 5 posts each | 9.9 | 89 | 51 | – |
+| Text in the title | 9.0 | 679 | 640 | 95 |
+| Create | 21 | 92 | 84 | 94 |
+| Update | 17 | 92 | 199 | 85 |
+
+### Start and memory
+
+| | Stingray | Directus | Payload | Strapi |
+| --- | ---: | ---: | ---: | ---: |
+| Start (ms) | 307 | 3,015 | 599 | 1,877 |
+| Memory idle (MB) | 86 | 266 | 117 | 223 |
+| Memory after the load (MB) | 230 | 299 | 190 | 311 |
+
+## Searching for text, with and without the index
+
+Milliseconds to find a rare text in the title, one search at a time. Without the index is how a new field starts.
+
+| | 10,000 | 100,000 | 1 million | 10 million |
+| --- | ---: | ---: | ---: | ---: |
+| Stingray | 0.46 | 0.61 | 1.22 | 8.79 |
+| Stingray, no index | 3.50 | 204 | 2,587 | ✕ |
+| Directus | 41 | 413 | 7,735 | ✕ |
+| Payload | 42 | 413 | 7,695 | ✕ |
+| Strapi | 5.79 | 448 | 5,608 | ✕ |
+
+The index costs time on writes: with 10 million records, 640 creations per second instead of 895. It does not help with one or two characters, or with a text found in very many records.
+
+## Stingray with its cache
+
+Requests per second, 16 at a time. Not to be compared with the other systems: the answers are ready in memory.
+
+| | 10,000, off | 10,000, on | 100,000, off | 100,000, on | 1 million, off | 1 million, on | 10 million, off | 10 million, on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| One record by id | 4,307 | 4,308 | 4,167 | 4,604 | 3,444 | 4,580 | 3,978 | 4,815 |
+| One record by slug | 3,453 | 3,709 | 3,149 | 3,986 | 3,141 | 3,644 | 3,370 | 3,940 |
+| Latest 25 | 3,147 | 3,422 | 2,977 | 3,784 | 2,720 | 3,740 | 3,039 | 3,773 |
+| Latest 25 of a category | 2,916 | 3,208 | 2,833 | 3,784 | 2,521 | 3,590 | 2,756 | 3,897 |
+| 25 with author and tags | 1,435 | 2,669 | 1,324 | 3,041 | 1,255 | 2,853 | 1,339 | 3,050 |
+| Latest 25 with a tag | 1,199 | 3,254 | 841 | 3,735 | 758 | 3,639 | 650 | 3,798 |
+| 10 authors, 5 posts each | 2,016 | 3,101 | 1,872 | 3,512 | 1,865 | 3,458 | 2,077 | 3,644 |
+| Text in the title | 2,425 | 3,696 | 1,770 | 4,048 | 889 | 3,059 | 140 | 242 |
+| Create | 961 | 867 | 859 | 844 | 714 | 904 | 640 | 571 |
+| Update | 1,227 | 1,406 | 1,358 | 1,158 | 1,021 | 1,083 | 939 | 1,427 |
+
+## Read this before quoting a number
+
+- **One laptop, SQLite, one process each.** Directus, Payload and Strapi often run on PostgreSQL in production: that is not measured here, and Stingray only runs on SQLite.
+- **The lid was closed**, which made the processor about 25% slower, for everyone. By the check described below, 166 of the 619 measures were still taken with the computer more than 25% below its best pace after three tries. Each value is the median of three rounds, and all the rounds are in the results.
+- **100 authors and 200 tags only.** With 10 million records each author has 100,000 posts and each tag 150,000: a hard case for the systems that go through them all. With more authors and tags the gaps shrink. This is also why creating is slow in Strapi: for each new post it looks for the highest position among all those of the same author.
+- **With 10 million records**, questions that do not fit in memory read the disk, and their times vary a lot between rounds: what counts is the order of magnitude.
+- **Writes:** Stingray sets SQLite to WAL mode, which is faster. The others use the mode they come with here, so part of the difference may be that setting.
+- **Text in the title** without an index reads the whole table, and in Stingray each search holds up the other requests meanwhile.
+- **Payload** also counts the records in "25 with author and tags" and in "10 authors, 5 posts each": its pages need it.
+- Admin panels, uploads, permissions of ordinary users, GraphQL and plugins are not measured.
+
+## How it is made fair
+
+- **The same data:** 100 authors, 200 tags, posts with about 1 KB of text, one author and three tags each. No chance involved: every run makes the same records.
+- **The same start:** up to 100,000 records, each round starts again from a copy of the data, so what one round creates does not weigh on the next. Above that, the records added are less than 5%.
+- **The same patience:** 60 seconds for an answer. A system that goes over twice counts as giving none. Questions that take more than 2.5 seconds are asked one at a time.
+- **The same questions**, through each system's REST API with an API key or static token, asking for the same fields.
+- **The same answers:** `check` compares every system with the expected records. A system that answers something else is not measured.
+- **The same indexes:** `slug`, `published`, and `category` with `published`. Directus makes none on relations, so they are added; the others make their own.
+- **The same Node** (26.15.1, the one Directus 12 asks for), in production mode.
+- **No answers from a cache:** Stingray's is off, as Directus's is by default.
+- **No extra work for anyone:** no revisions, drafts, activity log or line in the log for every request.
+- **Directus without its pressure limiter**, which answers 503 when the server is busy: refusals would count as answers.
+- **One system at a time**, in a different order each round, with a warm-up. The load comes from a separate process. A fixed calculation before and after each measure shows when the computer itself was slower: the measure is then repeated, up to three times (once, if it takes more than 20 seconds).
+
+Sanity is not here: it is a hosted service, and [its terms](https://www.sanity.io/legal/tos) (1.5 g) do not allow benchmarking.
+
+Computer: Intel Core Ultra 9 185H, 32 GB, Windows 11, on mains power, in "Best performance" mode. In "Best power efficiency" the same calculation took almost twice as long, and less steadily: check that first.
+
+## Run it
+
+With Node 26 or later, from the root of the repository:
+
+```bash
+node benchmarks/run.mjs install        # into benchmarks/.work, or BENCH_DIR
+node benchmarks/run.mjs seed 1000000   # empties and fills the databases; 10 million records need about 70 GB
+node benchmarks/run.mjs check
+node benchmarks/run.mjs measure 3      # three rounds, about 20 minutes: writes results/1000000.json
+ONLY=stingray node benchmarks/run.mjs stingray cache text                         # its options, on the same data
+ONLY=stingray RESULT=1000000-cached node benchmarks/run.mjs measure 3
+ONLY=stingray node benchmarks/run.mjs stingray                                    # neither
+ONLY=stingray RESULT=1000000-plain TESTS=contains,create,update node benchmarks/run.mjs measure 3
+node benchmarks/report.mjs en          # the PDF (it for Italian), from all the results (npm install first, for the fonts)
+```
+
+An interrupted `measure` goes on from the rounds already done. `ONLY=stingray,strapi` picks the systems, `TESTS=byId,contains` the questions, `RESULT=name` names the file. Each system is described in one file of [systems/](systems/): corrections that make one of them faster are welcome.
