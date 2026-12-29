@@ -2,6 +2,19 @@
 
 Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
 
+## 0.3.1
+
+### Changed
+
+- SQLite keeps up to 64 MB of the database in memory instead of 2 (`STINGRAY_DB_CACHE_MB`). Searches that
+  no index can help, such as text inside a title, no longer read the disk again every time.
+- Related lists (`include` and nested GraphQL fields) are cut to their limit by the database, for every model:
+  asking 10 authors for 5 posts each no longer reads all their posts.
+
+### Fixed
+
+- Many-to-many lists in `include` follow the `orderBy` asked for, or the default order of the model, as GraphQL already did.
+
 ## 0.3.0
 
 ### Added

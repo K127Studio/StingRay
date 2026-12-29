@@ -28,7 +28,6 @@ import {
   type GraphQLInputType,
 } from "graphql";
 import { config } from "../config.js";
-import { all, q } from "../core/db.js";
 import { stableStringify } from "../core/cache.js";
 import {
   bulkCreate,
@@ -45,9 +44,8 @@ import {
   updateRecord,
   upsertSingleton,
 } from "../core/mutations.js";
-import { findOne, query, selectMany } from "../core/query.js";
+import { findOne, query, selectChildren, selectMany } from "../core/query.js";
 import { getModel, listModels, onSchemaChange } from "../core/registry.js";
-import { effectivePagination } from "../core/pagination.js";
 import { HttpError, type FieldDef, type ModelDef, type RelationDef, type RequestContext } from "../core/types.js";
 
 const JSONScalar = new GraphQLScalarType({
@@ -147,40 +145,13 @@ function build(): GraphQLSchema {
       type: many ? new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(T()))) : T(),
       args: many ? listArgs : {},
       resolve: (parent: any, args: any, g: GqlContext) => {
-        const tm = getModel(target);
         const pk = parent[model.primaryKey];
-        const argKey = stableStringify(args ?? {});
-        // Same window as REST includes: the requested limit, capped at the target's includeLimit.
-        const slice = (list: any[]) => {
-          const cap = effectivePagination(tm).includeLimit;
-          const start = Math.max(args?.offset ?? 0, 0);
-          return list.slice(start, start + Math.min(args?.limit ? Math.max(args.limit, 1) : cap, cap));
-        };
-        if (r.type === "manyToMany") {
-          return loader(g, `m2m:${model.name}:${r.name}:${argKey}`, async (keys) => {
-            const links = all(`SELECT ${q(r.foreignKey!)} AS a, ${q(r.otherKey!)} AS b FROM ${q(r.through!)} WHERE ${q(r.foreignKey!)} IN (${keys.map(() => "?").join(",")})`, [...keys]);
-            const ids = [...new Set(links.map((l) => l.b))];
-            const where = args?.where ? { _and: [args.where, { [tm.primaryKey]: { _in: ids } }] } : { [tm.primaryKey]: { _in: ids } };
-            const rows = ids.length ? selectMany(g.ctx, target, { where, orderBy: args?.orderBy }) : [];
-            const order = new Map(rows.map((x, i) => [String(x[tm.primaryKey]), i]));
-            const byId = new Map(rows.map((x) => [String(x[tm.primaryKey]), x]));
-            return keys.map((k) =>
-              slice(
-                links
-                  .filter((l) => String(l.a) === String(k) && byId.has(String(l.b)))
-                  .map((l) => byId.get(String(l.b))!)
-                  .sort((x, y) => order.get(String(x[tm.primaryKey]))! - order.get(String(y[tm.primaryKey]))!),
-              ),
-            );
-          }).load(pk);
-        }
-        return loader(g, `hm:${model.name}:${r.name}:${argKey}`, async (keys) => {
-          const base = { [r.foreignKey!]: { _in: [...keys] } };
-          const where = args?.where ? { _and: [args.where, base] } : base;
-          const rows = selectMany(g.ctx, target, { where, orderBy: args?.orderBy }, [r.foreignKey!]);
+        return loader(g, `many:${model.name}:${r.name}:${stableStringify(args ?? {})}`, async (keys) => {
+          const { where, orderBy, limit, offset } = args ?? {};
+          const children = selectChildren(g.ctx, r, [...keys], { where, orderBy, limit, offset });
           return keys.map((k) => {
-            const list = rows.filter((x) => String(x[r.foreignKey!]) === String(k));
-            return r.type === "hasOne" ? (list[0] ?? null) : slice(list);
+            const rows = children.get(String(k))?.rows ?? [];
+            return many ? rows : (rows[0] ?? null);
           });
         }).load(pk);
       },

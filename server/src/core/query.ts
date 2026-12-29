@@ -1,4 +1,4 @@
-import { all, get, q } from "./db.js";
+import { all, db, get, q, toParam } from "./db.js";
 import { cache, hashPayload, tableTag } from "./cache.js";
 import { isTimeDependent, tablesReadBy } from "./dependencies.js";
 import { runAfter, runBefore } from "./hooks.js";
@@ -305,7 +305,7 @@ function decodeCursor(cursor: string): unknown[] {
 
 function applyTranslations(model: ModelDef, rows: Record<string, any>[], locale?: string) {
   if (!model.i18n.enabled || !locale || locale === model.i18n.defaultLocale || !rows.length) return;
-  const ids = rows.map((r) => String(r[model.primaryKey]));
+  const ids = [...new Set(rows.map((r) => String(r[model.primaryKey])))];
   const translations = all<{ record_id: string; data: string }>(
     `SELECT record_id, data FROM _sr_translations WHERE model = ? AND locale = ? AND record_id IN (${ids.map(() => "?").join(",")})`,
     [model.name, locale, ...ids],
@@ -328,6 +328,19 @@ interface SelectOptions {
   /** Skip pagination (used for relation batches). */
   unbounded?: boolean;
   skipCount?: boolean;
+  /** The first rows of each parent (used for to-many relations), one parent after the other. */
+  perParent?: PerParent;
+}
+
+interface PerParent {
+  keys: unknown[];
+  /** The column that holds the parent's key: in the table itself, or in the link table. */
+  foreignKey: string;
+  through?: { table: string; otherKey: string };
+  start: number;
+  limit: number;
+  /** Filled in: how many rows each parent got, and whether it has more. */
+  found: { rows: number; more: boolean }[];
 }
 
 function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload, opts: SelectOptions = {}): QueryResult {
@@ -430,10 +443,27 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
     orderParams.push(rank.param);
   }
 
+  /** One short query per parent, prepared once: SQLite stops at the limit instead of reading every child to throw most away. */
+  function rowsPerParent({ keys, foreignKey, through, start, limit, found }: PerParent) {
+    // CROSS JOIN keeps the parent's links first: they are few, the records they point to may be many.
+    const from = through
+      ? `${q(through.table)} l0 CROSS JOIN ${q(model.table)} ${alias} ON ${alias}.${q(model.primaryKey)} = l0.${q(through.otherKey)} WHERE l0.${q(foreignKey)} = ?`
+      : `${q(model.table)} ${alias} WHERE ${alias}.${q(foreignKey)} = ?`;
+    const each = db.prepare(`SELECT ${cols.join(", ")} FROM ${from} AND ${whereSql} ORDER BY ${orderSql} LIMIT ${limit + 1} OFFSET ${start}`);
+    const params = whereParams.map(toParam);
+    return keys.flatMap((key) => {
+      const list = each.all(toParam(key), ...params) as Record<string, any>[];
+      const more = list.length > limit;
+      if (more) list.pop();
+      found.push({ rows: list.length, more });
+      return list;
+    });
+  }
+
   const sql = `SELECT ${cols.join(", ")} FROM ${q(model.table)} ${alias} WHERE ${whereSql}${cursorSql} ORDER BY ${orderSql}${
     limit > 0 ? ` LIMIT ${limit + 1}${offset ? ` OFFSET ${offset}` : ""}` : ""
   }`;
-  let rows = all(sql, [...whereParams, ...pageParams, ...orderParams]);
+  let rows = opts.perParent ? rowsPerParent(opts.perParent) : all(sql, [...whereParams, ...pageParams, ...orderParams]);
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);
   rows = rows.map((r) => decodeRow(model, { ...r }));
@@ -476,9 +506,59 @@ function subPayload(value: boolean | QueryPayload, parent: QueryPayload): QueryP
 /** Rows kept per parent for a to-many include: the request's limit, never above the target's includeLimit. */
 function includeWindow(target: ModelDef, sub: QueryPayload) {
   const cap = effectivePagination(target).includeLimit;
-  const start = Math.max(Number(sub.offset ?? 0) || 0, 0);
-  const lim = Math.min(sub.limit ? Math.max(Number(sub.limit) || cap, 1) : cap, cap);
+  const start = Math.min(Math.max(Math.floor(Number(sub.offset ?? 0)) || 0, 0), Number.MAX_SAFE_INTEGER);
+  const lim = Math.min(sub.limit ? Math.max(Math.floor(Number(sub.limit)) || cap, 1) : cap, cap);
   return { start, lim };
+}
+
+const startsAnIndex = (table: string, column: string) =>
+  !!get(`SELECT 1 FROM pragma_index_list(?) l JOIN pragma_index_info(l.name) i WHERE i.seqno = 0 AND l.partial = 0 AND i.name = ? COLLATE NOCASE`, [table, column]);
+
+/** What belongs to one parent. */
+interface Children {
+  rows: Record<string, any>[];
+  /** There are others after the limit. */
+  more: boolean;
+}
+
+/**
+ * The records of a hasMany, hasOne or manyToMany relation for many parents at once, by the parent's key (as text).
+ * REST includes and GraphQL both come here: same permissions, filters, order and limits.
+ */
+export function selectChildren(ctx: RequestContext, rel: RelationDef, keys: unknown[], sub: QueryPayload): Map<string, Children> {
+  const target = getModel(rel.target!);
+  const foreignKey = rel.foreignKey!;
+  const { start, lim } = rel.type === "hasOne" ? { start: 0, lim: 1 } : includeWindow(target, sub);
+  const through = rel.type === "manyToMany" ? { table: rel.through!, otherKey: rel.otherKey! } : undefined;
+  if (through) noteTable(through.table);
+  const out = new Map<string, Children>();
+  if (!keys.length) return out;
+
+  // The key is read from the target too: a role that may not read it may not follow the relation.
+  if (!through && authorize(ctx, target.name, "read").hidden.includes(foreignKey)) throw new HttpError(403, `Field "${foreignKey}" is not readable`);
+  const required = through ? [] : [foreignKey];
+
+  if (!through && !startsAnIndex(target.table, foreignKey)) {
+    // Imported tables may have no index here: reading them once beats reading them once per parent.
+    const where: Where = { [foreignKey]: { _in: keys } };
+    const all = selectRows(ctx, target, { ...sub, where: sub.where ? { _and: [sub.where, where] } : where }, { unbounded: true, required }).data;
+    for (const row of all) {
+      const key = String(row[foreignKey]);
+      if (!out.has(key)) out.set(key, { rows: [], more: false });
+      out.get(key)!.rows.push(row);
+    }
+    for (const list of out.values()) {
+      list.more = list.rows.length > start + lim;
+      list.rows = list.rows.slice(start, start + lim);
+    }
+    return out;
+  }
+
+  const found: PerParent["found"] = [];
+  const { data } = selectRows(ctx, target, sub, { unbounded: true, required, perParent: { keys, foreignKey, through, start, limit: lim, found } });
+  let at = 0;
+  found.forEach(({ rows, more }, i) => out.set(String(keys[i]), { rows: data.slice(at, (at += rows)), more }));
+  return out;
 }
 
 function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string, any>[], payload: QueryPayload, depth = 0, path = "", truncated: Set<string> = new Set()) {
@@ -498,50 +578,16 @@ function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string,
       loadIncludes(ctx, target, found, sub, depth + 1, `${path}${name}.`, truncated);
       const map = new Map(found.map((r) => [String(r[target.primaryKey]), r]));
       for (const r of rows) r[name] = r[rel.foreignKey!] == null ? null : (map.get(String(r[rel.foreignKey!])) ?? null);
-    } else if (rel.type === "hasMany" || rel.type === "hasOne") {
-      const target = getModel(rel.target!);
+    } else if (rel.type !== "morphTo") {
       const keys = [...new Set(rows.map((r) => r[model.primaryKey]))];
-      const found = selectRows(ctx, target, { ...sub, where: subWhere({ [rel.foreignKey!]: { _in: keys } }) }, { unbounded: true, required: [rel.foreignKey!] }).data;
-      loadIncludes(ctx, target, found, sub, depth + 1, `${path}${name}.`, truncated);
-      const groups = new Map<string, any[]>();
-      for (const r of found) {
-        const k = String(r[rel.foreignKey!]);
-        if (!groups.has(k)) groups.set(k, []);
-        groups.get(k)!.push(r);
-      }
-      const { start, lim } = includeWindow(target, sub);
+      const children = selectChildren(ctx, rel, keys, sub);
+      loadIncludes(ctx, getModel(rel.target!), [...children.values()].flatMap((c) => c.rows), sub, depth + 1, `${path}${name}.`, truncated);
       for (const r of rows) {
-        const list = groups.get(String(r[model.primaryKey])) ?? [];
-        if (rel.type === "hasMany" && list.length - start > lim) truncated.add(path + name);
-        r[name] = rel.type === "hasOne" ? (list[0] ?? null) : list.slice(start, start + lim);
+        const own = children.get(String(r[model.primaryKey]));
+        if (rel.type !== "hasOne" && own?.more) truncated.add(path + name);
+        r[name] = rel.type === "hasOne" ? (own?.rows[0] ?? null) : (own?.rows ?? []);
       }
-    } else if (rel.type === "manyToMany") {
-      const target = getModel(rel.target!);
-      const keys = [...new Set(rows.map((r) => r[model.primaryKey]))];
-      noteTable(rel.through!);
-      const links = all(
-        `SELECT ${q(rel.foreignKey!)} AS a, ${q(rel.otherKey!)} AS b FROM ${q(rel.through!)} WHERE ${q(rel.foreignKey!)} IN (${keys.map(() => "?").join(",")})`,
-        keys,
-      );
-      const targetIds = [...new Set(links.map((l) => l.b))];
-      const found = targetIds.length ? selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: targetIds } }) }, { unbounded: true }).data : [];
-      loadIncludes(ctx, target, found, sub, depth + 1, `${path}${name}.`, truncated);
-      const map = new Map(found.map((r) => [String(r[target.primaryKey]), r]));
-      const groups = new Map<string, any[]>();
-      for (const l of links) {
-        const t = map.get(String(l.b));
-        if (!t) continue;
-        const k = String(l.a);
-        if (!groups.has(k)) groups.set(k, []);
-        groups.get(k)!.push(t);
-      }
-      const { start, lim } = includeWindow(target, sub);
-      for (const r of rows) {
-        const list = groups.get(String(r[model.primaryKey])) ?? [];
-        if (list.length - start > lim) truncated.add(path + name);
-        r[name] = list.slice(start, start + lim);
-      }
-    } else if (rel.type === "morphTo") {
+    } else {
       const byType = new Map<string, any[]>();
       for (const r of rows) {
         const t = r[`${rel.name}_type`];

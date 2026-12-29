@@ -156,6 +156,7 @@ With many records, a filter or a sort on a field without an index reads the whol
 ```
 
 - **The order counts**: first the columns compared with a value, then the one that sorts. `["category", "created_at"]` serves "the latest of a category", and filters on `category` alone, not a sort by `created_at` alone.
+- **For related lists**, put the relation first: `["author_id", "published_at"]` serves "each author with their latest 5 posts".
 - **`unique`** refuses two records with the same values together.
 - **Already indexed**: the primary key, `UNIQUE` fields, relations (both sides of a many-to-many) and the model's default order.
 - **Not indexable**: JSON, rich text, components, passwords and computed fields. An index does not help `_contains`, `_startsWith` and `_endsWith` either: for words use the full-text search.
@@ -240,6 +241,8 @@ my-app/
 ```
 
 Paths can be moved with `STINGRAY_DB`, `STINGRAY_MEDIA_DIR`, `STINGRAY_MIGRATIONS_DIR` and `STINGRAY_EXTENSIONS_DIR`.
+
+SQLite keeps up to 64 MB of the database in memory, taken only as it reads. When the database is larger and the server has memory to spare, raise it with `STINGRAY_DB_CACHE_MB`.
 
 ## Extensions
 

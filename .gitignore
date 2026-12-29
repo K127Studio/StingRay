@@ -8,3 +8,4 @@ data/*.log
 data/logs
 /dist
 data/backups
+benchmarks/.work

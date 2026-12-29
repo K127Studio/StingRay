@@ -17,10 +17,17 @@ export const PANEL = "/stingray";
 /** The whole API again under the panel path, so one proxy rule for /stingray/* is enough. */
 export const PANEL_API = `${PANEL}/_`;
 
+function cacheMb(value: string | undefined) {
+  const mb = Math.floor(Number(value ?? 64));
+  return mb >= 1 ? Math.min(mb, 65_536) : 64;
+}
+
 export const config = {
   port: Number(env.STINGRAY_PORT ?? 4000),
   env: env.STINGRAY_ENV ?? "development",
   dbPath: env.STINGRAY_DB ?? "data/stingray.db",
+  /** Memory (MB) SQLite may keep the database in, taken only as it reads. Its own default is 2: a search over a few thousand records would read the disk again every time. */
+  dbCacheMb: cacheMb(env.STINGRAY_DB_CACHE_MB),
   mediaDir: env.STINGRAY_MEDIA_DIR ?? "data/media",
   migrationsDir: env.STINGRAY_MIGRATIONS_DIR ?? "migrations",
   /** Apps installed from the online catalog. */

@@ -8,6 +8,8 @@ mkdirSync(dirname(file), { recursive: true });
 
 export const db = new DatabaseSync(file);
 db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+// Negative: kilobytes instead of pages.
+db.exec(`PRAGMA cache_size = -${config.dbCacheMb * 1024}`);
 
 export type Param = SQLInputValue;
 
