@@ -46,6 +46,8 @@ export interface FieldDef {
   unique?: boolean;
   /** An index, so filters and sorting on this field stay fast with many records. Not for JSON, rich text, passwords and computed fields. */
   index?: boolean;
+  /** String and text: `_contains`, `_startsWith` and `_endsWith` stay fast with many records, from three characters up. */
+  textIndex?: boolean;
   default?: unknown;
   enumValues?: string[];
   /** For `component` fields: name of the reusable component. */

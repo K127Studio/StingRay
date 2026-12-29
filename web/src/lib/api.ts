@@ -141,6 +141,7 @@ export interface FieldDef {
   required?: boolean;
   unique?: boolean;
   index?: boolean;
+  textIndex?: boolean;
   default?: unknown;
   enumValues?: string[];
   component?: string;

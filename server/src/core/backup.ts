@@ -231,7 +231,7 @@ function restoreDatabase(tmp: string) {
           db.exec(t.sql);
           db.exec(`INSERT INTO main.${q(t.name)} SELECT * FROM b.${q(t.name)}`);
         }
-        for (const o of all<{ sql: string }>(`SELECT sql FROM b.sqlite_master WHERE type IN ('index', 'trigger', 'view') AND sql IS NOT NULL AND tbl_name NOT LIKE '_sr_fts_%'`)) db.exec(o.sql);
+        for (const o of all<{ sql: string }>(`SELECT sql FROM b.sqlite_master WHERE type IN ('index', 'trigger', 'view') AND sql IS NOT NULL AND tbl_name NOT LIKE '_sr_fts_%' AND name NOT LIKE '_sr_fts_%'`)) db.exec(o.sql);
         if (get(`SELECT 1 FROM b.sqlite_master WHERE name = 'sqlite_sequence'`)) {
           db.exec(`DELETE FROM main.sqlite_sequence`);
           db.exec(`INSERT INTO main.sqlite_sequence SELECT * FROM b.sqlite_sequence`);

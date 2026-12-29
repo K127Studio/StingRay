@@ -340,6 +340,9 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
                   {!UNINDEXABLE.includes(f.type) && (
                     <Checkbox label="INDEX" title={f.unique ? "UNIQUE already makes an index" : "Filters and sorting on this field stay fast with many records"} checked={!!f.index || !!f.unique} disabled={ro || !!f.unique} onChange={(v) => setField(i, { index: v })} />
                   )}
+                  {["string", "text"].includes(f.type) && !ro && (
+                    <Checkbox label="TEXT INDEX" title="Finding a piece of text (_contains, _startsWith, _endsWith) stays fast with many records, from three characters up" checked={!!f.textIndex} onChange={(v) => setField(i, { textIndex: v })} />
+                  )}
                   {m.i18n.enabled && ["string", "text", "json", "richtext"].includes(f.type) && <Checkbox label="Translatable" checked={!!f.translatable} onChange={(v) => setField(i, { translatable: v, ...(v && { perLanguage: false }) })} />}
                   {(f.perLanguage || (m.i18n.enabled && ["string", "text", "json"].includes(f.type))) && <Checkbox label="Every language inside" title={'The value itself is JSON keyed by language: {"en": "Hello", "it": "Ciao"}'} checked={!!f.perLanguage} onChange={(v) => setField(i, { perLanguage: v, ...(v && { translatable: false }) })} />}
                   {f.type === "component" && <Checkbox label="Repeatable" checked={!!f.repeatable} disabled={ro} onChange={(v) => setField(i, { repeatable: v })} />}

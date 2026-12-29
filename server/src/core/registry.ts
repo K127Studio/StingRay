@@ -123,6 +123,7 @@ export function normalizeModel(input: Partial<ModelDef> & { name: string }): Mod
       delete f.translatable;
     }
     if (!f.index || UNINDEXABLE.has(f.type)) delete f.index;
+    if (!f.textIndex || def.introspected || !["string", "text"].includes(f.type)) delete f.textIndex;
     if (f.perLanguage) {
       if (!["string", "text", "json"].includes(f.type)) throw new HttpError(400, `Field "${f.name}": only string, text and json can hold every language in one column`);
       if (!def.i18n.enabled) throw new HttpError(400, `Field "${f.name}": languages need i18n turned on`);

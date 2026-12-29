@@ -25,7 +25,8 @@ const namesIn = (sql: string, names: string[]) => names.filter((n) => sql.toLowe
 function current(): Graph {
   const version = get<{ schema_version: number }>(`PRAGMA schema_version`)!.schema_version;
   if (graph?.version === version) return graph;
-  const objects = all<{ type: string; name: string; tbl_name: string; sql: string | null }>(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')`);
+  // Not the triggers of the text indexes: they change nothing that a query can show.
+  const objects = all<{ type: string; name: string; tbl_name: string; sql: string | null }>(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE '%.tri.a_'`);
   const names = objects.filter((o) => o.type !== "trigger").map((o) => o.name.toLowerCase());
   const next: Graph = { version, names, views: new Map(), triggers: new Map(), children: new Map() };
   for (const o of objects) {

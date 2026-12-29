@@ -7,6 +7,7 @@ import { fieldOf, getModel, physicalColumns, relationOf } from "./registry.js";
 import { effectivePagination } from "./pagination.js";
 import { richTextToHtml } from "./richtext.js";
 import { searchClause } from "./search.js";
+import { textIndexClause } from "./textindex.js";
 import { HttpError, type CountMode, type ModelDef, type PaginationMode, type RelationDef, type RequestContext } from "./types.js";
 
 export type OrderBy = Record<string, "asc" | "desc"> | Array<Record<string, "asc" | "desc">>;
@@ -107,7 +108,7 @@ function coerce(model: ModelDef, name: string, value: unknown) {
 
 const likeEscape = (s: string) => String(s).replace(/[\\%_]/g, (m) => `\\${m}`);
 
-function compileOps(model: ModelDef, name: string, col: string, ops: Record<string, any>, c: Compiler): string {
+function compileOps(model: ModelDef, name: string, alias: string, col: string, ops: Record<string, any>, c: Compiler): string {
   const parts: string[] = [];
   const isJson = ["json", "component", "richtext"].includes(fieldOf(model, name)?.type ?? "");
   for (const [op, raw] of Object.entries(ops)) {
@@ -116,6 +117,12 @@ function compileOps(model: ModelDef, name: string, col: string, ops: Record<stri
     const p = (value: unknown) => {
       c.params.push(value);
       return "?";
+    };
+    const like = (before: string, after: string) => {
+      const exact = `${col} LIKE ${p(`${before}${likeEscape(String(v))}${after}`)} ESCAPE '\\'`;
+      const index = textIndexClause(model, name, alias, String(v));
+      parts.push(index ? `(${exact} AND ${index.where})` : exact);
+      if (index) p(index.param);
     };
     switch (op) {
       case "_eq":
@@ -150,14 +157,15 @@ function compileOps(model: ModelDef, name: string, col: string, ops: Record<stri
       case "_ncontains": {
         const neg = op === "_ncontains" ? "NOT " : "";
         if (isJson && typeof v !== "string") parts.push(`${neg}EXISTS (SELECT 1 FROM json_each(${col}) WHERE json_each.value = ${p(v)})`);
-        else parts.push(`${col} ${neg}LIKE ${p(`%${likeEscape(String(v))}%`)} ESCAPE '\\'`);
+        else if (!neg) like("%", "%");
+        else parts.push(`${col} NOT LIKE ${p(`%${likeEscape(String(v))}%`)} ESCAPE '\\'`);
         break;
       }
       case "_startsWith":
-        parts.push(`${col} LIKE ${p(`${likeEscape(String(v))}%`)} ESCAPE '\\'`);
+        like("", "%");
         break;
       case "_endsWith":
-        parts.push(`${col} LIKE ${p(`%${likeEscape(String(v))}`)} ESCAPE '\\'`);
+        like("%", "");
         break;
       case "_like":
         parts.push(`${col} LIKE ${p(v)}`);
@@ -231,9 +239,9 @@ export function compileWhere(model: ModelDef, where: Where | undefined, alias: s
       continue;
     }
     const col = columnExpr(model, alias, key, grant);
-    if (isOpObject(value)) parts.push(compileOps(model, key, col, value, c));
+    if (isOpObject(value)) parts.push(compileOps(model, key, alias, col, value, c));
     else if (value === null) parts.push(`${col} IS NULL`);
-    else parts.push(compileOps(model, key, col, { _eq: value }, c));
+    else parts.push(compileOps(model, key, alias, col, { _eq: value }, c));
   }
   return parts.length ? parts.join(" AND ") : "1";
 }

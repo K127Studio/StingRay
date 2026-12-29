@@ -159,7 +159,8 @@ With many records, a filter or a sort on a field without an index reads the whol
 - **For related lists**, put the relation first: `["author_id", "published_at"]` serves "each author with their latest 5 posts".
 - **`unique`** refuses two records with the same values together.
 - **Already indexed**: the primary key, `UNIQUE` fields, relations (both sides of a many-to-many) and the model's default order.
-- **Not indexable**: JSON, rich text, components, passwords and computed fields. An index does not help `_contains`, `_startsWith` and `_endsWith` either: for words use the full-text search.
+- **Not indexable**: JSON, rich text, components, passwords and computed fields. An index does not help `_contains`, `_startsWith` and `_endsWith` either: those need a text index.
+- **Text index**: *TEXT INDEX* on a string or text field (`"textIndex": true`) finds a piece of text anywhere in it, with `_contains`, `_startsWith` and `_endsWith`, without reading the whole table. The answers are the same as without; texts shorter than three characters do not use it. Meant for titles, names and codes: on long texts it can take as much room as the text itself, or more. To search by words, best matches first, use the full-text search.
 - **Tables imported with introspection** are never altered: make their indexes where the table is made.
 
 Each index makes writes a little slower and the file a little bigger: index what you filter and sort by, not everything.

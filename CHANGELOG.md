@@ -2,6 +2,12 @@
 
 Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
 
+## 0.3.2
+
+### Added
+
+- **Text index.** *TEXT INDEX* on a string or text field (`"textIndex": true`) keeps `_contains`, `_startsWith` and `_endsWith` fast with many records, from three characters up. With 100,000 records, a text that only one title contains is found in about 1 ms instead of 230. Off by default: turn it on where you search.
+
 ## 0.3.1
 
 ### Changed

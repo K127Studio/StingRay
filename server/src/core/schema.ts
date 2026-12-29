@@ -17,6 +17,7 @@ import {
 } from "./registry.js";
 import { HttpError, IDENT, type ComponentDef, type FieldDef, type ModelDef, type RelationDef } from "./types.js";
 import { dropSearch, syncSearch } from "./search.js";
+import { syncTextIndexes } from "./textindex.js";
 
 /* ----------------------------------------------------------------- DDL */
 
@@ -286,6 +287,7 @@ export function ensureIndexes() {
     }
   }
   indexJoinTables();
+  syncTextIndexes();
   refreshStatistics(true);
 }
 
@@ -375,6 +377,7 @@ export function saveModel(input: Partial<ModelDef> & { name: string }, opts: { r
   execute(plan);
   storeModel(next);
   syncSearch(next);
+  syncTextIndexes();
 
   // Optional inverse relations on targets (hasMany for belongsTo, manyToMany mirrored).
   if (opts.inverse) {
@@ -419,6 +422,7 @@ export function deleteModel(name: string, opts: { dropTable?: boolean } = {}) {
   }
   unstoreModel(name);
   dropSearch(name);
+  syncTextIndexes();
   run(`DELETE FROM _sr_translations WHERE model = ?`, [name]);
   run(`DELETE FROM _sr_app_notes WHERE model = ?`, [name]);
   // Collaboration rows (the tables exist once the server has started at least once).
@@ -475,6 +479,7 @@ export function applySchema(schema: { models: ModelDef[]; components?: Component
       execute({ statements: plan.statements.filter((s) => !s.startsWith("CREATE TABLE IF NOT EXISTS")), rebuild: plan.rebuild });
       storeModel(m);
       syncSearch(m);
+      syncTextIndexes();
       if (changed.length) recordMigration(`${stamp()}_sync_${m.name}`, plan.statements);
     }
   };
