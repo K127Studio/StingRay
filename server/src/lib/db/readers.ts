@@ -112,7 +112,8 @@ export function openReaders(file: string, { limitMs }: { limitMs: number }): Rea
     async close() {
       closed = true;
       for (const job of queue.splice(0)) job.reject(new NoReaders());
-      await Promise.all([...readers].map(({ child }) => new Promise<void>((done) => (child.once("exit", () => done()), child.kill("SIGKILL")))));
+      // Waited for, so it keeps the server alive until it is gone.
+      await Promise.all([...readers].map(({ child }) => new Promise<void>((done) => (child.ref(), child.once("exit", () => done()), child.kill("SIGKILL")))));
     },
   };
 }

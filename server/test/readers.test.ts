@@ -1,13 +1,14 @@
 // Slow questions to SQLite go to another process: same answers, and nobody waits for them.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSqlite } from "../src/lib/db/sqlite.js";
 
 const dir = mkdtempSync(join(tmpdir(), "stingray-readers-"));
-const db = openSqlite(join(dir, "db.sqlite"), { limitMs: 1500 });
+const db = openSqlite(join(dir, "db.sqlite"), { limitMs: 5000 });
 after(async () => {
   await db.close();
   rmSync(dir, { recursive: true, force: true });
@@ -19,7 +20,7 @@ const count = (n: number) => db.getOne<{ items: number; n: number }>(COUNT, [n])
 test("a slow question does not hold up the others", async () => {
   await db.exec(`CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT, data BLOB)`);
   await db.run(`INSERT INTO item (name, data) VALUES (?, ?)`, ["first", new Uint8Array([1, 2, 3])]);
-  assert.equal((await count(400_000))!.n, 400_000); // here, and now it is known to be slow
+  assert.equal((await count(2_000_000))!.n, 2_000_000); // here, and now it is known to be slow
   let done = false;
   const slow = count(1_000_000).then((r) => ((done = true), r));
   let quick = 0;
@@ -47,7 +48,7 @@ test("it sees what was written before it, and a transaction sees its own writes"
 });
 
 test("values come back as they are", async () => {
-  const sql = `SELECT *, (WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 400000) SELECT COUNT(*) FROM c) AS n FROM item ORDER BY id`;
+  const sql = `SELECT *, (WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 2000000) SELECT COUNT(*) FROM c) AS n FROM item ORDER BY id`;
   const here = await db.getAll(sql);
   const there = await db.getAll(sql);
   assert.deepEqual(there.map((r) => ({ ...r })), here.map((r) => ({ ...r })));
@@ -57,7 +58,7 @@ test("values come back as they are", async () => {
 test("one that takes too long is stopped, and the next ones are answered", async () => {
   const from = performance.now();
   await assert.rejects(count(2_000_000_000), (e: any) => e.code === "QUERY_TIMEOUT");
-  assert.ok(performance.now() - from < 6000);
+  assert.ok(performance.now() - from < 15_000);
   assert.equal((await count(1000))!.n, 1000);
 });
 
@@ -97,4 +98,15 @@ test("in a large file, only going through a large table is asked to another proc
   } finally {
     await large.close();
   }
+});
+
+test("closing waits for the processes even when nothing else keeps the server alive", () => {
+  const program = `
+    const { openReaders } = await import(${JSON.stringify(new URL("../src/lib/db/readers.ts", import.meta.url).href)});
+    const readers = openReaders(${JSON.stringify(join(dir, "db.sqlite"))}, { limitMs: 0 });
+    await readers.ask({ op: "all", sql: "SELECT 1", params: [] });
+    await readers.close();
+    console.log("closed");`;
+  const out = execFileSync(process.execPath, ["--no-warnings", "--conditions=stingray-source", "--import", "tsx", "--input-type=module", "-e", program], { encoding: "utf8" });
+  assert.equal(out.trim(), "closed");
 });
