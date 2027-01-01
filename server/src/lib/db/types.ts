@@ -31,6 +31,8 @@ export interface Database {
 
   readonly sql: Dialect;
   readonly rowSets?: RowSets;
+  /** Milliseconds the database itself took for this query the last time, the wait for its turn left out; 0 when nobody knows. */
+  lastTook?(sql: string): number;
   /** What a write refused, when the reason is a rule of the table; null for any other error. */
   violation(error: unknown): Violation | null;
 

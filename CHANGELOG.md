@@ -16,8 +16,8 @@ Changes to the `stingray-cms` package. Update a project with `npm update stingra
 - **On SQLite a slow question no longer holds up the others.** It is asked to a process beside the server, which also reads large tables faster. With 100,000 records and two searches without an index always running, a record by its slug came after 490 ms and now after 1.4; those searches take 56 ms instead of 510.
 - **On SQLite, heavy filters asked again are kept in memory as compressed bitmaps**, in the way of Roaring, while nobody writes in their tables. With 100,000 records: two tags together from 91 ms to 1.6, three facets of a tag from 750 to 5, a tag that only the oldest records have from 130 to 5. Until they are ready, and after each write, the database answers as before.
 - **The cache keeps an answer from the second time it is asked for**, not the first: questions that nobody repeats do not push out the useful ones, and cost less. The same question asked by many at the same moment is answered once.
-
 - **How a page is looked for is decided in one place, from what the database holds.** With a filter through a relation, Stingray counts how many records it leads to and starts from them when they are few, or goes through the records in order when they are many. It now does so for every kind of relation, for `_or`, and for the total. With 100,000 records on SQLite: an author with 3 old posts from 250 ms to 1, a common tag ordered by a field without an index from 140 to 10, the total of a common tag from 36 to 10. The answers are the same.
+- On SQLite, queries asked over and over are kept ready instead of being prepared each time.
 - On PostgreSQL the relations of a page, and its total, are asked together when connections are free, and queries asked often are prepared once for each connection.
 
 ## 0.4.0

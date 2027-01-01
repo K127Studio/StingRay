@@ -31,12 +31,16 @@ const TRIGRAM = ".tri";
 /** Rows read at a time when everything is copied. */
 const BATCH = 500;
 
-/** A question that takes longer than this many milliseconds is asked to another process from then on. */
+/** A question that takes longer than this many milliseconds, twice and not far apart, is asked to another process from then on. */
 const SLOW_MS = 8;
+/** Once is enough beyond this: shorter than that, it may be the computer that stopped for a moment. */
+const SURELY_SLOW_MS = 40;
 /** In a smaller file nothing takes long enough to ask elsewhere before having seen it. */
 const LARGE_FILE = 16 * 1024 * 1024;
-/** Quick answers in a row before a question comes back to the server. */
+/** Quick answers in a row before a question comes back to the server, or before a slow one is forgotten. */
 const CALM = 20;
+/** Queries kept ready. */
+const READY = 300;
 
 function columnSql(c: Column): string {
   let sql = `${q(c.name)} ${c.type}`;
@@ -59,6 +63,24 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
   raw.exec(`${options.readOnly ? "" : "PRAGMA journal_mode = WAL; "}PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;`);
   // Negative: kilobytes instead of pages.
   raw.exec(`PRAGMA cache_size = -${(options.cacheMb ?? 64) * 1024}`);
+
+  /** Queries ready to be asked again: getting one ready takes longer than many of the answers. Those used last. */
+  const prepared = new Map<string, ReturnType<typeof raw.prepare>>();
+  function statement(sql: string) {
+    let one = prepared.get(sql);
+    if (one) prepared.delete(sql);
+    else {
+      one = raw.prepare(sql);
+      // What changes the structure is not asked twice, and the others are got ready again after it.
+      if (!/^\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE)\b/i.test(sql)) {
+        prepared.clear();
+        return one;
+      }
+      if (prepared.size >= READY) prepared.delete(prepared.keys().next().value!);
+    }
+    prepared.set(sql, one);
+    return one;
+  }
 
   /* ---------- one connection, many requests */
 
@@ -102,34 +124,58 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
   const readers = openReaders(file, { limitMs: options.limitMs ?? 60_000 });
   interface Habit {
     away: boolean;
+    /** Quick answers still needed to forget a slow one. */
+    doubt: number;
     /** Quick answers in a row, and how many it takes: more each time it turns out slow again. */
     calm: number;
     needed: number;
+    /** Milliseconds, the last time. */
+    last: number;
   }
   const habits = new Map<string, Habit>();
+  /** The same by the query as it is written, for those asked over and over. */
+  const known = new Map<string, Habit>();
 
   function habitOf(sql: string): Habit {
+    let habit = known.get(sql);
+    if (habit) return habit;
+    habit = formOf(sql);
+    if (known.size >= 2000) known.clear();
+    known.set(sql, habit);
+    return habit;
+  }
+  function formOf(sql: string): Habit {
     // Pages near each other are the same question, far ones are not.
     const key = sql.replace(/\b(LIMIT|OFFSET) (\d+)/g, (_, word, n) => `${word} ${n.length}`);
     let habit = habits.get(key);
     if (habit) return habit;
-    habit = { away: false, calm: 0, needed: CALM };
+    habit = { away: false, doubt: 0, calm: 0, needed: CALM, last: 0 };
     try {
       const { size } = raw.prepare(`SELECT page_count * page_size AS size FROM pragma_page_count, pragma_page_size`).get() as { size: number };
-      if (size > LARGE_FILE) habit.away = raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().some((step) => /^SCAN (?!CONSTANT)|TEMP B-TREE/.test(String(step.detail)));
+      // The first rows of an index in order are quick, however many there are.
+      const first = /\bLIMIT \d+/.test(sql) && !/\bWHERE\b/.test(sql);
+      const long = first ? /^SCAN (?!CONSTANT)(?!.*USING (COVERING )?INDEX)|TEMP B-TREE/ : /^SCAN (?!CONSTANT)|TEMP B-TREE/;
+      if (size > LARGE_FILE) habit.away = raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().some((step) => long.test(String(step.detail)));
     } catch {
       // Not a query: asking it says why.
     }
-    if (habits.size >= 2000) habits.clear();
+    if (habits.size >= 2000) {
+      habits.clear();
+      known.clear();
+    }
     habits.set(key, habit);
     return habit;
   }
   function took(habit: Habit, ms: number) {
+    habit.last = ms;
     if (ms > SLOW_MS) {
+      if (!habit.away && !habit.doubt && ms < SURELY_SLOW_MS) return void (habit.doubt = CALM);
+      habit.doubt = 0;
       if (!habit.away && habit.needed < 5000) habit.needed *= 4;
       habit.away = true;
       habit.calm = 0;
-    } else if (habit.away && ++habit.calm >= habit.needed) {
+    } else if (!habit.away) habit.doubt = Math.max(0, habit.doubt - 1);
+    else if (++habit.calm >= habit.needed) {
       habit.away = false;
       habit.calm = 0;
     }
@@ -162,42 +208,43 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
 
   async function getAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
     const values = params.map(toParam);
-    return read({ op: "all", sql, params: values }, () => raw.prepare(sql).all(...values) as T[]);
+    return read({ op: "all", sql, params: values }, () => statement(sql).all(...values) as T[]);
   }
   async function getOne<T>(sql: string, params: unknown[] = []): Promise<T | undefined> {
     const values = params.map(toParam);
-    return read({ op: "get", sql, params: values }, () => raw.prepare(sql).get(...values) as T | undefined);
+    return read({ op: "get", sql, params: values }, () => statement(sql).get(...values) as T | undefined);
   }
   async function run(sql: string, params: unknown[] = []) {
     while (isBusy()) await turn();
-    const { changes } = raw.prepare(sql).run(...params.map(toParam));
+    const { changes } = statement(sql).run(...params.map(toParam));
     wrote(sql);
     return { changes: Number(changes) };
   }
   async function insert(sql: string, params: unknown[] = []) {
     while (isBusy()) await turn();
-    const { lastInsertRowid } = raw.prepare(sql).run(...params.map(toParam));
+    const { lastInsertRowid } = statement(sql).run(...params.map(toParam));
     wrote(sql);
     return Number(lastInsertRowid);
   }
   async function getEach<T>(sql: string, sets: unknown[][]): Promise<T[][]> {
     const values = sets.map((params) => params.map(toParam));
     return read({ op: "each", sql, sets: values }, () => {
-      const statement = raw.prepare(sql);
-      return values.map((params) => statement.all(...params) as T[]);
+      const one = statement(sql);
+      return values.map((params) => one.all(...params) as T[]);
     });
   }
   async function runEach(sql: string, sets: unknown[][]) {
     while (isBusy()) await turn();
-    const statement = raw.prepare(sql);
+    const one = statement(sql);
     try {
-      for (const params of sets) statement.run(...params.map(toParam));
+      for (const params of sets) one.run(...params.map(toParam));
     } finally {
       wrote(sql);
     }
   }
   async function exec(sql: string) {
     while (isBusy()) await turn();
+    prepared.clear();
     try {
       raw.exec(sql);
     } finally {
@@ -282,6 +329,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
   function copyFrom(path: string, keep: Set<string>) {
     const all = <T>(sql: string) => raw.prepare(sql).all() as T[];
     const shadow = /_(data|idx|content|docsize|config)$/;
+    prepared.clear();
     raw.exec("PRAGMA foreign_keys = OFF");
     try {
       raw.exec(`ATTACH DATABASE ${fileName(path)} AS b`);
@@ -459,6 +507,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       name: (name) => name,
     },
 
+    lastTook: (sql) => known.get(sql)?.last ?? 0,
     rowSets: options.readOnly
       ? undefined
       : {

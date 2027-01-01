@@ -450,9 +450,21 @@ function facetSource(model: ModelDef, name: string, c: Compiler, grant: Grant) {
   return { value: isText ? `(${column} || '')` : column, join: "", where: `${column} IS NOT NULL`, distinct: false };
 }
 
-/** Questions that took the database longer than this are worth keeping their filters in memory. */
+/** Questions that take the database longer than this are worth keeping their filters in memory. */
 const HEAVY_MS = 3;
-const heavy = new Set<string>();
+/**
+ * How sure it is that a question is one of those: each slow answer adds to it and each quick one takes away, so that a
+ * moment in which the computer was busy does not count. Answers from sets take away a little too: now and then the
+ * database is asked again.
+ */
+const HEAVY = 10, SLOW_ADDS = 5.5, QUICK_TAKES = 1, SETS_TAKE = 0.02;
+const weights = new Map<string, number>();
+function weigh(shape: string, change: number) {
+  const weight = Math.min(HEAVY * 2, (weights.get(shape) ?? 0) + change);
+  if (weight <= 0) return void weights.delete(shape);
+  if (weights.size >= 2000) weights.clear();
+  weights.set(shape, weight);
+}
 
 /** The filter as conditions to cross. Each has its own SQL, made as for any other question. Null: it cannot be kept. */
 async function asSets(ctx: RequestContext, model: ModelDef, where: Where | undefined, id: string): Promise<SetFilter | null> {
@@ -687,8 +699,7 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
   const sortedBy = fieldOf(model, order[0][0])?.type === "virtual" ? null : order[0][0];
   const shape = `${model.name} ${page.sql} ${orderSql} ${wantCount} ${facets} ${offset ? String(offset).length : 0}`;
   const canCross = !opts.unbounded && !opts.perParent && !cursorSql && !rank && !searchParams.length && !payload.search && !order.some(([n]) => fieldOf(model, n)?.type === "virtual");
-  const crossed = canCross && heavy.has(shape) ? await crossSets(ctx, model, grant, { wheres: [payload.where, grant.filter], conds, order: orderSql, skip: offset, take: limit + 1, facets }) : null;
-  const from = performance.now();
+  const crossed = canCross && (weights.get(shape) ?? 0) >= HEAVY ? await crossSets(ctx, model, grant, { wheres: [payload.where, grant.filter], conds, order: orderSql, skip: offset, take: limit + 1, facets }) : null;
   const chosen = starts.length && !crossed ? await plan({ table: model.table, need: offset + limit + 1, order: sortedBy, total: wantCount, starts }, linksOf(ctx, model)) : NO_PLAN;
   if (chosen.page) {
     page = await filtered(chosen.page);
@@ -731,19 +742,22 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
     if (rows.length !== ids.length) rows = null;
     else {
       noteAnswer();
+      weigh(shape, -SETS_TAKE);
       if (wantCount) total = crossed.total;
       Object.assign(counts, crossed.facets);
     }
   }
+  const totalSql = `SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${all.sql}`;
   if (!rows) await database.together<void>([
     async () => void (rows = opts.perParent ? await rowsPerParent(opts.perParent) : await getAll(sql, [...page.params, ...pageParams, ...orderParams])),
-    ...(wantCount ? [async () => void (total = (await getOne<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${all.sql}`, all.params))?.n ?? 0)] : []),
+    ...(wantCount ? [async () => void (total = (await getOne<{ n: number }>(totalSql, all.params))?.n ?? 0)] : []),
     ...facetSql.map((f) => async () => void (counts[f.name] = (await getAll<{ value: any; n: number }>(f.sql, f.params)).map(({ value, n }) => ({ value, count: n })))),
   ]);
   rows ??= [];
-  if (canCross && !crossed && performance.now() - from > HEAVY_MS) {
-    if (heavy.size >= 2000) heavy.clear();
-    heavy.add(shape);
+  const { rowSets, lastTook } = currentDatabase();
+  if (canCross && !crossed && rowSets && lastTook) {
+    const took = [sql, ...(wantCount ? [totalSql] : []), ...facetSql.map((f) => f.sql)].reduce((sum, s) => sum + lastTook(s), 0);
+    weigh(shape, took > HEAVY_MS ? SLOW_ADDS : -QUICK_TAKES);
   }
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);

@@ -60,3 +60,21 @@ test("one that takes too long is stopped, and the next ones are answered", async
   assert.ok(performance.now() - from < 6000);
   assert.equal((await count(1000))!.n, 1000);
 });
+
+test("a query asked before sees the structure as it is now", async () => {
+  const sql = "SELECT * FROM shape ORDER BY id";
+  await db.exec("CREATE TABLE shape (id INTEGER PRIMARY KEY, a TEXT)");
+  await db.run("INSERT INTO shape (a) VALUES (?)", ["x"]);
+  const all = async () => (await db.getAll(sql)).map((r) => ({ ...r }));
+  assert.deepEqual(await all(), [{ id: 1, a: "x" }]);
+  await db.run("ALTER TABLE shape ADD COLUMN b TEXT DEFAULT 'y'");
+  assert.deepEqual(await all(), [{ id: 1, a: "x", b: "y" }]);
+  await db.exec("DROP TABLE shape; CREATE TABLE shape (id INTEGER PRIMARY KEY, c TEXT)");
+  assert.deepEqual(await all(), []);
+  await db.run("INSERT INTO shape (c) VALUES (?)", ["z"]);
+  assert.deepEqual(await all(), [{ id: 1, c: "z" }]);
+});
+
+test("more queries than are kept ready", async () => {
+  for (let round = 0; round < 2; round++) for (let i = 0; i < 400; i++) assert.equal((await db.getOne<{ n: number }>(`SELECT ${i} AS n`))!.n, i);
+});
