@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { config } from "../../config.js";
-import { all } from "../db.js";
+import { getAll } from "../../lib/db/index.js";
 import { HttpError } from "../types.js";
 import { parseManifest, type AppManifest } from "./manifest.js";
 import { appDir, market, marketImage } from "./market.js";
@@ -50,7 +50,7 @@ function npmFolders(): string[] {
   });
 }
 
-export function catalog() {
+export async function catalog() {
   const apps = new Map<string, CatalogEntry>();
   const problems: { dir: string; error: string }[] = [];
   const add = (dir: string, source: CatalogEntry["source"]) => {
@@ -65,15 +65,15 @@ export function catalog() {
   };
   for (const d of folders(resolve(config.extensionsDir, "apps"))) add(d, "project");
   for (const d of npmFolders()) add(d, "npm");
-  for (const { id, version } of all<{ id: string; version: string }>(`SELECT id, version FROM _sr_apps`)) {
+  for (const { id, version } of await getAll<{ id: string; version: string }>(`SELECT id, version FROM _sr_apps`)) {
     const dir = appDir(id, version);
     if (!apps.has(id) && existsSync(dir)) add(dir, "catalog");
   }
   return { apps, problems };
 }
 
-export function findApp(id: string): CatalogEntry {
-  const entry = catalog().apps.get(id);
+export async function findApp(id: string): Promise<CatalogEntry> {
+  const entry = (await catalog()).apps.get(id);
   if (!entry) throw new HttpError(404, `App not found: ${id}`);
   return entry;
 }
@@ -105,7 +105,7 @@ const MIME: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/p
 /** An image of an app: only the ones its manifest names, only from inside its folder. */
 export async function appAsset(id: string, path: string) {
   const mime = MIME[extname(path).toLowerCase()];
-  const local = catalog().apps.get(id);
+  const local = (await catalog()).apps.get(id);
   const offered = local ? undefined : (await market()).apps.get(id);
   const manifest = (local ?? offered)?.manifest;
   if (!manifest || !mime || ![manifest.icon, ...manifest.screenshots].includes(path)) throw new HttpError(404, "Not found");

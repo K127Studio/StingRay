@@ -16,7 +16,7 @@ export function Dashboard() {
 
   return (
     <Box className="flex flex-col gap-6">
-      <TabHeading title="Overview" subtitle={`${data.env} environment · local SQLite database`}>
+      <TabHeading title="Overview" subtitle={`${data.env} environment · ${data.database === "postgres" ? "PostgreSQL" : "local SQLite"} database`}>
         <Button variant="secondary" size="sm" icon={<RefreshCw className="h-4 w-4" />} onClick={reload}>
           Refresh
         </Button>

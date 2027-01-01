@@ -7,8 +7,8 @@ const TOKEN = "bench-static-token-0123456789";
 export const name = "Directus";
 export const pkg = "directus";
 export const install = ["npm", "install", "directus@12.8.0", "sqlite3", "--no-audit", "--no-fund"];
-export const env = (port) => ({
-  HOST: "127.0.0.1", PORT: port, PUBLIC_URL: `http://127.0.0.1:${port}`, DB_CLIENT: "sqlite3", DB_FILENAME: "data.db", SECRET: "bench-secret-0123456789abcdef0123456789",
+export const env = (port, postgres) => ({
+  HOST: "127.0.0.1", PORT: port, PUBLIC_URL: `http://127.0.0.1:${port}`, ...(postgres ? { DB_CLIENT: "pg", DB_CONNECTION_STRING: postgres } : { DB_CLIENT: "sqlite3", DB_FILENAME: "data.db" }), SECRET: "bench-secret-0123456789abcdef0123456789",
   ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: "bench-only-password", ADMIN_TOKEN: TOKEN, TELEMETRY: "false", LOG_LEVEL: "error", RATE_LIMITER_ENABLED: "false", PRESSURE_LIMITER_ENABLED: "false", EXTENSIONS_AUTO_RELOAD: "false",
 });
 const cli = "node_modules/directus/cli.js";
@@ -17,9 +17,9 @@ export const health = "/server/ping";
 export const dbFile = (dir) => join(dir, "data.db");
 export const headers = () => ({ authorization: `Bearer ${TOKEN}` });
 
-export async function prepare(dir, { exec, serve }) {
+export async function prepare(dir, { exec, serve, postgres }) {
   for (const end of ["", "-wal", "-shm", "-journal"]) rmSync(dbFile(dir) + end, { force: true });
-  await exec([cli, "bootstrap"], dir, env(8055));
+  await exec([cli, "bootstrap"], dir, env(8055, postgres));
   await serve(async (call) => {
     const id = { field: "id", type: "integer", schema: { is_primary_key: true, has_auto_increment: true } };
     const field = (field, type) => ({ field, type, schema: {}, meta: {} });

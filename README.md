@@ -88,7 +88,7 @@ The **Rich text** field type stores a ProseMirror/Tiptap JSON document (`{ "type
 
 ### Full-text search
 
-**Full-text search** keeps an SQLite FTS5 index of the chosen text, rich text and enum fields, translations included. Every word must appear, as a prefix; without `orderBy`, the best matches come first.
+**Full-text search** keeps an index of the chosen text, rich text and enum fields, translations included. Every word must appear, as a prefix; without `orderBy`, the best matches come first.
 
 ```json
 POST /api/posts/query
@@ -178,8 +178,8 @@ Answers that change by themselves as time passes (a computed field with `date('n
 
 Stingray sees the writes that go through it: the panel, the APIs, hooks, apps and automations. For the others:
 
-- **An extension that writes with its own SQL** (`db.run`) says so afterwards, with the name of the model: `cache.invalidateModel("posts")`.
-- **Another program that writes to the database file** is not seen. Restart Stingray, clear the cache from the dashboard, or keep the cache time short on those models.
+- **An extension that writes with its own SQL** (`await db.run`) says so afterwards, with the name of the model: `await cache.invalidateModel("posts")`.
+- **Another program that writes to the database** is not seen. Restart Stingray, clear the cache from the dashboard, or keep the cache time short on those models.
 
 The cache holds up to 10,000 answers, the oldest leave first, and starts empty at every restart.
 
@@ -242,6 +242,17 @@ my-app/
 ```
 
 Paths can be moved with `STINGRAY_DB`, `STINGRAY_MEDIA_DIR`, `STINGRAY_MIGRATIONS_DIR` and `STINGRAY_EXTENSIONS_DIR`.
+
+### SQLite or PostgreSQL
+
+A new project keeps everything in one SQLite file: nothing to install, and fast. A site that needs a database server moves to PostgreSQL (tested with 18) when it wants to, and back.
+
+- **From the panel**: *Settings → Database*, fill in the connection, *Test connection*, then *Move to PostgreSQL*. Models, content, users, settings and history are copied and counted table by table; only when everything matches does the server change over. Meanwhile content can be read, not changed (HTTP 503). The database left behind stays as it was. *Move to SQLite* does the same the other way.
+- **From the environment**: `STINGRAY_DB=postgres://user:password@host:5432/name?schema=cms`. The panel then shows the database but cannot change it.
+
+The choice made in the panel is in `data/database.json`, encrypted: it needs a lasting `JWT_SECRET` (or `SETTINGS_ENCRYPTION_KEY`). Stingray keeps to its own tables and to those you import: others in the same schema are left alone. Text indexes use the extension `pg_trgm`, which Stingray turns on when its user may do so.
+
+Database backups are SQLite files with both, so a backup of one can be restored in the other. Views and triggers you made yourself are not part of a move. SQL you write yourself (computed fields, extensions) has to suit the database in use: `date('now')` is SQLite, `CURRENT_DATE` works in both.
 
 SQLite keeps up to 64 MB of the database in memory, taken only as it reads. When the database is larger and the server has memory to spare, raise it with `STINGRAY_DB_CACHE_MB`.
 

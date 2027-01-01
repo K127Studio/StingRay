@@ -1,7 +1,7 @@
 import { hashPassword, verifyPassword } from "./auth.js";
 import { assertAllowed, clear, hit, RULES } from "./bruteforce.js";
 import { stableStringify } from "./cache.js";
-import { get, q } from "./db.js";
+import { getOne, q } from "../lib/db/index.js";
 import { query } from "./query.js";
 import { getModel } from "./registry.js";
 import { HttpError, type RequestContext } from "./types.js";
@@ -29,12 +29,11 @@ export async function verifyRecordPassword(ctx: RequestContext, modelName: strin
   const id = record?.[model.primaryKey];
   const key = `verify:${model.name}:${field.name}:${id === undefined ? stableStringify(input.where) : `#${id}`}`;
   assertAllowed([key, RULES.verifyPerRecord]);
-  const stored = id === undefined ? null : (get<{ hash: string | null }>(`SELECT ${q(field.name)} AS hash FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id])?.hash ?? null);
+  // Before the check: many tries sent together cannot all find the count still low.
+  hit([key, RULES.verifyPerRecord]);
+  const stored = id === undefined ? null : ((await getOne<{ hash: string | null }>(`SELECT ${q(field.name)} AS hash FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]))?.hash ?? null);
   const ok = verifyPassword(input.password, stored ?? (nobody ??= hashPassword("no record has this one"))) && !!stored;
-  if (!ok) {
-    hit([key, RULES.verifyPerRecord]);
-    throw new HttpError(401, "Wrong credentials");
-  }
+  if (!ok) throw new HttpError(401, "Wrong credentials");
   clear(key);
   return record;
 }

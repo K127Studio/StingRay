@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { get } from "./db.js";
+import { getOne } from "../lib/db/index.js";
 import { affectedTables } from "./dependencies.js";
 
 /** Recursively sorts object keys so that `{a:1,b:2}` and `{b:2,a:1}` hash the same. */
@@ -95,6 +95,14 @@ const bump = (model: string, field: "hits" | "misses") => {
   stats.perModel[model][field]++;
 };
 
+/**
+ * An answer is built in several steps, and a write may come between them: it would then be stored old, after the write
+ * has already emptied the cache. So each write has a number, and an answer says after which one it was begun.
+ */
+let writes = 0;
+let clearedAt = 0;
+const lastWrite = new Map<string, number>();
+
 /** The tag of the answers that read a table. */
 export const tableTag = (table: string) => `table:${table.toLowerCase()}`;
 
@@ -110,7 +118,11 @@ export const cache = {
     }
     return value;
   },
-  set(key: string, value: unknown, ttl: number, tags: string[]) {
+  /** To take before reading what goes in an answer, and to give to `set`. */
+  now: () => writes,
+  /** `since`: what `now()` said; when a table of the answer was written after it, the answer is not kept. */
+  set(key: string, value: unknown, ttl: number, tags: string[], since = writes) {
+    if (clearedAt > since || tags.some((t) => (lastWrite.get(t) ?? 0) > since)) return;
     stats.sets++;
     store.set(key, value, ttl, tags);
   },
@@ -118,17 +130,21 @@ export const cache = {
    * Called on every write to a table: drops every cached answer that read it, or read a table the
    * database changes with it (see affectedTables). `deleted`: rows were deleted, not only added or changed.
    */
-  invalidateTable(table: string, deleted: boolean) {
-    const n = store.invalidateTags([...affectedTables(table, deleted)].map(tableTag));
+  async invalidateTable(table: string, deleted: boolean) {
+    const tags = [...(await affectedTables(table, deleted))].map(tableTag);
+    writes++;
+    for (const tag of tags) lastWrite.set(tag, writes);
+    const n = store.invalidateTags(tags);
     stats.invalidations += n;
     return n;
   },
   /** For extensions that write to a model's table with their own SQL. */
-  invalidateModel(model: string) {
-    const row = get<{ table_name: string }>(`SELECT table_name FROM _sr_models WHERE name = ?`, [model]);
+  async invalidateModel(model: string) {
+    const row = await getOne<{ table_name: string }>(`SELECT table_name FROM _sr_models WHERE name = ?`, [model]);
     return cache.invalidateTable(row?.table_name ?? model, true);
   },
   clear() {
+    clearedAt = ++writes;
     store.clear();
   },
   stats() {

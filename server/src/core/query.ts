@@ -1,13 +1,14 @@
-import { all, db, get, q, toParam } from "./db.js";
+import { database, getAll, getOne, q } from "../lib/db/index.js";
+import type { TextIndex } from "../lib/db/types.js";
 import { cache, hashPayload, tableTag } from "./cache.js";
-import { isTimeDependent, tablesReadBy } from "./dependencies.js";
+import { isTimeDependent, loadDependencies, tablesReadBy } from "./dependencies.js";
 import { runAfter, runBefore } from "./hooks.js";
 import { authorize, isEditor, seesDrafts, stripFields, type Grant, type Where } from "./permissions.js";
-import { fieldOf, getModel, physicalColumns, relationOf } from "./registry.js";
+import { fieldOf, getModel, isNullable, physicalColumns, relationOf } from "./registry.js";
 import { effectivePagination } from "./pagination.js";
 import { richTextToHtml } from "./richtext.js";
 import { searchClause } from "./search.js";
-import { textIndexClause } from "./textindex.js";
+import { textIndexOf } from "./textindex.js";
 import { HttpError, type CountMode, type ModelDef, type PaginationMode, type RelationDef, type RequestContext } from "./types.js";
 
 export type OrderBy = Record<string, "asc" | "desc"> | Array<Record<string, "asc" | "desc">>;
@@ -51,19 +52,17 @@ export interface QueryResult {
 
 /* ----------------------------------------------------------------- what an answer depends on */
 
-/** The tables read while an answer is built, and whether it also depends on the current time. */
+/** The tables read while an answer for the cache is built, and whether it also depends on the current time. */
 interface Reads {
   tables: Set<string>;
   timed: boolean;
 }
-/** Set while query() builds an answer for the cache: that part never waits, so one at a time is enough. */
-let reads: Reads | null = null;
 
-function noteTable(table: string, grant?: Grant) {
+function noteTable(reads: Reads | null, table: string, grant?: Grant) {
   reads?.tables.add(table);
   if (reads && grant?.timeScoped) reads.timed = true;
 }
-function noteExpression(expression: string) {
+function noteExpression(reads: Reads | null, expression: string) {
   if (!reads) return;
   for (const t of tablesReadBy(expression)) reads.tables.add(t);
   if (isTimeDependent(expression)) reads.timed = true;
@@ -73,27 +72,96 @@ function noteExpression(expression: string) {
 const TIMED_TTL = 60;
 
 /**
- * Almost every record is live and published, so an index on those columns finds nothing faster, yet SQLite could prefer
- * it to the one on what is asked. The "+" says not to use it here (the trash and the scheduler still do).
+ * Almost every record is live and published, so an index on those columns finds nothing faster, yet the database could
+ * prefer it to the one on what is asked (the trash and the scheduler still use it).
  */
-const isLive = (alias: string) => `+${alias}."deleted_at" IS NULL`;
-const isPublished = (alias: string) => `+${alias}."_status" = 'published'`;
+const isLive = (alias: string) => `${database.sql.common(`${alias}."deleted_at"`)} IS NULL`;
+const isPublished = (alias: string) => `${database.sql.common(`${alias}."_status"`)} = 'published'`;
 
 /* ----------------------------------------------------------------- where compiler */
+
+type TextCondition = Awaited<ReturnType<typeof database.textCondition>>;
 
 interface Compiler {
   params: unknown[];
   aliasCounter: number;
   ctx: RequestContext;
+  reads: Reads | null;
+  /** For a page of records: a filter through a link table may start from the links, when they are few. */
+  page: boolean;
+  /** What the database said, by question. */
+  answers: Map<string, unknown>;
+  /** What to ask it before compiling again. */
+  asked: Map<string, () => Promise<unknown>>;
 }
+
+/**
+ * Turns a filter into SQL. That part never waits: when it needs an answer from the database it writes down the question
+ * and goes on, then is done again with the answers. Most queries ask nothing.
+ */
+async function compiled<T>(ctx: RequestContext, reads: Reads | null, build: (c: Compiler) => T, page = false): Promise<{ built: T; params: unknown[] }> {
+  const answers: Compiler["answers"] = new Map();
+  for (;;) {
+    const c: Compiler = { params: [], aliasCounter: 0, ctx, reads, page, answers, asked: new Map() };
+    const built = build(c);
+    if (!c.asked.size) return { built, params: c.params };
+    for (const [key, ask] of c.asked) answers.set(key, await ask());
+  }
+}
+
+function textCondition(c: Compiler, model: ModelDef, field: string, text: string): TextCondition {
+  const index = textIndexOf(model, field);
+  if (!index) return null;
+  const key = JSON.stringify([index.table, field, text]);
+  if (!c.answers.has(key)) c.asked.set(key, () => database.textCondition(index, text));
+  return (c.answers.get(key) as TextCondition) ?? null;
+}
+
+/** Up to here a page starts from the links of the filter, beyond from its order. */
+const FEW_LINKS = 1000;
+/** Filters that had more than that, and until when to believe it: it decides how to look, never what is found. */
+const manyLinks = new Map<string, number>();
+const MANY_FOR = 60_000;
+
+/**
+ * The records linked to what a filter asks for, or null when they are many. A page in order is found by going through
+ * the records until it is full: quick for a tag that many have, but a tag that few or none have means reading them all.
+ */
+async function fewLinked(key: string, sql: string, params: unknown[]): Promise<unknown[] | null> {
+  if ((manyLinks.get(key) ?? 0) > Date.now()) return null;
+  const rows = await getAll<{ id: unknown }>(`${sql} LIMIT ${FEW_LINKS + 1}`, params);
+  if (rows.length <= FEW_LINKS) return [...new Set(rows.map((r) => r.id))];
+  if (manyLinks.size >= 2000) manyLinks.clear();
+  manyLinks.set(key, Date.now() + MANY_FOR);
+  return null;
+}
+
+/** `column IN (…)`. The list is filled up to a power of two with its last value, so there are few different queries. */
+function isOneOf(column: string, values: unknown[], c: Compiler) {
+  if (!values.length) return "FALSE";
+  const size = 2 ** Math.ceil(Math.log2(values.length));
+  for (let i = 0; i < size; i++) c.params.push(values[Math.min(i, values.length - 1)]);
+  return `${column} IN (${Array(size).fill("?").join(", ")})`;
+}
+
+/** Columns that hold numbers. */
+function isNumeric(model: ModelDef, name: string) {
+  const field = fieldOf(model, name);
+  if (field) return ["integer", "float", "boolean", "media"].includes(field.type);
+  if (name === model.primaryKey) return model.primaryKeyType !== "TEXT";
+  const rel = model.relations.find((r) => r.type === "belongsTo" && r.foreignKey === name);
+  return !!rel && getModel(rel.target!).primaryKeyType !== "TEXT";
+}
+/** The key of a record, as a value for a query: an address may ask for "abc" where keys are numbers, and there is none. */
+export const keyParam = (model: ModelDef, id: unknown) => (database.sql.strict && model.primaryKeyType !== "TEXT" && !/^-?\d{1,18}$/.test(String(id)) ? null : id);
 
 const OPS = new Set(["_eq", "_neq", "_gt", "_gte", "_lt", "_lte", "_in", "_nin", "_contains", "_ncontains", "_startsWith", "_endsWith", "_like", "_null", "_between"]);
 
-function columnExpr(model: ModelDef, alias: string, name: string, grant?: Grant): string {
+function columnExpr(reads: Reads | null, model: ModelDef, alias: string, name: string, grant?: Grant): string {
   if (grant?.hidden.includes(name)) throw new HttpError(403, `Field "${name}" is not readable`);
   const field = fieldOf(model, name);
   if (field?.type === "virtual") {
-    noteExpression(field.expression!);
+    noteExpression(reads, field.expression!);
     return `(${field.expression})`;
   }
   if (!physicalColumns(model).includes(name)) throw new HttpError(400, `Unknown field "${name}" on ${model.name}`);
@@ -110,18 +178,29 @@ const likeEscape = (s: string) => String(s).replace(/[\\%_]/g, (m) => `\\${m}`);
 
 function compileOps(model: ModelDef, name: string, alias: string, col: string, ops: Record<string, any>, c: Compiler): string {
   const parts: string[] = [];
+  // Where a number is compared with a text that is none, nothing matches (some databases say so, others refuse to answer).
+  const strict = database.sql.strict && isNumeric(model, name);
   const isJson = ["json", "component", "richtext"].includes(fieldOf(model, name)?.type ?? "");
   for (const [op, raw] of Object.entries(ops)) {
     if (!OPS.has(op)) throw new HttpError(400, `Unknown operator "${op}" on "${name}"`);
-    const v = Array.isArray(raw) ? raw.map((x) => coerce(model, name, x)) : coerce(model, name, raw);
+    let v = Array.isArray(raw) ? raw.map((x) => coerce(model, name, x)) : coerce(model, name, raw);
     const p = (value: unknown) => {
       c.params.push(value);
-      return "?";
+      return strict && value !== null && !Number.isSafeInteger(Number(value)) ? "CAST(? AS DOUBLE PRECISION)" : "?";
     };
+    if (strict && !["_contains", "_ncontains", "_startsWith", "_endsWith", "_like", "_null"].includes(op)) {
+      const isNumber = (x: unknown) => x === null || (x !== "" && Number.isFinite(Number(x)));
+      if (op === "_in" || op === "_nin") v = Array.isArray(v) ? v.filter(isNumber) : v;
+      else if (![v].flat().every(isNumber)) {
+        parts.push(op === "_neq" ? "TRUE" : "FALSE");
+        continue;
+      }
+    }
     const like = (before: string, after: string) => {
-      const exact = `${col} LIKE ${p(`${before}${likeEscape(String(v))}${after}`)} ESCAPE '\\'`;
-      const index = textIndexClause(model, name, alias, String(v));
-      parts.push(index ? `(${exact} AND ${index.where})` : exact);
+      p(`${before}${likeEscape(String(v))}${after}`);
+      const exact = database.sql.like(col);
+      const index = textCondition(c, model, name, String(v));
+      parts.push(index ? `(${exact} AND ${index.where(alias)})` : exact);
       if (index) p(index.param);
     };
     switch (op) {
@@ -147,7 +226,7 @@ function compileOps(model: ModelDef, name: string, alias: string, col: string, o
       case "_nin": {
         if (!Array.isArray(v)) throw new HttpError(400, `${op} on "${name}" needs an array`);
         if (!v.length) {
-          parts.push(op === "_in" ? "0" : "1");
+          parts.push(op === "_in" ? "FALSE" : "TRUE");
           break;
         }
         parts.push(`${col} ${op === "_in" ? "IN" : "NOT IN"} (${v.map((x) => p(x)).join(", ")})`);
@@ -156,9 +235,14 @@ function compileOps(model: ModelDef, name: string, alias: string, col: string, o
       case "_contains":
       case "_ncontains": {
         const neg = op === "_ncontains" ? "NOT " : "";
-        if (isJson && typeof v !== "string") parts.push(`${neg}EXISTS (SELECT 1 FROM json_each(${col}) WHERE json_each.value = ${p(v)})`);
-        else if (!neg) like("%", "%");
-        else parts.push(`${col} NOT LIKE ${p(`%${likeEscape(String(v))}%`)} ESCAPE '\\'`);
+        if (isJson && typeof v !== "string") {
+          p(v);
+          parts.push(neg + database.sql.jsonHas(col));
+        } else if (!neg) like("%", "%");
+        else {
+          p(`%${likeEscape(String(v))}%`);
+          parts.push(`NOT (${database.sql.like(col)})`);
+        }
         break;
       }
       case "_startsWith":
@@ -168,7 +252,8 @@ function compileOps(model: ModelDef, name: string, alias: string, col: string, o
         like("%", "");
         break;
       case "_like":
-        parts.push(`${col} LIKE ${p(v)}`);
+        p(v);
+        parts.push(database.sql.like(col, false));
         break;
       case "_null":
         parts.push(v ? `${col} IS NULL` : `${col} IS NOT NULL`);
@@ -179,7 +264,7 @@ function compileOps(model: ModelDef, name: string, alias: string, col: string, o
         break;
     }
   }
-  return parts.length ? parts.join(" AND ") : "1";
+  return parts.length ? parts.join(" AND ") : "TRUE";
 }
 
 const isOpObject = (v: unknown): v is Record<string, unknown> =>
@@ -190,8 +275,8 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
   if (rel.type === "morphTo") throw new HttpError(400, `Filtering through polymorphic relation "${rel.name}" is not supported`);
   const target = getModel(rel.target!);
   const tgrant = authorize(ctx, target.name, "read");
-  noteTable(target.table, tgrant);
-  if (rel.type === "manyToMany") noteTable(rel.through!);
+  noteTable(c.reads, target.table, tgrant);
+  if (rel.type === "manyToMany") noteTable(c.reads, rel.through!);
   const a = `t${++c.aliasCounter}`;
   let mode: "some" | "none" = "some";
   let inner: Where = sub;
@@ -199,6 +284,7 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
     mode = "_none" in sub ? "none" : "some";
     inner = (sub._none ?? sub._some) as Where;
   }
+  const [paramsBefore, askedBefore] = [c.params.length, c.asked.size];
   const conds = [compileWhere(target, inner ?? {}, a, c, tgrant)];
   if (tgrant.filter) conds.push(compileWhere(target, tgrant.filter, a, c));
   if (target.softDelete) conds.push(isLive(a));
@@ -210,20 +296,33 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
     sql = `SELECT 1 FROM ${q(target.table)} ${a} WHERE ${a}.${q(rel.foreignKey!)} = ${alias}.${q(model.primaryKey)} AND ${conds.join(" AND ")}`;
   } else {
     const j = `j${c.aliasCounter}`;
-    sql = `SELECT 1 FROM ${q(rel.through!)} ${j} JOIN ${q(target.table)} ${a} ON ${a}.${q(target.primaryKey)} = ${j}.${q(rel.otherKey!)} WHERE ${j}.${q(rel.foreignKey!)} = ${alias}.${q(model.primaryKey)} AND ${conds.join(" AND ")}`;
+    const from = `FROM ${q(rel.through!)} ${j} JOIN ${q(target.table)} ${a} ON ${a}.${q(target.primaryKey)} = ${j}.${q(rel.otherKey!)} WHERE`;
+    // Only the records of the page itself, and once everything inside the filter has its answers.
+    if (c.page && mode === "some" && alias === "t0" && c.asked.size === askedBefore) {
+      const links = `SELECT ${j}.${q(rel.foreignKey!)} AS id ${from} ${conds.join(" AND ")}`;
+      const params = c.params.slice(paramsBefore);
+      const key = JSON.stringify([links, params]);
+      const few = c.answers.get(key) as unknown[] | null | undefined;
+      if (few === undefined) c.asked.set(key, () => fewLinked(key, links, params));
+      else if (few) {
+        c.params.length = paramsBefore;
+        return isOneOf(`${alias}.${q(model.primaryKey)}`, few, c);
+      }
+    }
+    sql = `SELECT 1 ${from} ${j}.${q(rel.foreignKey!)} = ${alias}.${q(model.primaryKey)} AND ${conds.join(" AND ")}`;
   }
   return `${mode === "none" ? "NOT " : ""}EXISTS (${sql})`;
 }
 
 export function compileWhere(model: ModelDef, where: Where | undefined, alias: string, c: Compiler, grant?: Grant): string {
-  if (!where || typeof where !== "object") return "1";
+  if (!where || typeof where !== "object") return "TRUE";
   const parts: string[] = [];
   for (const [key, value] of Object.entries(where)) {
     if (value === undefined) continue;
     if (key === "_and" || key === "_or") {
       if (!Array.isArray(value)) throw new HttpError(400, `${key} needs an array`);
       if (!value.length) {
-        parts.push(key === "_and" ? "1" : "0");
+        parts.push(key === "_and" ? "TRUE" : "FALSE");
         continue;
       }
       parts.push(`(${value.map((w) => compileWhere(model, w, alias, c, grant)).join(key === "_and" ? " AND " : " OR ")})`);
@@ -238,12 +337,12 @@ export function compileWhere(model: ModelDef, where: Where | undefined, alias: s
       parts.push(relationExists(model, alias, rel, value, c));
       continue;
     }
-    const col = columnExpr(model, alias, key, grant);
+    const col = columnExpr(c.reads, model, alias, key, grant);
     if (isOpObject(value)) parts.push(compileOps(model, key, alias, col, value, c));
     else if (value === null) parts.push(`${col} IS NULL`);
     else parts.push(compileOps(model, key, alias, col, { _eq: value }, c));
   }
-  return parts.length ? parts.join(" AND ") : "1";
+  return parts.length ? parts.join(" AND ") : "TRUE";
 }
 
 /* ----------------------------------------------------------------- rows */
@@ -311,10 +410,10 @@ function decodeCursor(cursor: string): unknown[] {
   }
 }
 
-function applyTranslations(model: ModelDef, rows: Record<string, any>[], locale?: string) {
+async function applyTranslations(model: ModelDef, rows: Record<string, any>[], locale?: string) {
   if (!model.i18n.enabled || !locale || locale === model.i18n.defaultLocale || !rows.length) return;
   const ids = [...new Set(rows.map((r) => String(r[model.primaryKey])))];
-  const translations = all<{ record_id: string; data: string }>(
+  const translations = await getAll<{ record_id: string; data: string }>(
     `SELECT record_id, data FROM _sr_translations WHERE model = ? AND locale = ? AND record_id IN (${ids.map(() => "?").join(",")})`,
     [model.name, locale, ...ids],
   );
@@ -336,6 +435,8 @@ interface SelectOptions {
   /** Skip pagination (used for relation batches). */
   unbounded?: boolean;
   skipCount?: boolean;
+  /** Where to write down what the answer depends on. */
+  reads?: Reads | null;
   /** The first rows of each parent (used for to-many relations), one parent after the other. */
   perParent?: PerParent;
 }
@@ -351,13 +452,13 @@ interface PerParent {
   found: { rows: number; more: boolean }[];
 }
 
-function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload, opts: SelectOptions = {}): QueryResult {
+async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload, opts: SelectOptions = {}): Promise<QueryResult> {
+  const reads = opts.reads ?? null;
   const baseGrant = authorize(ctx, model.name, "read");
-  noteTable(model.table, baseGrant);
+  noteTable(reads, model.table, baseGrant);
   // Pending draft changes are only for those who may see drafts.
   const drafts = !model.drafts || seesDrafts(ctx, model.name);
   const grant: Grant = !drafts ? { ...baseGrant, hidden: [...baseGrant.hidden, "_draft"] } : baseGrant;
-  const c: Compiler = { params: [], aliasCounter: 0, ctx };
   const alias = "t0";
 
   // Projection
@@ -378,13 +479,16 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   }
   const cols = [...needed].map((n) => {
     const f = fieldOf(model, n);
-    if (f?.type === "virtual") noteExpression(f.expression!);
+    if (f?.type === "virtual") noteExpression(reads, f.expression!);
     return f?.type === "virtual" ? `(${f.expression}) AS ${q(n)}` : `${alias}.${q(n)}`;
   });
 
   // Filters
-  const conds = [compileWhere(model, payload.where, alias, c, grant)];
-  if (grant.filter) conds.push(compileWhere(model, grant.filter, alias, c));
+  const { built: conds, params: whereParams } = await compiled(ctx, reads, (c) => {
+    const list = [compileWhere(model, payload.where, alias, c, grant)];
+    if (grant.filter) list.push(compileWhere(model, grant.filter, alias, c));
+    return list;
+  }, !opts.unbounded && !opts.perParent);
   if (model.softDelete) {
     const canSeeTrash = isEditor(ctx, model.name);
     if (payload.onlyDeleted && canSeeTrash) conds.push(`${alias}."deleted_at" IS NOT NULL`);
@@ -398,25 +502,24 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
     const sc = searchClause(model, alias, String(payload.search), grant.hidden);
     if (sc?.param) {
       conds.push(sc.where);
-      c.params.push(sc.param);
+      whereParams.push(sc.param);
       rank = { sql: sc.rank, param: sc.param };
     } else if (sc) conds.push(sc.where);
   }
   const whereSql = conds.join(" AND ");
-  const whereParams = [...c.params];
 
   const pg = effectivePagination(model);
 
   // Ordering (pk always last, so pages are stable); the model's defaultOrder applies when the request has none.
   const order = normalizeOrder(payload.orderBy);
   if (!order.length && pg.defaultOrder) order.push([pg.defaultOrder.field, pg.defaultOrder.direction]);
-  for (const [name] of order) columnExpr(model, alias, name, grant);
+  for (const [name] of order) columnExpr(reads, model, alias, name, grant);
   if (!order.some(([n]) => n === model.primaryKey)) order.push([model.primaryKey, order[0]?.[1] ?? "asc"]);
   const orderExpr = (n: string) => {
     const f = fieldOf(model, n);
     return f?.type === "virtual" ? `(${f.expression})` : `${alias}.${q(n)}`;
   };
-  let orderSql = order.map(([n, d]) => `${orderExpr(n)} ${d.toUpperCase()}`).join(", ");
+  let orderSql = order.map(([n, d]) => database.sql.order(orderExpr(n), d, isNullable(model, n))).join(", ");
   const orderParams: unknown[] = [];
 
   if (!opts.unbounded) {
@@ -451,16 +554,15 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
     orderParams.push(rank.param);
   }
 
-  /** One short query per parent, prepared once: SQLite stops at the limit instead of reading every child to throw most away. */
-  function rowsPerParent({ keys, foreignKey, through, start, limit, found }: PerParent) {
-    // CROSS JOIN keeps the parent's links first: they are few, the records they point to may be many.
+  /** One short query per parent, prepared once: it stops at the limit instead of reading every child to throw most away. */
+  async function rowsPerParent({ keys, foreignKey, through, start, limit, found }: PerParent) {
+    // The parent's links first: they are few, the records they point to may be many.
     const from = through
-      ? `${q(through.table)} l0 CROSS JOIN ${q(model.table)} ${alias} ON ${alias}.${q(model.primaryKey)} = l0.${q(through.otherKey)} WHERE l0.${q(foreignKey)} = ?`
+      ? `${database.sql.joinFrom(`${q(through.table)} l0`, `${q(model.table)} ${alias}`, `${alias}.${q(model.primaryKey)} = l0.${q(through.otherKey)}`)} WHERE l0.${q(foreignKey)} = ?`
       : `${q(model.table)} ${alias} WHERE ${alias}.${q(foreignKey)} = ?`;
-    const each = db.prepare(`SELECT ${cols.join(", ")} FROM ${from} AND ${whereSql} ORDER BY ${orderSql} LIMIT ${limit + 1} OFFSET ${start}`);
-    const params = whereParams.map(toParam);
-    return keys.flatMap((key) => {
-      const list = each.all(toParam(key), ...params) as Record<string, any>[];
+    const sql = `SELECT ${cols.join(", ")} FROM ${from} AND ${whereSql} ORDER BY ${orderSql} LIMIT ${limit + 1} OFFSET ${start}`;
+    const lists = await database.getEach(sql, keys.map((key) => [key, ...whereParams]));
+    return lists.flatMap((list) => {
       const more = list.length > limit;
       if (more) list.pop();
       found.push({ rows: list.length, more });
@@ -471,7 +573,7 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   const sql = `SELECT ${cols.join(", ")} FROM ${q(model.table)} ${alias} WHERE ${whereSql}${cursorSql} ORDER BY ${orderSql}${
     limit > 0 ? ` LIMIT ${limit + 1}${offset ? ` OFFSET ${offset}` : ""}` : ""
   }`;
-  let rows = opts.perParent ? rowsPerParent(opts.perParent) : all(sql, [...whereParams, ...pageParams, ...orderParams]);
+  let rows = opts.perParent ? await rowsPerParent(opts.perParent) : await getAll(sql, [...whereParams, ...pageParams, ...orderParams]);
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);
   rows = rows.map((r) => decodeRow(model, { ...r }));
@@ -480,12 +582,12 @@ function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPayload,
   let total: number | undefined;
   const wantCount = pg.countTotal === "always" || (pg.countTotal === "onRequest" && payload.count === true);
   if (wantCount && !opts.unbounded && !opts.skipCount) {
-    total = (get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${whereSql}`, whereParams)?.n ?? 0) as number;
+    total = ((await getOne<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${whereSql}`, whereParams))?.n ?? 0) as number;
   }
   const last = rows[rows.length - 1];
   const nextCursor = useCursor && hasMore && last ? encodeCursor(order.map(([n]) => last[n])) : null;
 
-  applyTranslations(model, rows, payload.locale);
+  await applyTranslations(model, rows, payload.locale);
   renderRichText(model, rows, payload.richText);
 
   // Strip helper columns that were not requested
@@ -519,9 +621,6 @@ function includeWindow(target: ModelDef, sub: QueryPayload) {
   return { start, lim };
 }
 
-const startsAnIndex = (table: string, column: string) =>
-  !!get(`SELECT 1 FROM pragma_index_list(?) l JOIN pragma_index_info(l.name) i WHERE i.seqno = 0 AND l.partial = 0 AND i.name = ? COLLATE NOCASE`, [table, column]);
-
 /** What belongs to one parent. */
 interface Children {
   rows: Record<string, any>[];
@@ -533,12 +632,12 @@ interface Children {
  * The records of a hasMany, hasOne or manyToMany relation for many parents at once, by the parent's key (as text).
  * REST includes and GraphQL both come here: same permissions, filters, order and limits.
  */
-export function selectChildren(ctx: RequestContext, rel: RelationDef, keys: unknown[], sub: QueryPayload): Map<string, Children> {
+export async function selectChildren(ctx: RequestContext, rel: RelationDef, keys: unknown[], sub: QueryPayload, reads: Reads | null = null): Promise<Map<string, Children>> {
   const target = getModel(rel.target!);
   const foreignKey = rel.foreignKey!;
   const { start, lim } = rel.type === "hasOne" ? { start: 0, lim: 1 } : includeWindow(target, sub);
   const through = rel.type === "manyToMany" ? { table: rel.through!, otherKey: rel.otherKey! } : undefined;
-  if (through) noteTable(through.table);
+  if (through) noteTable(reads, through.table);
   const out = new Map<string, Children>();
   if (!keys.length) return out;
 
@@ -546,11 +645,11 @@ export function selectChildren(ctx: RequestContext, rel: RelationDef, keys: unkn
   if (!through && authorize(ctx, target.name, "read").hidden.includes(foreignKey)) throw new HttpError(403, `Field "${foreignKey}" is not readable`);
   const required = through ? [] : [foreignKey];
 
-  if (!through && !startsAnIndex(target.table, foreignKey)) {
+  if (!through && !(await database.startsIndex(target.table, foreignKey, true))) {
     // Imported tables may have no index here: reading them once beats reading them once per parent.
     const where: Where = { [foreignKey]: { _in: keys } };
-    const all = selectRows(ctx, target, { ...sub, where: sub.where ? { _and: [sub.where, where] } : where }, { unbounded: true, required }).data;
-    for (const row of all) {
+    const { data: rows } = await selectRows(ctx, target, { ...sub, where: sub.where ? { _and: [sub.where, where] } : where }, { unbounded: true, required, reads });
+    for (const row of rows) {
       const key = String(row[foreignKey]);
       if (!out.has(key)) out.set(key, { rows: [], more: false });
       out.get(key)!.rows.push(row);
@@ -563,13 +662,13 @@ export function selectChildren(ctx: RequestContext, rel: RelationDef, keys: unkn
   }
 
   const found: PerParent["found"] = [];
-  const { data } = selectRows(ctx, target, sub, { unbounded: true, required, perParent: { keys, foreignKey, through, start, limit: lim, found } });
+  const { data } = await selectRows(ctx, target, sub, { unbounded: true, required, reads, perParent: { keys, foreignKey, through, start, limit: lim, found } });
   let at = 0;
   found.forEach(({ rows, more }, i) => out.set(String(keys[i]), { rows: data.slice(at, (at += rows)), more }));
   return out;
 }
 
-function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string, any>[], payload: QueryPayload, depth = 0, path = "", truncated: Set<string> = new Set()) {
+async function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string, any>[], payload: QueryPayload, truncated: Set<string>, reads: Reads | null, depth = 0, path = "") {
   if (!payload.include || !rows.length) return;
   if (depth > 5) throw new HttpError(400, "Includes nested too deep (max 5)");
   for (const [name, value] of Object.entries(payload.include)) {
@@ -582,14 +681,14 @@ function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string,
     if (rel.type === "belongsTo") {
       const target = getModel(rel.target!);
       const keys = [...new Set(rows.map((r) => r[rel.foreignKey!]).filter((v) => v !== null && v !== undefined))];
-      const found = keys.length ? selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: keys } }) }, { unbounded: true }).data : [];
-      loadIncludes(ctx, target, found, sub, depth + 1, `${path}${name}.`, truncated);
+      const found = keys.length ? (await selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: keys } }) }, { unbounded: true, reads })).data : [];
+      await loadIncludes(ctx, target, found, sub, truncated, reads, depth + 1, `${path}${name}.`);
       const map = new Map(found.map((r) => [String(r[target.primaryKey]), r]));
       for (const r of rows) r[name] = r[rel.foreignKey!] == null ? null : (map.get(String(r[rel.foreignKey!])) ?? null);
     } else if (rel.type !== "morphTo") {
       const keys = [...new Set(rows.map((r) => r[model.primaryKey]))];
-      const children = selectChildren(ctx, rel, keys, sub);
-      loadIncludes(ctx, getModel(rel.target!), [...children.values()].flatMap((c) => c.rows), sub, depth + 1, `${path}${name}.`, truncated);
+      const children = await selectChildren(ctx, rel, keys, sub, reads);
+      await loadIncludes(ctx, getModel(rel.target!), [...children.values()].flatMap((c) => c.rows), sub, truncated, reads, depth + 1, `${path}${name}.`);
       for (const r of rows) {
         const own = children.get(String(r[model.primaryKey]));
         if (rel.type !== "hasOne" && own?.more) truncated.add(path + name);
@@ -607,7 +706,7 @@ function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string,
       for (const [type, ids] of byType) {
         if (rel.morphTypes?.length && !rel.morphTypes.includes(type)) continue;
         const target = getModel(type);
-        const list = selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: ids } }) }, { unbounded: true }).data;
+        const { data: list } = await selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: ids } }) }, { unbounded: true, reads });
         for (const x of list) found.set(`${type}:${x[target.primaryKey]}`, { __type: type, ...x });
       }
       for (const r of rows) r[name] = found.get(`${r[`${rel.name}_type`]}:${r[`${rel.name}_id`]}`) ?? null;
@@ -652,23 +751,19 @@ export async function query(ctx: RequestContext, modelName: string, input: Query
     }
   }
 
-  const seen: Reads = { tables: new Set(), timed: false };
-  let result: QueryResult;
-  reads = cacheKey ? seen : null;
-  try {
-    result = selectRows(ctx, model, payload);
-    const truncated = new Set<string>();
-    loadIncludes(ctx, model, result.data, payload, 0, "", truncated);
-    if (truncated.size) result.meta.truncatedIncludes = [...truncated];
-  } finally {
-    reads = null;
-  }
+  const since = cache.now();
+  const reads: Reads | null = cacheKey ? { tables: new Set(), timed: false } : null;
+  if (reads) await loadDependencies();
+  const result = await selectRows(ctx, model, payload, { reads });
+  const truncated = new Set<string>();
+  await loadIncludes(ctx, model, result.data, payload, truncated, reads);
+  if (truncated.size) result.meta.truncatedIncludes = [...truncated];
   stripHelpers(result.data);
 
-  if (cacheKey) {
+  if (cacheKey && reads) {
     const ttl = model.cache.ttl || 60;
     // A copy: whoever asked may change the rows it gets.
-    cache.set(cacheKey, structuredClone(result), seen.timed ? Math.min(ttl, TIMED_TTL) : ttl, [...seen.tables].map(tableTag));
+    cache.set(cacheKey, structuredClone(result), reads.timed ? Math.min(ttl, TIMED_TTL) : ttl, [...reads.tables].map(tableTag), since);
   }
   runAfter("afterQuery", { model, ctx, query: payload, result });
   return { ...result, meta: { ...result.meta, cached: false } };
@@ -681,31 +776,33 @@ export async function findOne(ctx: RequestContext, modelName: string, id: string
 }
 
 /** Raw read without permissions: snapshots, revisions, hooks. */
-export function rawRecord(model: ModelDef, id: string | number) {
-  const row = get(`SELECT * FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
+/** `lock`: inside a transaction that is going to change it. */
+export async function rawRecord(model: ModelDef, id: string | number, lock = false) {
+  const row = await getOne(`SELECT * FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?${lock ? database.sql.lockRow : ""}`, [keyParam(model, id)]);
   return row ? decodeRow(model, { ...row }) : null;
 }
 
 /** Checks a record against a role's RLS filter, for writes and realtime. */
-export function matchesFilter(ctx: RequestContext, model: ModelDef, id: string | number, filter: Where | undefined) {
+export async function matchesFilter(ctx: RequestContext, model: ModelDef, id: string | number, filter: Where | undefined) {
   if (!filter) return true;
-  const c: Compiler = { params: [], aliasCounter: 0, ctx };
-  const where = compileWhere(model, filter, "t0", c);
-  return !!get(`SELECT 1 FROM ${q(model.table)} t0 WHERE t0.${q(model.primaryKey)} = ? AND ${where}`, [id, ...c.params]);
+  const { built: where, params } = await compiled(ctx, null, (c) => compileWhere(model, filter, "t0", c));
+  return !!(await getOne(`SELECT 1 FROM ${q(model.table)} t0 WHERE t0.${q(model.primaryKey)} = ? AND ${where}`, [keyParam(model, id), ...params]));
 }
 
-export function compileForBulk(ctx: RequestContext, model: ModelDef, where: Where, rls?: Where) {
-  const c: Compiler = { params: [], aliasCounter: 0, ctx };
-  const conds = [compileWhere(model, where, "t0", c)];
-  if (rls) conds.push(compileWhere(model, rls, "t0", c));
-  if (model.softDelete) conds.push(isLive("t0"));
-  return { sql: conds.join(" AND "), params: c.params };
+export async function compileForBulk(ctx: RequestContext, model: ModelDef, where: Where, rls?: Where) {
+  const { built, params } = await compiled(ctx, null, (c) => {
+    const conds = [compileWhere(model, where, "t0", c)];
+    if (rls) conds.push(compileWhere(model, rls, "t0", c));
+    if (model.softDelete) conds.push(isLive("t0"));
+    return conds;
+  });
+  return { sql: built.join(" AND "), params };
 }
 
 /** Unpaginated read for batch loaders (GraphQL DataLoader): permissions and RLS still apply. */
-export function selectMany(ctx: RequestContext, modelName: string, payload: QueryPayload, required: string[] = []) {
+export async function selectMany(ctx: RequestContext, modelName: string, payload: QueryPayload, required: string[] = []) {
   const model = getModel(modelName);
-  const rows = selectRows(ctx, model, payload, { unbounded: true, required }).data;
+  const { data: rows } = await selectRows(ctx, model, payload, { unbounded: true, required });
   stripHelpers(rows);
   return rows;
 }

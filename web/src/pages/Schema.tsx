@@ -119,7 +119,7 @@ export function SchemaPage({ selected }: { selected?: string }) {
             <ModelEditor key={current.name + JSON.stringify(current).length} initial={current} isNew={false} />
           ) : (
             <Empty icon={Layers} title="Select or create a model">
-              Models become SQLite tables, REST endpoints <Code>POST /api/&lt;model&gt;/query</Code>, GraphQL types and TypeScript interfaces.
+              Models become database tables, REST endpoints <Code>POST /api/&lt;model&gt;/query</Code>, GraphQL types and TypeScript interfaces.
             </Empty>
           )}
         </Box>
@@ -143,7 +143,7 @@ function IntrospectionPanel({ onDone }: { onDone: () => Promise<void> }) {
   const act = useAction();
   const tables = data?.unmanaged ?? [];
   return (
-    <Panel title="Introspection" subtitle="Unmanaged SQLite tables">
+    <Panel title="Introspection" subtitle="Tables of the database that no model describes">
       {tables.length === 0 ? (
         <Paragraph size="sm" isMuted>No external tables to import.</Paragraph>
       ) : (
@@ -302,7 +302,7 @@ function ModelEditor({ initial, isNew, onSaved }: { initial: ModelDef; isNew: bo
 
       <Panel
         title="Fields"
-        subtitle={ro ? "Introspected tables are never altered" : "UNIQUE, NOT NULL, DEFAULT become SQLite constraints"}
+        subtitle={ro ? "Introspected tables are never altered" : "UNIQUE, NOT NULL, DEFAULT become constraints of the database"}
         actions={
           !ro && (
             <Button size="sm" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => set({ fields: [...m.fields, { name: `field_${m.fields.length + 1}`, type: "string" }] })}>
@@ -611,7 +611,7 @@ function PublishingPanel({ m, set, ro }: { m: ModelDef; set: (patch: Partial<Mod
           checked={search.enabled}
           onChange={(v) => set({ search: { enabled: v, fields: v && !search.fields.length ? searchable.map((f) => f.name) : search.fields } })}
           label="Full-text search"
-          description="SQLite FTS5 index, ranked results, prefix matching"
+          description="Every word, also only its beginning; the best matches first"
           disabled={!searchable.length}
         />
       </Box>

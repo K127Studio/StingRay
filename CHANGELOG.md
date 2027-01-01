@@ -2,6 +2,23 @@
 
 Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
 
+## 0.4.0
+
+### Added
+
+- **PostgreSQL.** Stingray runs on SQLite, as before, or on PostgreSQL. *Settings → Database* moves everything from one to the other and back while the server runs, or set `STINGRAY_DB=postgres://…`. See *SQLite or PostgreSQL* in the README.
+
+### Changed
+
+- **Extensions: `db` answers with a promise.** Add `await` to `db.all`, `db.get`, `db.run`, `db.insert`, `db.transaction` and `cache.invalidateModel`. Without it `db.get(…)` is a promise and not the record. `db.kind` says which database is in use.
+- `npm create stingray@latest` (0.1.2) starts new projects on this version.
+- A promise that fails with nobody waiting for it is written in the log and no longer stops the server.
+
+### Fixed
+
+- **A filter through a many-to-many relation that few records match is fast with many records.** Posts with a new tag, or products of an almost empty collection, made the database read every record: with 1 million records, 8 seconds on SQLite, while the server answered nobody else. Now it takes a few milliseconds, with any model.
+- Two requests at the same moment can no longer use the same invitation, reset link, recovery code or refresh token twice, get past the limit of sign-in attempts, or create two records of a singleton.
+
 ## 0.3.2
 
 ### Added

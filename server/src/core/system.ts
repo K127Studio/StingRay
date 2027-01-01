@@ -1,8 +1,11 @@
-import { db, get, run, all, now } from "./db.js";
+import { database, exec, getAll, now, run } from "../lib/db/index.js";
+
+/** Creates tables written here for SQLite: the types become those of the database in use. */
+export const createTables = (statements: string) => exec(database.sql.ddl(statements));
 
 /** Stingray's own tables. Everything prefixed `_sr_` is hidden from introspection and the data API. */
-export function bootstrapSystemTables() {
-  db.exec(`
+export async function bootstrapSystemTables() {
+  await createTables(`
     CREATE TABLE IF NOT EXISTS _sr_models (
       name TEXT PRIMARY KEY,
       table_name TEXT NOT NULL UNIQUE,
@@ -140,10 +143,9 @@ export function bootstrapSystemTables() {
   `);
 
   // Two-factor auth (two_factor.ts): added to existing databases column by column.
-  const userCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_users)`).map((c) => c.name));
   for (const [col, type] of [["two_factor_method", "TEXT"], ["totp_secret", "TEXT"], ["recovery_codes", "TEXT"], ["two_factor_enabled_at", "TEXT"]])
-    if (!userCols.has(col)) db.exec(`ALTER TABLE _sr_users ADD COLUMN ${col} ${type}`);
-  db.exec(`
+    await database.addColumn("_sr_users", col, type);
+  await createTables(`
     CREATE TABLE IF NOT EXISTS _sr_2fa_challenges (
       id TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES _sr_users(id) ON DELETE CASCADE,
@@ -159,15 +161,13 @@ export function bootstrapSystemTables() {
   `);
 
   // Webhooks: conditions, and whether the record goes with the message.
-  const hookCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_webhooks)`).map((c) => c.name));
-  if (!hookCols.has("conditions")) db.exec(`ALTER TABLE _sr_webhooks ADD COLUMN conditions TEXT`);
-  if (!hookCols.has("content")) db.exec(`ALTER TABLE _sr_webhooks ADD COLUMN content TEXT NOT NULL DEFAULT 'record'`);
+  await database.addColumn("_sr_webhooks", "conditions", "TEXT");
+  await database.addColumn("_sr_webhooks", "content", "TEXT NOT NULL DEFAULT 'record'");
 
   // Media library: folders, focal point and metadata.
-  const mediaCols = new Set(all<{ name: string }>(`PRAGMA table_info(_sr_media)`).map((c) => c.name));
   for (const [col, type] of [["folder_id", "INTEGER"], ["focal_x", "REAL"], ["focal_y", "REAL"], ["title", "TEXT"], ["caption", "TEXT"], ["updated_at", "TEXT"]])
-    if (!mediaCols.has(col)) db.exec(`ALTER TABLE _sr_media ADD COLUMN ${col} ${type}`);
-  db.exec(`
+    await database.addColumn("_sr_media", col, type);
+  await createTables(`
     CREATE TABLE IF NOT EXISTS _sr_media_folders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -176,18 +176,17 @@ export function bootstrapSystemTables() {
     );
   `);
   // Invitations: a user created without a password, who sets one from the email link.
-  if (!userCols.has("invited_at")) db.exec(`ALTER TABLE _sr_users ADD COLUMN invited_at TEXT`);
+  await database.addColumn("_sr_users", "invited_at", "TEXT");
 
   // What each role may open in the panel. The two starter roles are added once, then they are yours.
   const seedRole = (name: string, description: string, panel: object) =>
-    run(`INSERT OR IGNORE INTO _sr_roles (name, description, permissions, panel) VALUES (?, ?, '{}', ?)`, [name, description, panel]);
-  if (!all<{ name: string }>(`PRAGMA table_info(_sr_roles)`).some((c) => c.name === "panel")) {
-    db.exec(`ALTER TABLE _sr_roles ADD COLUMN panel TEXT NOT NULL DEFAULT '{}'`);
-    seedRole("developer", "Builds the data model and its APIs. No settings, apps, users or backups.", { content: "write", media: "write", schema: "write", apiKeys: "write", webhooks: "write", automations: "write" });
-    seedRole("viewer", "Looks at models and content, changes nothing.", { content: "read", media: "read", schema: "read", apiKeys: "read", webhooks: "read", automations: "read" });
+    run(`INSERT INTO _sr_roles (name, description, permissions, panel) VALUES (?, ?, '{}', ?) ON CONFLICT DO NOTHING`, [name, description, panel]);
+  if (await database.addColumn("_sr_roles", "panel", "TEXT NOT NULL DEFAULT '{}'")) {
+    await seedRole("developer", "Builds the data model and its APIs. No settings, apps, users or backups.", { content: "write", media: "write", schema: "write", apiKeys: "write", webhooks: "write", automations: "write" });
+    await seedRole("viewer", "Looks at models and content, changes nothing.", { content: "read", media: "read", schema: "read", apiKeys: "read", webhooks: "read", automations: "read" });
   }
-  seedRole("admin", "Full access to everything.", {});
-  seedRole("public", "API requests without a token or API key. Not for people.", {});
+  await seedRole("admin", "Full access to everything.", {});
+  await seedRole("public", "API requests without a token or API key. Not for people.", {});
 }
 
 const DEFAULT_SETTINGS: Record<string, unknown> = {
@@ -198,24 +197,21 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   i18n: { locales: ["en", "it"], defaultLocale: "en" },
 };
 
-const settingsCache = new Map<string, unknown>();
+/** All of them, in memory: they are few, and every request reads some. */
+const settings = new Map<string, unknown>();
 
-export function getSetting<T = any>(key: string): T {
-  if (settingsCache.has(key)) return settingsCache.get(key) as T;
-  const row = get<{ value: string }>(`SELECT value FROM _sr_settings WHERE key = ?`, [key]);
-  const value = row ? JSON.parse(row.value) : DEFAULT_SETTINGS[key];
-  settingsCache.set(key, value);
-  return value as T;
+/** At the start and after a database restore. */
+export async function loadSettings() {
+  const rows = await getAll<{ key: string; value: string }>(`SELECT key, value FROM _sr_settings`);
+  settings.clear();
+  for (const row of rows) settings.set(row.key, JSON.parse(row.value));
 }
 
-export function setSetting(key: string, value: unknown) {
-  run(`INSERT INTO _sr_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [key, value]);
-  settingsCache.set(key, value);
-}
+export const getSetting = <T = any>(key: string): T => (settings.has(key) ? settings.get(key) : DEFAULT_SETTINGS[key]) as T;
 
-/** Forget cached settings (after a database restore). */
-export function clearSettingsCache() {
-  settingsCache.clear();
+export async function setSetting(key: string, value: unknown) {
+  await run(`INSERT INTO _sr_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [key, value]);
+  settings.set(key, value);
 }
 
 export { now };

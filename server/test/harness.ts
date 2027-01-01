@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { dropDatabase, newDatabase } from "./db.js";
 
 /** A real Stingray on an empty folder, for the tests of what extensions and apps get. */
 
@@ -30,6 +31,7 @@ export const freePort = () =>
 /** `files`: extensions to write before the start, by path inside extensions/. */
 export async function startServer(name: string, files: Record<string, string>, env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), `stingray-${name}-`));
+  const database = newDatabase(dir);
   const port = await freePort();
   const B = `http://localhost:${port}`;
   const admin = { email: `admin@${name}.test`, password: randomBytes(12).toString("hex") };
@@ -46,7 +48,8 @@ export async function startServer(name: string, files: Record<string, string>, e
     env: {
       ...process.env,
       STINGRAY_PORT: String(port),
-      STINGRAY_DB: join(dir, "db.sqlite"),
+      STINGRAY_DB: database,
+      STINGRAY_DATA_DIR: dir,
       STINGRAY_MEDIA_DIR: join(dir, "media"),
       STINGRAY_MIGRATIONS_DIR: join(dir, "migrations"),
       STINGRAY_EXTENSIONS_DIR: join(dir, "extensions"),
@@ -86,7 +89,8 @@ export async function startServer(name: string, files: Record<string, string>, e
       child.kill();
       await exited;
     }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    await dropDatabase(database);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   };
   if (!(await until(async () => (await fetch(`${B}/health`).then((r) => r.status, () => 0)) === 200, 30_000))) {
     await stop();
@@ -94,6 +98,8 @@ export async function startServer(name: string, files: Record<string, string>, e
   }
   token = (await ok("POST", "/auth/login", admin)).accessToken;
   return {
+    database,
+    admin,
     B,
     dir,
     call,

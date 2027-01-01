@@ -60,6 +60,14 @@ export function hit(...checks: [string, Rule][]) {
   for (const [key, rule] of checks) bucket(key, rule).count++;
 }
 
+/** Takes back a hit counted before knowing the answer, when it was a good one. */
+export function unhit(...checks: [string, Rule][]) {
+  for (const [key, rule] of checks) {
+    const w = bucket(key, rule);
+    w.count = Math.max(0, w.count - 1);
+  }
+}
+
 export function clear(key: string) {
   buckets.delete(key);
 }

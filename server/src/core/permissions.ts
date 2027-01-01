@@ -1,5 +1,5 @@
 import { cache } from "./cache.js";
-import { all, get, run } from "./db.js";
+import { getAll, getOne, run } from "../lib/db/index.js";
 import { HttpError, type RequestContext } from "./types.js";
 
 export type Operation = "create" | "read" | "update" | "delete";
@@ -54,9 +54,9 @@ export interface Grant {
 
 const roles = new Map<string, Role>();
 
-export function loadRoles() {
+export async function loadRoles() {
   roles.clear();
-  for (const row of all<{ name: string; description: string; permissions: string; panel: string | null; rate_limit: string | null }>(`SELECT * FROM _sr_roles`)) {
+  for (const row of await getAll<{ name: string; description: string; permissions: string; panel: string | null; rate_limit: string | null }>(`SELECT * FROM _sr_roles`)) {
     roles.set(row.name, {
       name: row.name,
       description: row.description,
@@ -81,28 +81,28 @@ function checkPanel(name: string, input: unknown): Panel {
   return out;
 }
 
-export function saveRole(ctx: RequestContext, role: Role) {
+export async function saveRole(ctx: RequestContext, role: Role) {
   if (!/^[a-z][a-z0-9_-]*$/i.test(role.name)) throw new HttpError(400, "Invalid role name");
   const current = getRole(role.name);
   const panel = checkPanel(role.name, role.panel ?? current?.panel);
   if (current) assertWithin(ctx, current);
   assertWithin(ctx, { ...role, panel });
-  run(
+  await run(
     `INSERT INTO _sr_roles (name, description, permissions, panel, rate_limit) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(name) DO UPDATE SET description = excluded.description, permissions = excluded.permissions, panel = excluded.panel, rate_limit = excluded.rate_limit`,
     [role.name, role.description ?? "", role.permissions ?? {}, panel, role.rate_limit ?? null],
   );
-  loadRoles();
+  await loadRoles();
   cache.clear();
 }
 
-export function deleteRole(ctx: RequestContext, name: string) {
+export async function deleteRole(ctx: RequestContext, name: string) {
   if (["admin", "public"].includes(name)) throw new HttpError(400, "Built-in roles cannot be deleted");
   const role = getRole(name);
   if (role) assertWithin(ctx, role);
-  if (get(`SELECT 1 FROM _sr_users WHERE role = ?`, [name])) throw new HttpError(409, "Role still assigned to users");
-  run(`DELETE FROM _sr_roles WHERE name = ?`, [name]);
-  loadRoles();
+  if (await getOne(`SELECT 1 FROM _sr_users WHERE role = ?`, [name])) throw new HttpError(409, "Role still assigned to users");
+  await run(`DELETE FROM _sr_roles WHERE name = ?`, [name]);
+  await loadRoles();
 }
 
 export const isAdmin = (ctx: RequestContext) => ctx.kind === "system" || (ctx.kind === "user" && ctx.role === "admin");

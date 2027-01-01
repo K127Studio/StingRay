@@ -9,9 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { freePort } from "./harness.js";
+import { dropDatabase, newDatabase } from "./db.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-pt-"));
+const database = newDatabase(dir);
 const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@pt.test", password: randomBytes(12).toString("hex") };
@@ -56,7 +58,8 @@ before(async () => {
     env: {
       ...process.env,
       STINGRAY_PORT: String(port),
-      STINGRAY_DB: join(dir, "db.sqlite"),
+      STINGRAY_DB: database,
+      STINGRAY_DATA_DIR: dir,
       STINGRAY_MEDIA_DIR: join(dir, "media"),
       STINGRAY_MIGRATIONS_DIR: join(dir, "migrations"),
       STINGRAY_EXTENSIONS_DIR: join(dir, "extensions"),
@@ -111,6 +114,7 @@ after(async () => {
     await exited;
   }
   if (process.env.SECURITY_TEST_LOG) console.log(log.slice(-3000));
+  await dropDatabase(database);
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   console.log("\n=== PENTEST RESULTS ===");
   for (const r of results) console.log(`${r.verdict.padEnd(4)} | ${r.area.padEnd(9)} | ${r.probe} -> ${r.detail}`);

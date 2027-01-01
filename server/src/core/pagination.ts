@@ -59,13 +59,13 @@ function checkNumbers(p: Partial<PaginationSettings>, where: string) {
   if (p.mode !== undefined && p.mode !== null && !MODES.includes(p.mode)) throw new HttpError(400, `${where}: mode must be one of ${MODES.join(", ")}`);
 }
 
-export function saveGlobalPagination(input: Partial<PaginationSettings>) {
+export async function saveGlobalPagination(input: Partial<PaginationSettings>) {
   const next = { ...globalPagination(), ...input };
   for (const k of NUMERIC) next[k] = Number(next[k]);
   checkNumbers(next, "Pagination");
   if (next.defaultLimit > next.maxLimit) throw new HttpError(400, "Pagination: defaultLimit cannot exceed maxLimit");
   const clean: PaginationSettings = { defaultLimit: next.defaultLimit, maxLimit: next.maxLimit, includeLimit: next.includeLimit, countTotal: next.countTotal, mode: next.mode };
-  setSetting("pagination", clean);
+  await setSetting("pagination", clean);
   cache.clear(); // cached pages were computed with the old limits
   return clean;
 }

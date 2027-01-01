@@ -133,7 +133,7 @@ function build(): GraphQLSchema {
           if (fk == null) return null;
           const tm = getModel(target);
           return loader(g, `bt:${target}`, async (keys) => {
-            const rows = selectMany(g.ctx, target, { where: { [tm.primaryKey]: { _in: [...keys] } } });
+            const rows = await selectMany(g.ctx, target, { where: { [tm.primaryKey]: { _in: [...keys] } } });
             const map = new Map(rows.map((x) => [String(x[tm.primaryKey]), x]));
             return keys.map((k) => map.get(String(k)) ?? null);
           }).load(fk);
@@ -148,7 +148,7 @@ function build(): GraphQLSchema {
         const pk = parent[model.primaryKey];
         return loader(g, `many:${model.name}:${r.name}:${stableStringify(args ?? {})}`, async (keys) => {
           const { where, orderBy, limit, offset } = args ?? {};
-          const children = selectChildren(g.ctx, r, [...keys], { where, orderBy, limit, offset });
+          const children = await selectChildren(g.ctx, r, [...keys], { where, orderBy, limit, offset });
           return keys.map((k) => {
             const rows = children.get(String(k))?.rows ?? [];
             return many ? rows : (rows[0] ?? null);
@@ -268,9 +268,9 @@ function build(): GraphQLSchema {
         type: T,
         description: "The single record of this model (null before it is created)",
         args: { locale: { type: GraphQLString } },
-        resolve: (_, a, g) => {
-          const id = singletonId(m);
-          return id === null ? null : findOne(g.ctx, m.name, id, { locale: a.locale });
+        resolve: async (_, a, g) => {
+          const id = await singletonId(m);
+          return id === null ? null : await findOne(g.ctx, m.name, id, { locale: a.locale });
         },
       };
       mutationFields[`upsert_${m.name}`] = { type: T, description: "Create or update the single record", args: { data: { type: new GraphQLNonNull(SetInput) } }, resolve: (_, a, g) => upsertSingleton(g.ctx, m.name, plain(a.data)) };

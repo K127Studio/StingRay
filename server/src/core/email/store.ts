@@ -49,12 +49,12 @@ export interface EmailSettingsInput {
 const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
 /** Changes what is given and leaves the rest as it is: { enabled: false } is only the switch. */
-export function saveEmailConfig(input: Partial<EmailSettingsInput>) {
+export async function saveEmailConfig(input: Partial<EmailSettingsInput>) {
   if (input.method !== undefined && !EMAIL_METHOD_IDS.includes(input.method)) throw new HttpError(400, "Unknown email method");
   const current = loadStoredEmailConfig();
   const sender = mergeValues(SENDER_FIELDS, current.sender, input.sender);
   for (const f of ["fromAddress", "replyTo"]) if (sender[f] && !EMAIL_RE.test(sender[f])) throw new HttpError(400, `Sender: ${f} is not an email address`);
-  setSetting(KEY, {
+  await setSetting(KEY, {
     enabled: input.enabled === undefined ? current.enabled : input.enabled === true,
     method: input.method ?? current.method,
     sender,

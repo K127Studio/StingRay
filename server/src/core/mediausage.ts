@@ -1,4 +1,4 @@
-import { all, q } from "./db.js";
+import { getAll, database, q } from "../lib/db/index.js";
 import { decodeRow } from "./query.js";
 import { getComponent, listModels } from "./registry.js";
 import type { FieldDef, ModelDef } from "./types.js";
@@ -45,26 +45,27 @@ function used(model: ModelDef, row: Data | null | undefined): { field: string; i
 }
 export const mediaInRecord = (model: ModelDef, row: Data | null | undefined): number[] => [...new Set(used(model, row).flatMap((u) => u.ids))];
 
-function* everyUse(only?: number): Generator<MediaUse & { ids: number[] }> {
+async function everyUse(only?: number): Promise<(MediaUse & { ids: number[] })[]> {
+  const out: (MediaUse & { ids: number[] })[] = [];
   for (const model of listModels()) {
     const columns = model.fields.filter((f) => f.type !== "virtual" && f.type !== "password").map((f) => f.name);
     if (!columns.length) continue;
     if (model.drafts) columns.push("_draft");
     const translations = new Map<string, Data>();
     if (model.i18n.enabled)
-      for (const t of all<{ record_id: string; locale: string; data: string }>(`SELECT record_id, locale, data FROM _sr_translations WHERE model = ? AND data LIKE '%/media/%'`, [model.name]))
+      for (const t of await getAll<{ record_id: string; locale: string; data: string }>(`SELECT record_id, locale, data FROM _sr_translations WHERE model = ? AND data LIKE '%/media/%'`, [model.name]))
         translations.set(t.record_id, { ...translations.get(t.record_id), [t.locale]: JSON.parse(t.data) });
     // For one file the database leaves out most rows; what is left is read properly below.
-    const ids = [...translations.keys()];
-    const where = only === undefined ? "" : ` WHERE ${[...columns.map((c) => `${q(c)} LIKE ?`), ...(ids.length ? [`CAST(${q(model.primaryKey)} AS TEXT) IN (SELECT value FROM json_each(?))`] : [])].join(" OR ")}`;
-    const rows = all(`SELECT ${[model.primaryKey, ...columns].map(q).join(", ")} FROM ${q(model.table)}${where}`, only === undefined ? [] : [...columns.map(() => `%${only}%`), ...(ids.length ? [JSON.stringify(ids)] : [])]);
+    const where = only === undefined ? "" : ` WHERE ${[...columns.map((c) => database.sql.like(`CAST(${q(c)} AS TEXT)`)), ...(translations.size ? [`CAST(${q(model.primaryKey)} AS TEXT) IN (SELECT record_id FROM _sr_translations WHERE model = ? AND data LIKE '%/media/%')`] : [])].join(" OR ")}`;
+    const rows = await getAll(`SELECT ${[model.primaryKey, ...columns].map(q).join(", ")} FROM ${q(model.table)}${where}`, only === undefined ? [] : [...columns.map(() => `%${only}%`), ...(translations.size ? [model.name] : [])]);
     for (const raw of rows) {
       const id = raw[model.primaryKey];
-      for (const u of used(model, { ...decodeRow(model, { ...raw }), _translations: translations.get(String(id)) })) yield { model: model.name, id, ...u };
+      for (const u of used(model, { ...decodeRow(model, { ...raw }), _translations: translations.get(String(id)) })) out.push({ model: model.name, id, ...u });
     }
   }
+  return out;
 }
 
 /** The records that use a file, one line per field. */
-export const mediaUsage = (id: number): MediaUse[] => [...everyUse(id)].filter((u) => u.ids.includes(id)).map(({ ids, ...use }) => use);
-export const usedMedia = (): Set<number> => new Set([...everyUse()].flatMap((u) => u.ids));
+export const mediaUsage = async (id: number): Promise<MediaUse[]> => (await everyUse(id)).filter((u) => u.ids.includes(id)).map(({ ids, ...use }) => use);
+export const usedMedia = async (): Promise<Set<number>> => new Set((await everyUse()).flatMap((u) => u.ids));

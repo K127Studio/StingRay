@@ -72,7 +72,7 @@ test("S3 adapter: multipart upload and streamed download", async () => {
     assert.equal(objects.get("backups/small.bin")!.toString(), "hello");
   } finally {
     server.close();
-    (await import("../src/core/db.js")).db.close();
+    await (await import("../src/lib/db/index.js")).database.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

@@ -3,7 +3,7 @@ import { runApp } from "./apps/runner.js";
 import { listConnections, patchSettings, readSettings, saveConnection } from "./apps/store.js";
 import { audit, type AuditMeta } from "./audit.js";
 import { cache } from "./cache.js";
-import { all, get, run } from "./db.js";
+import { getAll, database, getOne, insert, run, transaction } from "../lib/db/index.js";
 import { EMAIL_METHODS, SENDER_FIELDS } from "./email/registry.js";
 import { sendEmail } from "./email/send.js";
 import { emailSendingProblems, loadPublicEmailConfig, saveEmailConfig } from "./email/store.js";
@@ -32,7 +32,8 @@ export const services = {
   bulkCreate,
   bulkUpdate,
   bulkDelete,
-  db: { all, get, run },
+  /** Your own SQL, on whichever database is in use. Each returns a promise. */
+  db: { all: getAll, get: getOne, run, insert, transaction, get kind() { return database.kind; } },
   cache,
   publish,
   HttpError,
@@ -59,7 +60,7 @@ export const services = {
     /** Without the secrets; null when the app is not installed. */
     settings: readSettings,
     /** Changes the settings given and leaves the rest. */
-    saveSettings: (appId: string, values: Record<string, unknown>) => void patchSettings(appId, values),
+    saveSettings: async (appId: string, values: Record<string, unknown>) => void (await patchSettings(appId, values)),
   },
   /** The activity log of Settings → Security. Writing never fails the caller. */
   activityLog: {

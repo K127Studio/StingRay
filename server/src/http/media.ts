@@ -8,11 +8,11 @@ import { body, type AppEnv } from "./env.js";
 /** The media library. Mounted twice: /system/media for the panel, /media for API keys. */
 export const mediaRoutes = new Hono<AppEnv>()
   // ?unused=1: only the files no record uses.
-  .get("/", (c) => c.json(listMedia(c.req.query("folder"), c.req.query("q"), c.req.query("unused") ? usedMedia() : undefined)))
+  .get("/", async (c) => c.json(await listMedia(c.req.query("folder"), c.req.query("q"), c.req.query("unused") ? await usedMedia() : undefined)))
   // Records this account may not read are counted, not named.
-  .get("/:id/usage", (c) =>
+  .get("/:id/usage", async (c) =>
     c.json(
-      mediaUsage(Number(c.req.param("id"))).map((use) => {
+      (await mediaUsage(Number(c.req.param("id")))).map((use) => {
         try {
           const { hidden, filter } = authorize(c.get("ctx"), use.model, "read");
           if (!hidden.includes(use.field) && !filter) return use;
@@ -23,14 +23,14 @@ export const mediaRoutes = new Hono<AppEnv>()
       }),
     ),
   )
-  .get("/folders", (c) => c.json(listFolders()))
+  .get("/folders", async (c) => c.json(await listFolders()))
   .post("/folders", async (c) => {
     const b = await body(c);
-    return c.json(createFolder(b.name, b.parentId), 201);
+    return c.json(await createFolder(b.name, b.parentId), 201);
   })
-  .patch("/folders/:id", async (c) => c.json(updateFolder(Number(c.req.param("id")), await body(c))))
-  .delete("/folders/:id", (c) => {
-    deleteFolder(Number(c.req.param("id")));
+  .patch("/folders/:id", async (c) => c.json(await updateFolder(Number(c.req.param("id")), await body(c))))
+  .delete("/folders/:id", async (c) => {
+    await deleteFolder(Number(c.req.param("id")));
     return c.json({ ok: true });
   })
   .post("/", async (c) => {
@@ -46,7 +46,7 @@ export const mediaRoutes = new Hono<AppEnv>()
     if (!(form.file instanceof File)) throw new HttpError(400, "No file in field 'file'");
     return c.json(await replaceMedia(Number(c.req.param("id")), form.file));
   })
-  .patch("/:id", async (c) => c.json(updateMediaInfo(Number(c.req.param("id")), await body(c))))
+  .patch("/:id", async (c) => c.json(await updateMediaInfo(Number(c.req.param("id")), await body(c))))
   .delete("/:id", async (c) => {
     await deleteMedia(Number(c.req.param("id")));
     return c.json({ ok: true });

@@ -96,11 +96,11 @@ async function openai({ baseUrl, model, apiKey, timeoutSeconds }: Values, { inst
   return finish(choice?.message?.content ?? "", keys, { input: json.usage?.prompt_tokens ?? 0, output: json.usage?.completion_tokens ?? 0 });
 }
 
-export function askProvider(id: AiProviderId, settings: Values, request: GenerateRequest, signal: AbortSignal): Promise<Answer> {
-  if (id === "gemini") return gemini(settings, request, signal);
-  if (id === "openai") return openai(settings, request, signal);
+export async function askProvider(id: AiProviderId, settings: Values, request: GenerateRequest, signal: AbortSignal): Promise<Answer> {
+  if (id === "gemini") return await gemini(settings, request, signal);
+  if (id === "openai") return await openai(settings, request, signal);
   if (id === "cloudflare")
-    return openai({ model: settings.model, apiKey: settings.apiToken, baseUrl: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(settings.accountId)}/ai/v1` }, request, signal);
+    return await openai({ model: settings.model, apiKey: settings.apiToken, baseUrl: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(settings.accountId)}/ai/v1` }, request, signal);
   throw new AiError("only translates: it cannot write");
 }
 

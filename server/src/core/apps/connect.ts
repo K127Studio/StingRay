@@ -22,11 +22,11 @@ const forgetOld = () => {
 };
 const redirectUri = () => publicLink(`${PANEL_API}/app-connect/callback`);
 
-export function startConnect(id: string) {
-  const { manifest } = findApp(id);
+export async function startConnect(id: string) {
+  const { manifest } = await findApp(id);
   const { connect } = manifest;
   if (!connect) throw new HttpError(400, `${manifest.name} has nothing to connect to`);
-  const { values } = resolveSettings(manifest, getInstalled(id).settings);
+  const { values } = resolveSettings(manifest, (await getInstalled(id)).settings);
   forgetOld();
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
@@ -59,15 +59,15 @@ export async function finishConnect(query: Record<string, string>): Promise<stri
   let result: { ok: boolean; message: string };
   try {
     if (params.error) throw new Error(params.error_description || params.error);
-    const entry = findApp(id);
-    const installed = getInstalled(id);
+    const entry = await findApp(id);
+    const installed = await getInstalled(id);
     const settings = resolveSettings(entry.manifest, installed.settings);
     secrets = settings.secrets;
     const signal = AbortSignal.timeout(30_000);
     const { connect } = await loadModule(entry);
     const saved = await connect!({ params, redirectUri: redirectUri(), codeVerifier: started.verifier, settings: settings.values, signal, services: createServices(id, installed.granted, signal, settings.values, secrets) });
     if (!saved || typeof saved !== "object" || !Object.keys(saved).length) throw new Error("The app got nothing to save");
-    patchSettings(id, saved, entry.manifest.connect!.saves);
+    await patchSettings(id, saved, entry.manifest.connect!.saves);
     result = { ok: true, message: `${entry.manifest.name} is connected` };
   } catch (error) {
     const text = [...secrets, ...Object.values(params).filter((v) => v.length >= 8)].reduce((t, s) => t.replaceAll(s, "•••"), (error as Error).message);
@@ -85,7 +85,7 @@ export function connectResult(id: string, key: string) {
   return { ok: result.ok, message: result.message };
 }
 
-export function disconnect(id: string) {
-  const { connect } = findApp(id).manifest;
-  if (connect) patchSettings(id, Object.fromEntries(connect.saves.map((k) => [k, null])));
+export async function disconnect(id: string) {
+  const { connect } = (await findApp(id)).manifest;
+  if (connect) await patchSettings(id, Object.fromEntries(connect.saves.map((k) => [k, null])));
 }

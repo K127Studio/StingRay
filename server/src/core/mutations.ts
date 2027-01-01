@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "./auth.js";
-import { all, get, q, run, tx, now } from "./db.js";
+import { getAll, database, getOne, insert, now, q, run, transaction } from "../lib/db/index.js";
 import { cache } from "./cache.js";
 import { publish, type ChangeAuthor, type DataEvent } from "./events.js";
 import { appStore } from "./requestinfo.js";
@@ -18,13 +18,13 @@ type Data = Record<string, any>;
 
 /* ----------------------------------------------------------------- validation */
 
-function validateValue(f: FieldDef, value: unknown, path: string): unknown {
-  const v = coerceValue(f, value, path);
+async function validateValue(f: FieldDef, value: unknown, path: string): Promise<unknown> {
+  const v = await coerceValue(f, value, path);
   checkRules(f, v, path);
   return f.type === "password" && v !== null ? hashPassword(v as string) : v;
 }
 
-function coerceValue(f: FieldDef, value: unknown, path: string): unknown {
+async function coerceValue(f: FieldDef, value: unknown, path: string): Promise<unknown> {
   if (value === null || value === undefined) return null;
   const bad = (expected: string) => new HttpError(400, `Field "${path}" must be ${expected}`);
   switch (f.type) {
@@ -68,25 +68,27 @@ function coerceValue(f: FieldDef, value: unknown, path: string): unknown {
       return toRichText(value, path);
     case "media": {
       const n = Number(value);
-      if (!get(`SELECT 1 FROM _sr_media WHERE id = ?`, [n])) throw bad("an existing media id");
+      if (!await getOne(`SELECT 1 FROM _sr_media WHERE id = ?`, [n])) throw bad("an existing media id");
       return n;
     }
     case "component": {
       const component = getComponent(f.component!);
-      const check = (obj: unknown, p: string) => {
+      const check = async (obj: unknown, p: string) => {
         if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new HttpError(400, `Field "${p}" must be an object`);
         const out: Data = {};
         for (const cf of component.fields) {
           const v = (obj as Data)[cf.name];
           if ((v === undefined || v === null || v === "") && cf.required && conditionMet(cf.condition, obj as Data)) throw new HttpError(400, `Field "${p}.${cf.name}" is required`);
-          if (v !== undefined) out[cf.name] = validateValue(cf, v, `${p}.${cf.name}`);
+          if (v !== undefined) out[cf.name] = await validateValue(cf, v, `${p}.${cf.name}`);
         }
         return out;
       };
       const parsed = typeof value === "string" ? safeJson(value, path) : value;
       if (f.repeatable) {
         if (!Array.isArray(parsed)) throw bad("an array");
-        return parsed.map((item, i) => check(item, `${path}[${i}]`));
+        const items: Data[] = [];
+        for (const [i, item] of parsed.entries()) items.push(await check(item, `${path}[${i}]`));
+        return items;
       }
       return check(parsed, path);
     }
@@ -117,7 +119,7 @@ export function canPublish(ctx: RequestContext, model: ModelDef) {
 const STATUSES: PublishStatus[] = ["draft", "in_review", "published"];
 const isEmpty = (v: unknown) => v === undefined || v === null || v === "";
 
-function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" | "update", ctx: RequestContext, previous?: Data | null): Prepared {
+async function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" | "update", ctx: RequestContext, previous?: Data | null): Promise<Prepared> {
   const columns: Data = {};
   const links: Record<string, (string | number)[]> = {};
   let translations: Record<string, Data> = {};
@@ -149,7 +151,7 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
       if (field.type === "virtual") throw new HttpError(400, `Field "${key}" is computed and cannot be written`);
       // The stored password is never shown, so a form sends it back empty: that keeps it.
       if (field.type === "password" && value === "") continue;
-      columns[key] = validateValue(field, value, key);
+      columns[key] = await validateValue(field, value, key);
       continue;
     }
     const rel = relationOf(model, key);
@@ -234,13 +236,13 @@ function prepareData(model: ModelDef, input: Data, grant: Grant, mode: "create" 
 
 /* ----------------------------------------------------------------- write helpers */
 
-function writeLinks(model: ModelDef, id: string | number, links: Prepared["links"]) {
+async function writeLinks(model: ModelDef, id: string | number, links: Prepared["links"]) {
   for (const [name, ids] of Object.entries(links)) {
     const rel = relationOf(model, name)!;
-    run(`DELETE FROM ${q(rel.through!)} WHERE ${q(rel.foreignKey!)} = ?`, [id]);
+    await run(`DELETE FROM ${q(rel.through!)} WHERE ${q(rel.foreignKey!)} = ?`, [id]);
     // The join table may be a model of its own.
-    cache.invalidateTable(rel.through!, true);
-    for (const other of new Set(ids)) run(`INSERT OR IGNORE INTO ${q(rel.through!)} (${q(rel.foreignKey!)}, ${q(rel.otherKey!)}) VALUES (?, ?)`, [id, other]);
+    await cache.invalidateTable(rel.through!, true);
+    for (const other of new Set(ids)) await run(`INSERT INTO ${q(rel.through!)} (${q(rel.foreignKey!)}, ${q(rel.otherKey!)}) VALUES (?, ?) ON CONFLICT DO NOTHING`, [id, other]);
   }
 }
 
@@ -268,25 +270,25 @@ export function mergeTranslations(base: Prepared["translations"] | undefined, ov
 }
 
 /** The live translations of a record, by locale. */
-export function readTranslations(model: ModelDef, id: string | number): Prepared["translations"] {
-  return Object.fromEntries(all<{ locale: string; data: string }>(`SELECT locale, data FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)]).map((r) => [r.locale, JSON.parse(r.data)]));
+export async function readTranslations(model: ModelDef, id: string | number): Promise<Prepared["translations"]> {
+  return Object.fromEntries((await getAll<{ locale: string; data: string }>(`SELECT locale, data FROM _sr_translations WHERE model = ? AND record_id = ?`, [model.name, String(id)])).map((r) => [r.locale, JSON.parse(r.data)]));
 }
 
-function storeTranslations(model: ModelDef, id: string | number, translations: Prepared["translations"]) {
+async function storeTranslations(model: ModelDef, id: string | number, translations: Prepared["translations"]) {
   if (!Object.keys(translations).length) return;
-  const merged = mergeTranslations(readTranslations(model, id), translations);
+  const merged = mergeTranslations(await readTranslations(model, id), translations);
   for (const locale of Object.keys(translations)) {
-    run(
+    await run(
       `INSERT INTO _sr_translations (model, record_id, locale, data) VALUES (?, ?, ?, ?) ON CONFLICT(model, record_id, locale) DO UPDATE SET data = excluded.data`,
       [model.name, String(id), locale, merged[locale]],
     );
   }
 }
 
-function saveRevision(model: ModelDef, id: string | number, action: string, snapshot: Data | null, ctx: RequestContext) {
+async function saveRevision(model: ModelDef, id: string | number, action: string, snapshot: Data | null, ctx: RequestContext) {
   if (!model.revisions) return;
   const actor = ctx.user?.email ?? (ctx.apiKey ? `api-key:${ctx.apiKey.name}` : ctx.kind);
-  run(`INSERT INTO _sr_revisions (model, record_id, action, snapshot, user_id, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+  await run(`INSERT INTO _sr_revisions (model, record_id, action, snapshot, user_id, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
     model.name,
     String(id),
     action,
@@ -315,32 +317,30 @@ function authorOf(ctx: RequestContext): ChangeAuthor {
 }
 
 /** What is kept about a record outside its table. */
-function forgetRecord(model: ModelDef, id: string | number) {
-  for (const table of ["_sr_translations", "_sr_app_notes"]) run(`DELETE FROM ${table} WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
+async function forgetRecord(model: ModelDef, id: string | number) {
+  for (const table of ["_sr_translations", "_sr_app_notes"]) await run(`DELETE FROM ${table} WHERE model = ? AND record_id = ?`, [model.name, String(id)]);
 }
 
-function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, given: string | number, record: Data | null, previous: Data | null) {
+async function finalize(ctx: RequestContext, model: ModelDef, event: DataEvent, given: string | number, record: Data | null, previous: Data | null) {
   // From an address it is text, also when the id is a number.
   const id = (record ?? previous)?.[model.primaryKey] ?? given;
-  cache.invalidateTable(model.table, event === "delete" && !model.softDelete);
+  await cache.invalidateTable(model.table, event === "delete" && !model.softDelete);
   try {
-    if (event === "delete" && !model.softDelete) unindexRecord(model, id);
-    else indexRecord(model, id);
+    if (event === "delete" && !model.softDelete) await unindexRecord(model, id);
+    else await indexRecord(model, id);
   } catch (error) {
     console.warn(`[stingray] search index ${model.name}:`, (error as Error).message);
   }
-  publish({ model: model.name, event, id, record, previous, at: now(), by: authorOf(ctx) });
+  await publish({ model: model.name, event, id, record, previous, at: now(), by: authorOf(ctx) });
   const hook = event === "create" ? "afterCreate" : event === "delete" ? "afterDelete" : "afterUpdate";
   runAfter(hook, { model, ctx, id, result: record, previous });
 }
 
 function translateSqlError(error: unknown): never {
-  const msg = (error as Error).message ?? String(error);
-  if (/UNIQUE constraint failed/i.test(msg)) throw new HttpError(409, msg.replace(/^.*UNIQUE/, "UNIQUE"));
-  if (/FOREIGN KEY constraint failed/i.test(msg)) throw new HttpError(409, "Foreign key constraint failed: referenced record missing or still in use");
-  if (/NOT NULL constraint failed/i.test(msg)) throw new HttpError(400, msg.replace(/^.*NOT NULL/, "NOT NULL"));
-  if (/CHECK constraint failed/i.test(msg)) throw new HttpError(400, msg.replace(/^.*CHECK/, "CHECK"));
-  throw error;
+  const refused = database.violation(error);
+  if (!refused) throw error;
+  if (refused.kind === "foreignKey") throw new HttpError(409, "Foreign key constraint failed: referenced record missing or still in use");
+  throw new HttpError(refused.kind === "unique" ? 409 : 400, refused.message);
 }
 
 /* ----------------------------------------------------------------- operations */
@@ -350,27 +350,46 @@ interface CreatePlan {
   prepared: Prepared;
 }
 
+/** A singleton has one record. Asked again while writing: another request may have made it since. */
+async function assertFree(model: ModelDef) {
+  if (model.singleton && (await getOne(`SELECT 1 FROM ${q(model.table)}${model.softDelete ? ` WHERE "deleted_at" IS NULL` : ""} LIMIT 1`)))
+    throw new HttpError(409, `${model.name} is a singleton and already has its record: update it instead`);
+}
+
 async function planCreate(ctx: RequestContext, model: ModelDef, input: Data): Promise<CreatePlan> {
   const grant = authorize(ctx, model.name, "create");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "Body must be an object");
-  if (model.singleton && get(`SELECT 1 FROM ${q(model.table)}${model.softDelete ? ` WHERE "deleted_at" IS NULL` : ""} LIMIT 1`))
-    throw new HttpError(409, `${model.name} is a singleton and already has its record: update it instead`);
+  await assertFree(model);
   const ev = await runBefore("beforeCreate", { model, ctx, data: { ...input } });
-  return { model, prepared: prepareData(model, ev.data ?? {}, grant, "create", ctx) };
+  return { model, prepared: await prepareData(model, ev.data ?? {}, grant, "create", ctx) };
 }
 
-function applyCreate(ctx: RequestContext, plan: CreatePlan) {
+/** An INSERT or an UPDATE of one record that gives the record back as written, where `database.sql.returning` can. */
+async function writeRow(model: ModelDef, sql: string, values: unknown[]) {
+  const row = await getOne(`${sql}${database.sql.returning}`, values);
+  if (!row) throw new HttpError(404, `${model.name} not found`);
+  return decodeRow(model, { ...row });
+}
+
+async function applyCreate(ctx: RequestContext, plan: CreatePlan) {
   const { model, prepared } = plan;
   const cols = Object.keys(prepared.columns);
+  if (model.singleton) {
+    await database.lock(`singleton:${model.name}`);
+    await assertFree(model);
+  }
   try {
-    const res = cols.length
-      ? run(`INSERT INTO ${q(model.table)} (${cols.map(q).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => prepared.columns[c]))
-      : run(`INSERT INTO ${q(model.table)} DEFAULT VALUES`);
-    const id = model.primaryKeyType === "TEXT" ? prepared.columns[model.primaryKey] : Number(res.lastInsertRowid);
-    writeLinks(model, id, prepared.links);
-    storeTranslations(model, id, prepared.translations);
-    const record = rawRecord(model, id);
-    saveRevision(model, id, "create", record, ctx);
+    const sql = `INSERT INTO ${q(model.table)} ${cols.length ? `(${cols.map(q).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})` : "DEFAULT VALUES"}`;
+    const values = cols.map((c) => prepared.columns[c]);
+    let id = prepared.columns[model.primaryKey];
+    const written = database.sql.returning ? await writeRow(model, sql, values) : null;
+    if (written) id = written[model.primaryKey];
+    else if (model.primaryKeyType === "TEXT") await run(sql, values);
+    else id = await insert(sql, values, model.primaryKey);
+    await writeLinks(model, id, prepared.links);
+    await storeTranslations(model, id, prepared.translations);
+    const record = written ?? (await rawRecord(model, id));
+    await saveRevision(model, id, "create", record, ctx);
     return { id, record };
   } catch (error) {
     translateSqlError(error);
@@ -380,8 +399,8 @@ function applyCreate(ctx: RequestContext, plan: CreatePlan) {
 export async function createRecord(ctx: RequestContext, modelName: string, input: Data) {
   const model = getModel(modelName);
   const plan = await planCreate(ctx, model, input);
-  const { id, record } = tx(() => applyCreate(ctx, plan));
-  finalize(ctx, model, "create", id, record, null);
+  const { id, record } = await transaction(() => applyCreate(ctx, plan));
+  await finalize(ctx, model, "create", id, record, null);
   return redact(ctx, model, structuredClone(record));
 }
 
@@ -394,23 +413,28 @@ interface UpdatePlan {
 
 async function planUpdate(ctx: RequestContext, model: ModelDef, id: string | number, input: Data): Promise<UpdatePlan> {
   const grant = authorize(ctx, model.name, "update");
-  const previous = rawRecord(model, id);
+  const previous = await rawRecord(model, id);
   if (!previous || (model.softDelete && previous.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
-  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
-  assertNotLocked(ctx, model.name, id);
+  if (!await matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  await assertNotLocked(ctx, model.name, id);
   const ev = await runBefore("beforeUpdate", { model, ctx, id, data: { ...input }, previous });
-  return { model, id, previous, prepared: prepareData(model, ev.data ?? {}, grant, "update", ctx, previous) };
+  return { model, id, previous, prepared: await prepareData(model, ev.data ?? {}, grant, "update", ctx, previous) };
 }
 
-function applyUpdate(ctx: RequestContext, plan: UpdatePlan) {
+async function applyUpdate(ctx: RequestContext, plan: UpdatePlan) {
   const { model, id, prepared, previous } = plan;
   const cols = Object.keys(prepared.columns);
   try {
-    saveRevision(model, id, "update", previous, ctx);
-    if (cols.length) run(`UPDATE ${q(model.table)} SET ${cols.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...cols.map((c) => prepared.columns[c]), id]);
-    writeLinks(model, id, prepared.links);
-    storeTranslations(model, id, prepared.translations);
-    return rawRecord(model, id);
+    const sql = `UPDATE ${q(model.table)} SET ${cols.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`;
+    const values = [...cols.map((c) => prepared.columns[c]), id];
+    // First of all the row is held, so that two updates of a record follow each other: the UPDATE itself does it.
+    const written = cols.length && database.sql.returning ? await writeRow(model, sql, values) : null;
+    if (!written && database.sql.lockRow && !(await rawRecord(model, id, true))) throw new HttpError(404, `${model.name} ${id} not found`);
+    await saveRevision(model, id, "update", previous, ctx);
+    if (cols.length && !written) await run(sql, values);
+    await writeLinks(model, id, prepared.links);
+    await storeTranslations(model, id, prepared.translations);
+    return written ?? (await rawRecord(model, id));
   } catch (error) {
     translateSqlError(error);
   }
@@ -419,8 +443,8 @@ function applyUpdate(ctx: RequestContext, plan: UpdatePlan) {
 export async function updateRecord(ctx: RequestContext, modelName: string, id: string | number, input: Data) {
   const model = getModel(modelName);
   const plan = await planUpdate(ctx, model, id, input);
-  const record = tx(() => applyUpdate(ctx, plan));
-  finalize(ctx, model, "update", id, record, plan.previous);
+  const record = await transaction(() => applyUpdate(ctx, plan));
+  await finalize(ctx, model, "update", id, record, plan.previous);
   return redact(ctx, model, structuredClone(record));
 }
 
@@ -432,22 +456,22 @@ interface DeletePlan {
 
 async function planDelete(ctx: RequestContext, model: ModelDef, id: string | number): Promise<DeletePlan> {
   const grant = authorize(ctx, model.name, "delete");
-  const previous = rawRecord(model, id);
+  const previous = await rawRecord(model, id);
   if (!previous || (model.softDelete && previous.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
-  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
-  assertNotLocked(ctx, model.name, id);
+  if (!await matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  await assertNotLocked(ctx, model.name, id);
   await runBefore("beforeDelete", { model, ctx, id, previous });
   return { model, id, previous };
 }
 
-function applyDelete(ctx: RequestContext, plan: DeletePlan) {
+async function applyDelete(ctx: RequestContext, plan: DeletePlan) {
   const { model, id, previous } = plan;
   try {
-    saveRevision(model, id, model.softDelete ? "trash" : "delete", previous, ctx);
-    if (model.softDelete) run(`UPDATE ${q(model.table)} SET "deleted_at" = ? WHERE ${q(model.primaryKey)} = ?`, [now(), id]);
+    await saveRevision(model, id, model.softDelete ? "trash" : "delete", previous, ctx);
+    if (model.softDelete) await run(`UPDATE ${q(model.table)} SET "deleted_at" = ? WHERE ${q(model.primaryKey)} = ?`, [now(), id]);
     else {
-      run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
-      forgetRecord(model, id);
+      await run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
+      await forgetRecord(model, id);
     }
   } catch (error) {
     translateSqlError(error);
@@ -457,8 +481,8 @@ function applyDelete(ctx: RequestContext, plan: DeletePlan) {
 export async function deleteRecord(ctx: RequestContext, modelName: string, id: string | number) {
   const model = getModel(modelName);
   const plan = await planDelete(ctx, model, id);
-  tx(() => applyDelete(ctx, plan));
-  finalize(ctx, model, "delete", id, null, plan.previous);
+  await transaction(() => applyDelete(ctx, plan));
+  await finalize(ctx, model, "delete", id, null, plan.previous);
   return { [model.primaryKey]: id, deleted: true, soft: model.softDelete };
 }
 
@@ -472,12 +496,19 @@ function checkPasswords(model: ModelDef, items: (Data | undefined)[]) {
   if (names.length && items.filter((d) => names.some((n) => d?.[n])).length > BULK_PASSWORDS) throw new HttpError(400, `At most ${BULK_PASSWORDS} records with a password per call`);
 }
 
-function resolveIds(ctx: RequestContext, model: ModelDef, op: "update" | "delete", body: { ids?: (string | number)[]; where?: Where }) {
+/** One after the other: inside a transaction there is one connection. */
+async function inOrder<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (const item of items) out.push(await work(item));
+  return out;
+}
+
+async function resolveIds(ctx: RequestContext, model: ModelDef, op: "update" | "delete", body: { ids?: (string | number)[]; where?: Where }) {
   if (body.ids) return body.ids;
   if (!body.where) throw new HttpError(400, "Provide ids or where");
   const grant = authorize(ctx, model.name, op);
-  const { sql, params } = compileForBulk(ctx, model, body.where, grant.filter);
-  return all(`SELECT t0.${q(model.primaryKey)} AS id FROM ${q(model.table)} t0 WHERE ${sql} LIMIT ${BULK_MAX + 1}`, params).map((r) => r.id);
+  const { sql, params } = await compileForBulk(ctx, model, body.where, grant.filter);
+  return (await getAll(`SELECT t0.${q(model.primaryKey)} AS id FROM ${q(model.table)} t0 WHERE ${sql} LIMIT ${BULK_MAX + 1}`, params)).map((r) => r.id);
 }
 
 export async function bulkCreate(ctx: RequestContext, modelName: string, items: Data[]) {
@@ -494,91 +525,91 @@ export async function bulkCreate(ctx: RequestContext, modelName: string, items: 
       throw error;
     }
   }
-  const results = tx(() => plans.map((p) => applyCreate(ctx, p)));
-  for (const r of results) finalize(ctx, model, "create", r.id, r.record, null);
+  const results = await transaction(() => inOrder(plans, (p) => applyCreate(ctx, p)));
+  for (const r of results) await finalize(ctx, model, "create", r.id, r.record, null);
   return results.map((r) => redact(ctx, model, structuredClone(r.record)));
 }
 
 export async function bulkUpdate(ctx: RequestContext, modelName: string, body: { ids?: (string | number)[]; where?: Where; data?: Data; items?: { id: string | number; data: Data }[] }) {
   const model = getModel(modelName);
-  const pairs = body.items ?? resolveIds(ctx, model, "update", body).map((id) => ({ id, data: body.data ?? {} }));
+  const pairs = body.items ?? (await resolveIds(ctx, model, "update", body)).map((id) => ({ id, data: body.data ?? {} }));
   if (pairs.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} records per call`);
   checkPasswords(model, pairs.map((p) => p.data));
   const plans: UpdatePlan[] = [];
   for (const p of pairs) plans.push(await planUpdate(ctx, model, p.id, p.data));
-  const records = tx(() => plans.map((p) => applyUpdate(ctx, p)));
-  plans.forEach((p, i) => finalize(ctx, model, "update", p.id, records[i], p.previous));
+  const records = await transaction(() => inOrder(plans, (p) => applyUpdate(ctx, p)));
+  for (const [i, p] of plans.entries()) await finalize(ctx, model, "update", p.id, records[i], p.previous);
   return records.map((r) => redact(ctx, model, structuredClone(r)));
 }
 
 export async function bulkDelete(ctx: RequestContext, modelName: string, body: { ids?: (string | number)[]; where?: Where }) {
   const model = getModel(modelName);
-  const ids = resolveIds(ctx, model, "delete", body);
+  const ids = await resolveIds(ctx, model, "delete", body);
   if (ids.length > BULK_MAX) throw new HttpError(400, `At most ${BULK_MAX} records per call`);
   const plans: DeletePlan[] = [];
   for (const id of ids) plans.push(await planDelete(ctx, model, id));
-  tx(() => plans.forEach((p) => applyDelete(ctx, p)));
-  for (const p of plans) finalize(ctx, model, "delete", p.id, null, p.previous);
+  await transaction(() => inOrder(plans, (p) => applyDelete(ctx, p)));
+  for (const p of plans) await finalize(ctx, model, "delete", p.id, null, p.previous);
   return { deleted: ids.length, ids };
 }
 
 /* ----------------------------------------------------------------- trash & revisions (panel) */
 
-export function restoreRecord(ctx: RequestContext, modelName: string, id: string | number) {
+export async function restoreRecord(ctx: RequestContext, modelName: string, id: string | number) {
   const model = getModel(modelName);
   authorizeWhole(ctx, model.name, "update");
   if (!model.softDelete) throw new HttpError(400, "Model has no soft delete");
-  run(`UPDATE ${q(model.table)} SET "deleted_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
-  const record = rawRecord(model, id);
-  saveRevision(model, id, "restore", record, ctx);
-  finalize(ctx, model, "update", id, record, null);
+  await run(`UPDATE ${q(model.table)} SET "deleted_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
+  const record = await rawRecord(model, id);
+  await saveRevision(model, id, "restore", record, ctx);
+  await finalize(ctx, model, "update", id, record, null);
   return record;
 }
 
-export function purgeRecord(ctx: RequestContext, modelName: string, id: string | number) {
+export async function purgeRecord(ctx: RequestContext, modelName: string, id: string | number) {
   const model = getModel(modelName);
   authorizeWhole(ctx, model.name, "delete");
-  const previous = rawRecord(model, id);
+  const previous = await rawRecord(model, id);
   if (!previous) throw new HttpError(404, "Not found");
   try {
-    run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
+    await run(`DELETE FROM ${q(model.table)} WHERE ${q(model.primaryKey)} = ?`, [id]);
   } catch (error) {
     translateSqlError(error);
   }
-  forgetRecord(model, id);
-  saveRevision(model, id, "purge", previous, ctx);
-  cache.invalidateTable(model.table, true);
-  unindexRecord(model, id);
+  await forgetRecord(model, id);
+  await saveRevision(model, id, "purge", previous, ctx);
+  await cache.invalidateTable(model.table, true);
+  await unindexRecord(model, id);
   return { purged: true };
 }
 
-export function listRevisions(modelName: string, id: string | number) {
-  return all(`SELECT * FROM _sr_revisions WHERE model = ? AND record_id = ? ORDER BY id DESC LIMIT 200`, [modelName, String(id)]).map((r) => ({
+export async function listRevisions(modelName: string, id: string | number) {
+  return (await getAll(`SELECT * FROM _sr_revisions WHERE model = ? AND record_id = ? ORDER BY id DESC LIMIT 200`, [modelName, String(id)])).map((r) => ({
     ...r,
     snapshot: r.snapshot ? JSON.parse(r.snapshot) : null,
   }));
 }
 
 /** Restores the record to a snapshot (re-creating it when it was hard-deleted). */
-export function rollbackRevision(ctx: RequestContext, revisionId: number) {
-  const rev = get(`SELECT * FROM _sr_revisions WHERE id = ?`, [revisionId]);
+export async function rollbackRevision(ctx: RequestContext, revisionId: number) {
+  const rev = await getOne(`SELECT * FROM _sr_revisions WHERE id = ?`, [revisionId]);
   if (!rev?.snapshot) throw new HttpError(404, "Revision has no snapshot");
   const model = getModel(rev.model);
   authorizeWhole(ctx, model.name, "update");
   const snapshot = JSON.parse(rev.snapshot) as Data;
-  const current = rawRecord(model, rev.record_id);
+  const current = await rawRecord(model, rev.record_id);
   const cols = Object.keys(snapshot).filter((c) => c !== model.primaryKey && !model.fields.find((f) => f.name === c && f.type === "virtual"));
-  const live = new Set(all(`PRAGMA table_info(${q(model.table)})`).map((c) => c.name));
+  const live = new Set((await database.columns(model.table)).map((c) => c.name));
   const usable = cols.filter((c) => live.has(c));
   const values = usable.map((c) => (c === "updated_at" ? now() : snapshot[c]));
-  tx(() => {
-    if (current) saveRevision(model, rev.record_id, "update", current, ctx);
-    if (current) run(`UPDATE ${q(model.table)} SET ${usable.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...values, rev.record_id]);
-    else run(`INSERT INTO ${q(model.table)} (${[model.primaryKey, ...usable].map(q).join(", ")}) VALUES (${[model.primaryKey, ...usable].map(() => "?").join(", ")})`, [snapshot[model.primaryKey], ...values]);
-    saveRevision(model, rev.record_id, "rollback", rawRecord(model, rev.record_id), ctx);
+  await transaction(async () => {
+    if (current) await saveRevision(model, rev.record_id, "update", current, ctx);
+    if (current) await run(`UPDATE ${q(model.table)} SET ${usable.map((c) => `${q(c)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...values, rev.record_id]);
+    else await run(`INSERT INTO ${q(model.table)} (${[model.primaryKey, ...usable].map(q).join(", ")}) VALUES (${[model.primaryKey, ...usable].map(() => "?").join(", ")})`, [snapshot[model.primaryKey], ...values]);
+    await saveRevision(model, rev.record_id, "rollback", await rawRecord(model, rev.record_id), ctx);
   });
-  const record = rawRecord(model, rev.record_id);
-  finalize(ctx, model, current ? "update" : "create", rev.record_id, record, current);
+  const record = await rawRecord(model, rev.record_id);
+  await finalize(ctx, model, current ? "update" : "create", rev.record_id, record, current);
   return record;
 }
 
@@ -591,22 +622,34 @@ function draftModel(modelName: string) {
 }
 
 /** Reads the record for a publishing operation, with the same permission, RLS and lock checks as an update. */
-function editable(ctx: RequestContext, model: ModelDef, id: string | number) {
+async function editable(ctx: RequestContext, model: ModelDef, id: string | number) {
   const grant = authorize(ctx, model.name, "update");
-  const row = rawRecord(model, id);
+  const row = await rawRecord(model, id, true);
   if (!row || (model.softDelete && row.deleted_at)) throw new HttpError(404, `${model.name} ${id} not found`);
-  if (!matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
-  assertNotLocked(ctx, model.name, id);
+  if (!await matchesFilter(ctx, model, id, grant.filter)) throw new HttpError(404, `${model.name} ${id} not found`);
+  await assertNotLocked(ctx, model.name, id);
   return row;
 }
 
-function setColumns(model: ModelDef, id: string | number, cols: Data) {
+/** Reads a record, changes it with `work` and keeps the revision, all in one: nobody else writes it in between. */
+async function change(ctx: RequestContext, model: ModelDef, id: string | number, event: DataEvent, work: (current: Data) => Promise<string | null>) {
+  const { current, record } = await transaction(async () => {
+    const current = await editable(ctx, model, id);
+    const action = await work(current);
+    if (action) await saveRevision(model, id, action, current, ctx);
+    return { current, record: await rawRecord(model, id) };
+  });
+  await finalize(ctx, model, event, id, record, current);
+  return redact(ctx, model, structuredClone(record));
+}
+
+async function setColumns(model: ModelDef, id: string | number, cols: Data) {
   const keys = Object.keys(cols);
   if (model.timestamps) {
     keys.push("updated_at");
     cols.updated_at = now();
   }
-  run(`UPDATE ${q(model.table)} SET ${keys.map((k) => `${q(k)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...keys.map((k) => cols[k]), id]);
+  await run(`UPDATE ${q(model.table)} SET ${keys.map((k) => `${q(k)} = ?`).join(", ")} WHERE ${q(model.primaryKey)} = ?`, [...keys.map((k) => cols[k]), id]);
 }
 
 /**
@@ -617,141 +660,129 @@ function setColumns(model: ModelDef, id: string | number, cols: Data) {
  */
 export async function saveDraft(ctx: RequestContext, modelName: string, id: string | number, input: Data) {
   const model = draftModel(modelName);
-  const current = editable(ctx, model, id);
-  if (current._status !== "published" && !current._draft) {
+  const found = await transaction(() => editable(ctx, model, id));
+  if (found._status !== "published" && !found._draft) {
     const { _status, ...rest } = input ?? {};
     return updateRecord(ctx, modelName, id, rest);
   }
   const plan = await planUpdate(ctx, model, id, input ?? {});
   const { updated_at, _status, _published_at, _publish_at, ...cols } = plan.prepared.columns;
-  const previousDraft = (current._draft ?? {}) as Data;
-  const draft: Data = { ...previousDraft, ...cols, __links: { ...(previousDraft.__links ?? {}), ...plan.prepared.links } };
-  const translations = mergeTranslations(previousDraft.__translations, plan.prepared.translations);
-  if (Object.keys(translations).length) draft.__translations = translations;
-  const record = tx(() => {
-    saveRevision(model, id, "draft", current, ctx);
-    setColumns(model, id, { _draft: draft });
-    return rawRecord(model, id);
+  return change(ctx, model, id, "update", async (current) => {
+    const previousDraft = (current._draft ?? {}) as Data;
+    const draft: Data = { ...previousDraft, ...cols, __links: { ...(previousDraft.__links ?? {}), ...plan.prepared.links } };
+    const translations = mergeTranslations(previousDraft.__translations, plan.prepared.translations);
+    if (Object.keys(translations).length) draft.__translations = translations;
+    await setColumns(model, id, { _draft: draft });
+    return "draft";
   });
-  finalize(ctx, model, "update", id, record, current);
-  return redact(ctx, model, structuredClone(record));
 }
 
-export function discardDraft(ctx: RequestContext, modelName: string, id: string | number) {
+export async function discardDraft(ctx: RequestContext, modelName: string, id: string | number) {
   const model = draftModel(modelName);
-  const current = editable(ctx, model, id);
-  setColumns(model, id, { _draft: null });
-  const record = rawRecord(model, id);
-  saveRevision(model, id, "discard_draft", current, ctx);
-  finalize(ctx, model, "update", id, record, current);
-  return redact(ctx, model, structuredClone(record));
+  return change(ctx, model, id, "update", async () => {
+    await setColumns(model, id, { _draft: null });
+    return "discard_draft";
+  });
 }
 
 /** Publishes now (pending draft changes go live), or schedules it when `at` is in the future. */
-export function publishRecord(ctx: RequestContext, modelName: string, id: string | number, opts: { at?: string | null } = {}) {
+export async function publishRecord(ctx: RequestContext, modelName: string, id: string | number, opts: { at?: string | null; due?: boolean } = {}) {
   const model = draftModel(modelName);
   if (!canPublish(ctx, model)) throw new HttpError(403, "Your role cannot publish: submit for review instead");
-  const current = editable(ctx, model, id);
   if (opts.at) {
     const at = new Date(opts.at);
-    if (Number.isNaN(at.getTime())) throw new HttpError(400, "at must be a date-time");
-    if (at.getTime() > Date.now()) {
-      setColumns(model, id, { _publish_at: at.toISOString() });
-      saveRevision(model, id, "schedule", current, ctx);
-      const record = rawRecord(model, id);
-      finalize(ctx, model, "update", id, record, current);
-      return redact(ctx, model, structuredClone(record));
+    if (Number.isNaN(at.getTime())) {
+      await transaction(() => editable(ctx, model, id));
+      throw new HttpError(400, "at must be a date-time");
     }
+    if (at.getTime() > Date.now())
+      return change(ctx, model, id, "update", async () => {
+        await setColumns(model, id, { _publish_at: at.toISOString() });
+        return "schedule";
+      });
   }
-  const { __links, __translations, ...draftCols } = (current._draft ?? {}) as Data;
-  // The schema may have changed since the draft was saved: fields no longer translatable are left out.
-  const translatable = new Set(model.i18n.enabled ? model.fields.filter((f) => f.translatable).map((f) => f.name) : []);
-  const translations = Object.fromEntries(
-    Object.entries((__translations ?? {}) as Prepared["translations"])
-      .map(([locale, values]) => [locale, Object.fromEntries(Object.entries(values).filter(([k]) => translatable.has(k)))] as const)
-      .filter(([, values]) => Object.keys(values).length),
-  );
-  const live = new Set(all(`PRAGMA table_info(${q(model.table)})`).map((c) => c.name));
-  const cols: Data = Object.fromEntries(Object.entries(draftCols).filter(([k]) => live.has(k) && k !== model.primaryKey));
-  const record = tx(() => {
-    saveRevision(model, id, "publish", current, ctx);
+  const live = new Set((await database.columns(model.table)).map((c) => c.name));
+  return change(ctx, model, id, "publish", async (current) => {
+    // Another server, or somebody in the panel, was faster than the timer.
+    if (opts.due && !(current._publish_at && current._publish_at <= now())) throw new HttpError(409, "Already published");
+    const { __links, __translations, ...draftCols } = (current._draft ?? {}) as Data;
+    // The schema may have changed since the draft was saved: fields no longer translatable are left out.
+    const translatable = new Set(model.i18n.enabled ? model.fields.filter((f) => f.translatable).map((f) => f.name) : []);
+    const translations = Object.fromEntries(
+      Object.entries((__translations ?? {}) as Prepared["translations"])
+        .map(([locale, values]) => [locale, Object.fromEntries(Object.entries(values).filter(([k]) => translatable.has(k)))] as const)
+        .filter(([, values]) => Object.keys(values).length),
+    );
+    const cols: Data = Object.fromEntries(Object.entries(draftCols).filter(([k]) => live.has(k) && k !== model.primaryKey));
     try {
-      setColumns(model, id, { ...cols, _status: "published", _published_at: now(), _publish_at: null, _draft: null });
+      await setColumns(model, id, { ...cols, _status: "published", _published_at: now(), _publish_at: null, _draft: null });
     } catch (error) {
       translateSqlError(error);
     }
-    writeLinks(model, id, __links ?? {});
-    storeTranslations(model, id, translations);
-    return rawRecord(model, id);
+    await writeLinks(model, id, __links ?? {});
+    await storeTranslations(model, id, translations);
+    return "publish";
   });
-  finalize(ctx, model, "publish", id, record, current);
-  return redact(ctx, model, structuredClone(record));
 }
 
-export function unpublishRecord(ctx: RequestContext, modelName: string, id: string | number) {
+export async function unpublishRecord(ctx: RequestContext, modelName: string, id: string | number) {
   const model = draftModel(modelName);
   if (!canPublish(ctx, model)) throw new HttpError(403, "Your role cannot unpublish");
-  const current = editable(ctx, model, id);
-  setColumns(model, id, { _status: "draft", _publish_at: null });
-  saveRevision(model, id, "unpublish", current, ctx);
-  const record = rawRecord(model, id);
-  finalize(ctx, model, "unpublish", id, record, current);
-  return redact(ctx, model, structuredClone(record));
+  return change(ctx, model, id, "unpublish", async () => {
+    await setColumns(model, id, { _status: "draft", _publish_at: null });
+    return "unpublish";
+  });
 }
 
-export function cancelSchedule(ctx: RequestContext, modelName: string, id: string | number) {
+export async function cancelSchedule(ctx: RequestContext, modelName: string, id: string | number) {
   const model = draftModel(modelName);
-  const current = editable(ctx, model, id);
-  setColumns(model, id, { _publish_at: null });
-  const record = rawRecord(model, id);
-  finalize(ctx, model, "update", id, record, current);
-  return redact(ctx, model, structuredClone(record));
+  return change(ctx, model, id, "update", async () => {
+    await setColumns(model, id, { _publish_at: null });
+    return null;
+  });
 }
 
 /** Review workflow: a draft goes to review, an approver publishes it or sends it back with a note. */
-export function submitForReview(ctx: RequestContext, modelName: string, id: string | number, note?: string) {
+export async function submitForReview(ctx: RequestContext, modelName: string, id: string | number, note?: string) {
   const model = draftModel(modelName);
-  const current = editable(ctx, model, id);
-  if (current._status === "in_review") throw new HttpError(409, "Already in review");
-  if (current._status === "published" && !current._draft) throw new HttpError(409, "Nothing to review: the record is published with no pending changes");
-  if (current._status !== "published") setColumns(model, id, { _status: "in_review" });
-  else setColumns(model, id, { _draft: { ...current._draft, __review: true } });
-  if (note?.trim()) addComment(ctx, model.name, id, note, "review");
-  saveRevision(model, id, "submit", current, ctx);
-  const record = rawRecord(model, id);
-  finalize(ctx, model, "update", id, record, current);
-  return redact(ctx, model, structuredClone(record));
+  return change(ctx, model, id, "update", async (current) => {
+    if (current._status === "in_review") throw new HttpError(409, "Already in review");
+    if (current._status === "published" && !current._draft) throw new HttpError(409, "Nothing to review: the record is published with no pending changes");
+    if (current._status !== "published") await setColumns(model, id, { _status: "in_review" });
+    else await setColumns(model, id, { _draft: { ...current._draft, __review: true } });
+    if (note?.trim()) await addComment(ctx, model.name, id, note, "review");
+    return "submit";
+  });
 }
 
-export function requestChanges(ctx: RequestContext, modelName: string, id: string | number, comment: string) {
+export async function requestChanges(ctx: RequestContext, modelName: string, id: string | number, comment: string) {
   const model = draftModel(modelName);
   if (!canPublish(ctx, model)) throw new HttpError(403, "Only approvers can request changes");
-  const current = editable(ctx, model, id);
-  if (!String(comment ?? "").trim()) throw new HttpError(400, "Say what needs to change");
-  if (current._status === "in_review") setColumns(model, id, { _status: "draft" });
-  else if (current._draft?.__review) {
-    const { __review, ...draft } = current._draft;
-    setColumns(model, id, { _draft: draft });
-  } else throw new HttpError(409, "The record is not in review");
-  addComment(ctx, model.name, id, comment, "review");
-  saveRevision(model, id, "changes_requested", current, ctx);
-  const record = rawRecord(model, id);
-  finalize(ctx, model, "update", id, record, current);
-  return redact(ctx, model, structuredClone(record));
+  return change(ctx, model, id, "update", async (current) => {
+    if (!String(comment ?? "").trim()) throw new HttpError(400, "Say what needs to change");
+    if (current._status === "in_review") await setColumns(model, id, { _status: "draft" });
+    else if (current._draft?.__review) {
+      const { __review, ...draft } = current._draft;
+      await setColumns(model, id, { _draft: draft });
+    } else throw new HttpError(409, "The record is not in review");
+    await addComment(ctx, model.name, id, comment, "review");
+    return "changes_requested";
+  });
 }
 
 /** Publishes every record whose scheduled time has come. Run by a timer. */
-export function runScheduledPublishing() {
+export async function runScheduledPublishing() {
   let published = 0;
   for (const model of listModels().filter((m) => m.drafts)) {
-    const due = all(`SELECT ${q(model.primaryKey)} AS id FROM ${q(model.table)} WHERE "_publish_at" IS NOT NULL AND "_publish_at" <= ? LIMIT 200`, [now()]);
+    const due = await getAll(`SELECT ${q(model.primaryKey)} AS id FROM ${q(model.table)} WHERE "_publish_at" IS NOT NULL AND "_publish_at" <= ? LIMIT 200`, [now()]);
     for (const { id } of due) {
       try {
-        publishRecord(SYSTEM_CTX, model.name, id);
+        await publishRecord(SYSTEM_CTX, model.name, id, { due: true });
         published++;
       } catch (error) {
+        if ((error as Error).message === "Already published") continue;
         console.error(`[stingray] scheduled publish ${model.name} #${id}:`, (error as Error).message);
-        run(`UPDATE ${q(model.table)} SET "_publish_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
+        await run(`UPDATE ${q(model.table)} SET "_publish_at" = NULL WHERE ${q(model.primaryKey)} = ?`, [id]);
       }
     }
   }
@@ -760,16 +791,16 @@ export function runScheduledPublishing() {
 
 /* ----------------------------------------------------------------- singletons */
 
-export function singletonId(model: ModelDef) {
-  return get<{ id: any }>(`SELECT ${q(model.primaryKey)} AS id FROM ${q(model.table)}${model.softDelete ? ` WHERE "deleted_at" IS NULL` : ""} ORDER BY ${q(model.primaryKey)} LIMIT 1`)?.id ?? null;
+export async function singletonId(model: ModelDef) {
+  return (await getOne<{ id: any }>(`SELECT ${q(model.primaryKey)} AS id FROM ${q(model.table)}${model.softDelete ? ` WHERE "deleted_at" IS NULL` : ""} ORDER BY ${q(model.primaryKey)} LIMIT 1`))?.id ?? null;
 }
 
 /** Creates the singleton's record the first time, updates it afterwards. */
 export async function upsertSingleton(ctx: RequestContext, modelName: string, input: Data) {
   const model = getModel(modelName);
   if (!model.singleton) throw new HttpError(400, `${model.name} is not a singleton`);
-  const id = singletonId(model);
-  return id === null ? createRecord(ctx, modelName, input) : updateRecord(ctx, modelName, id, input);
+  const id = await singletonId(model);
+  return id === null ? await createRecord(ctx, modelName, input) : await updateRecord(ctx, modelName, id, input);
 }
 
 export { decodeRow };

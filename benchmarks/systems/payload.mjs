@@ -8,25 +8,25 @@ export const name = "Payload";
 export const pkg = "payload";
 export const manifest = {
   name: "bench-payload", private: true, type: "module",
-  dependencies: { payload: "3.97.0", "@payloadcms/next": "3.97.0", "@payloadcms/db-sqlite": "3.97.0", next: "16.5.3", react: "^19.2.0", "react-dom": "^19.2.0", graphql: "^16.8.1" },
+  dependencies: { payload: "3.97.0", "@payloadcms/next": "3.97.0", "@payloadcms/db-sqlite": "3.97.0", "@payloadcms/db-postgres": "3.97.0", next: "16.5.3", react: "^19.2.0", "react-dom": "^19.2.0", graphql: "^16.8.1" },
   devDependencies: { typescript: "^5.9.0", "@types/node": "^22", "@types/react": "^19", "@types/react-dom": "^19" },
 };
 export const install = ["npm", "install", "--no-audit", "--no-fund"];
-export const env = (port) => ({ PORT: port, HOSTNAME: "127.0.0.1", NEXT_TELEMETRY_DISABLED: "1", PAYLOAD_TELEMETRY_DISABLED: "true", PAYLOAD_SECRET: "bench-secret-0123456789abcdef0123456789" });
+export const env = (port, postgres) => ({ ...(postgres && { DATABASE_URL: postgres }), PORT: port, HOSTNAME: "127.0.0.1", NEXT_TELEMETRY_DISABLED: "1", PAYLOAD_TELEMETRY_DISABLED: "true", PAYLOAD_SECRET: "bench-secret-0123456789abcdef0123456789" });
 export const start = ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1"];
 export const health = "/api/posts?limit=1";
 export const dbFile = (dir) => join(dir, "data.db");
 export const headers = () => ({ authorization: `users API-Key ${KEY}` });
 
-export async function prepare(dir, { exec }) {
+export async function prepare(dir, { exec, postgres }) {
   for (const end of ["", "-wal", "-shm", "-journal"]) rmSync(dbFile(dir) + end, { force: true });
   write(join(dir, "payload.config.js"), `import { buildConfig } from "payload";
-import { sqliteAdapter } from "@payloadcms/db-sqlite";
+${postgres ? `import { postgresAdapter } from "@payloadcms/db-postgres"` : `import { sqliteAdapter } from "@payloadcms/db-sqlite"`};
 const text = (name) => ({ name, type: "text" });
 export default buildConfig({
   secret: process.env.PAYLOAD_SECRET,
   telemetry: false,
-  db: sqliteAdapter({ client: { url: "file:./data.db" } }),
+  db: ${postgres ? "postgresAdapter({ pool: { connectionString: process.env.DATABASE_URL } })" : `sqliteAdapter({ client: { url: "file:./data.db" } })`},
   admin: { user: "users" },
   collections: [
     { slug: "users", auth: { useAPIKey: true }, fields: [] },
@@ -53,8 +53,8 @@ export const POST = REST_POST(config);
 export const PATCH = REST_PATCH(config);
 export const DELETE = REST_DELETE(config);
 `);
-  await exec(["setup.js"], dir, { ...env(3000), NODE_ENV: "development" });
-  await exec(["node_modules/next/dist/bin/next", "build"], dir, { ...env(3000), NODE_ENV: "production" });
+  await exec(["setup.js"], dir, { ...env(3000, postgres), NODE_ENV: "development" });
+  await exec(["node_modules/next/dist/bin/next", "build"], dir, { ...env(3000, postgres), NODE_ENV: "production" });
 }
 
 export function seed(db, { authors, tags, posts, links }) {

@@ -41,15 +41,15 @@ export function previewUrl(model: ModelDef, record: Record<string, any>, token: 
 }
 
 /** The record as it will look once published: live values with the pending draft on top. */
-export function previewRecord(modelName: string, id: string, opts: { locale?: string; richText?: string } = {}) {
+export async function previewRecord(modelName: string, id: string, opts: { locale?: string; richText?: string } = {}) {
   const model = getModel(modelName);
-  const row = rawRecord(model, id);
+  const row = await rawRecord(model, id);
   if (!row || (model.softDelete && row.deleted_at)) throw new HttpError(404, "Not found");
   const { __links, __review, __translations, ...draft } = (row._draft ?? {}) as Record<string, any>;
   const merged: Record<string, any> = decodeRow(model, { ...row, ...draft });
   delete merged._draft;
   if (model.i18n.enabled && opts.locale && opts.locale !== model.i18n.defaultLocale) {
-    const t = mergeTranslations(readTranslations(model, id), __translations)[opts.locale] ?? {};
+    const t = mergeTranslations(await readTranslations(model, id), __translations)[opts.locale] ?? {};
     for (const [k, v] of Object.entries(t)) if (v !== null && v !== "") merged[k] = v;
   }
   if (opts.richText === "html") for (const f of model.fields) if (f.type === "richtext" && merged[f.name]) merged[f.name] = richTextToHtml(merged[f.name]);

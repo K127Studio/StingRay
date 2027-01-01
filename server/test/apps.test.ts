@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { dropDatabase, newDatabase, openDatabase } from "./db.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +18,7 @@ import { freePort } from "./harness.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-apps-"));
+const database = newDatabase(dir);
 const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@apps.test", password: randomBytes(12).toString("hex") };
@@ -181,7 +183,8 @@ before(async () => {
     env: {
       ...process.env,
       STINGRAY_PORT: String(port),
-      STINGRAY_DB: join(dir, "stingray.db"),
+      STINGRAY_DB: database,
+      STINGRAY_DATA_DIR: dir,
       STINGRAY_MEDIA_DIR: join(dir, "media"),
       STINGRAY_MIGRATIONS_DIR: join(dir, "migrations"),
       STINGRAY_EXTENSIONS_DIR: join(dir, "extensions"),
@@ -210,6 +213,7 @@ after(async () => {
     child.kill();
     await exited;
   }
+  await dropDatabase(database);
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
@@ -356,7 +360,10 @@ test("catalog: checked download, vendor connection, actions, update, removal", a
   info = await ok("GET", url);
   assert.deepEqual([info.installed.connected, info.installed.missing], [true, []]);
   assert.ok(!JSON.stringify(info).includes("vendor-token-1"));
-  assert.ok(!readFileSync(join(dir, "stingray.db")).includes("vendor-token-1"), "encrypted on disk");
+  const db = await openDatabase(database);
+  const saved = JSON.stringify(await db.getAll(`SELECT * FROM _sr_apps`));
+  await db.close();
+  assert.ok(saved.includes("vendor") && !saved.includes("vendor-token-1"), "encrypted in the database");
 
   // Actions: the vendor gets the model's schema and the record, and the app writes in another model.
   const connection = await ok("POST", `${url}/connections`, { model: "notes", events: ["beforeCreate", "afterCreate", "afterDelete"], options: { field: "title" } });

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
 import { checkEnv } from "./configcheck.js";
 
 // An empty variable ("JWT_SECRET=", or an unset one passed through by Docker Compose) counts as unset.
@@ -22,10 +23,15 @@ function cacheMb(value: string | undefined) {
   return mb >= 1 ? Math.min(mb, 65_536) : 64;
 }
 
+const database = env.STINGRAY_DB ?? "data/stingray.db";
+
 export const config = {
   port: Number(env.STINGRAY_PORT ?? 4000),
   env: env.STINGRAY_ENV ?? "development",
-  dbPath: env.STINGRAY_DB ?? "data/stingray.db",
+  /** A SQLite file, or the address of a PostgreSQL (postgres://…). */
+  dbPath: database,
+  /** Backups and what else the server keeps beside its database. */
+  dataDir: env.STINGRAY_DATA_DIR ?? (/^postgres(ql)?:\/\//.test(database) ? "data" : dirname(database)),
   /** Memory (MB) SQLite may keep the database in, taken only as it reads. Its own default is 2: a search over a few thousand records would read the disk again every time. */
   dbCacheMb: cacheMb(env.STINGRAY_DB_CACHE_MB),
   mediaDir: env.STINGRAY_MEDIA_DIR ?? "data/media",

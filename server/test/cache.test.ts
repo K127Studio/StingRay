@@ -5,15 +5,15 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { freePort } from "./harness.js";
+import { dropDatabase, newDatabase, onPostgres, openDatabase } from "./db.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-cache-"));
-const dbFile = join(dir, "db.sqlite");
+const database = newDatabase(dir);
 const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@cache.test", password: randomBytes(12).toString("hex") };
@@ -57,8 +57,8 @@ before(async () => {
     export default (router, { db, cache, query, SYSTEM_CTX }) => {
       router.post("/sql", async (c) => {
         const { statement, model } = await c.req.json();
-        db.run(statement);
-        if (model) cache.invalidateModel(model);
+        await db.run(statement);
+        if (model) await cache.invalidateModel(model);
         return c.json({ ok: true });
       });
       // How long each model's answers are kept: the cache is wrapped to see it.
@@ -81,7 +81,8 @@ before(async () => {
     env: {
       ...process.env,
       STINGRAY_PORT: String(port),
-      STINGRAY_DB: dbFile,
+      STINGRAY_DB: database,
+      STINGRAY_DATA_DIR: dir,
       STINGRAY_MEDIA_DIR: join(dir, "media"),
       STINGRAY_MIGRATIONS_DIR: join(dir, "migrations"),
       STINGRAY_EXTENSIONS_DIR: join(dir, "extensions"),
@@ -119,6 +120,7 @@ after(async () => {
     child.kill();
     await exited;
   }
+  await dropDatabase(database);
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
@@ -212,9 +214,14 @@ test("a computed field that reads another table follows it", async () => {
 });
 
 test("changes made by a trigger are followed", async () => {
-  await sql(`CREATE TABLE band (id INTEGER PRIMARY KEY, name TEXT, songs INTEGER NOT NULL DEFAULT 0)`);
-  await sql(`CREATE TABLE song (id INTEGER PRIMARY KEY, name TEXT, band_id INTEGER REFERENCES band(id))`);
-  await sql(`CREATE TRIGGER count_songs AFTER INSERT ON song BEGIN UPDATE band SET songs = songs + 1 WHERE id = NEW.band_id; END`);
+  const key = onPostgres ? "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" : "INTEGER PRIMARY KEY";
+  await sql(`CREATE TABLE band (id ${key}, name TEXT, songs INTEGER NOT NULL DEFAULT 0)`);
+  await sql(`CREATE TABLE song (id ${key}, name TEXT, band_id ${onPostgres ? "BIGINT" : "INTEGER"} REFERENCES band(id))`);
+  const count = "UPDATE band SET songs = songs + 1 WHERE id = NEW.band_id;";
+  if (onPostgres) {
+    await sql(`CREATE FUNCTION count_song() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${count} RETURN NEW; END $$`);
+    await sql(`CREATE TRIGGER count_songs AFTER INSERT ON song FOR EACH ROW EXECUTE FUNCTION count_song()`);
+  } else await sql(`CREATE TRIGGER count_songs AFTER INSERT ON song BEGIN ${count} END`);
   await ok("POST", "/system/introspect", { tables: ["band", "song"] });
   const { models } = await ok("GET", "/system/models");
   await ok("PUT", "/system/models/band", { model: { ...models.find((m: any) => m.name === "band"), cache: { enabled: true, ttl: MONTH } } });
@@ -337,29 +344,28 @@ test("after any series of writes, cached answers equal fresh ones", async () => 
 
 test("an API key records its last use once a minute, not on every request", async () => {
   const { id, key } = await ok("POST", "/system/api-keys", { name: "site", scopes: { author: ["read"] } });
-  const db = new DatabaseSync(dbFile);
+  const db = await openDatabase(database);
   try {
-    db.exec("PRAGMA busy_timeout = 5000");
-    const lastUsed = () => (db.prepare(`SELECT last_used_at AS at FROM _sr_api_keys WHERE id = ?`).get(id) as { at: string | null }).at;
-    const setLastUsed = (at: string) => db.prepare(`UPDATE _sr_api_keys SET last_used_at = ? WHERE id = ?`).run(at, id);
+    const lastUsed = async () => (await db.getOne<{ at: string | null }>(`SELECT last_used_at AS at FROM _sr_api_keys WHERE id = ?`, [id]))!.at;
+    const setLastUsed = (at: string) => db.run(`UPDATE _sr_api_keys SET last_used_at = ? WHERE id = ?`, [at, id]);
     const use = () => ok("POST", "/api/author/query", {}, key);
-    assert.equal(lastUsed(), null);
+    assert.equal(await lastUsed(), null);
     await use();
-    assert.ok(lastUsed(), "the first use is recorded at once");
+    assert.ok(await lastUsed(), "the first use is recorded at once");
 
     const recent = new Date(Date.now() - 20_000).toISOString();
-    setLastUsed(recent);
+    await setLastUsed(recent);
     await use();
-    assert.equal(lastUsed(), recent, "used again within the minute: nothing is written");
+    assert.equal(await lastUsed(), recent, "used again within the minute: nothing is written");
 
     const old = new Date(Date.now() - 61_000).toISOString();
-    setLastUsed(old);
+    await setLastUsed(old);
     await use();
-    assert.ok(lastUsed()! > old, "after a minute the date moves on");
+    assert.ok((await lastUsed())! > old, "after a minute the date moves on");
 
     await ok("PATCH", `/system/api-keys/${id}`, { revoked: true });
     assert.equal((await call("POST", "/api/author/query", {}, key)).status, 401, "a revoked key stops at once");
   } finally {
-    db.close();
+    await db.close();
   }
 });

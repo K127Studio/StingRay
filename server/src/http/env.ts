@@ -51,7 +51,7 @@ function requestInfo(c: Context, ctx: RequestContext): RequestInfo {
 
 /** Resolves who is calling (JWT, API key or public) once per request. */
 export const withContext: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const ctx = resolveContext(
+  const ctx = await resolveContext(
     {
       authorization: c.req.header("authorization"),
       apiKey: c.req.header("x-api-key"),

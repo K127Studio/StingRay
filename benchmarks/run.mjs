@@ -6,6 +6,8 @@
  *   node benchmarks/run.mjs seed 10000         empties and fills the databases
  *   node benchmarks/run.mjs check              the answers must say the same
  *   node benchmarks/run.mjs measure [rounds]   writes results/<posts>.json
+ *
+ * On PostgreSQL instead of SQLite: BENCH_POSTGRES, see postgres.mjs.
  */
 import { execFile, spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,11 +20,12 @@ import * as stingray from "./systems/stingray.mjs";
 import * as strapi from "./systems/strapi.mjs";
 import * as directus from "./systems/directus.mjs";
 import * as payload from "./systems/payload.mjs";
+import * as postgres from "./postgres.mjs";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const WORK = resolve(process.env.BENCH_DIR ?? join(HERE, ".work"));
 const only = process.env.ONLY?.split(",");
-const systems = Object.entries({ stingray, directus, payload, strapi }).map(([id, s], i) => ({ id, ...s, dir: join(WORK, id), port: 48100 + i })).filter((s) => !only || only.includes(s.id));
+const systems = Object.entries({ stingray, directus, payload, strapi }).map(([id, s], i) => ({ id, ...s, dir: join(WORK, id), port: 48100 + i, env: (port) => s.env(port, postgres.addressOf({ id })) })).filter((s) => !only || only.includes(s.id));
 const AUTHORS = 100, TAGS = 200, CATEGORIES = 50, TAGS_PER_POST = 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const childEnv = (extra) => ({ ...process.env, ...Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, String(v)])) });
@@ -122,6 +125,21 @@ function index(db, { posts, slug, category, published, author, join: link }) {
   db.exec("ANALYZE");
 }
 
+const indexPostgres = (s) => async (client) => {
+  const { posts, slug, category, published, author, join: link } = s.columns;
+  // Stingray puts empty values first, as SQLite does, and its own indexes say so.
+  const nulls = s.id === "stingray" ? " NULLS FIRST" : "";
+  const add = (name, table, ...columns) => client.query(`CREATE INDEX IF NOT EXISTS "bench_${name}" ON "${table}" (${columns.map((c) => `"${c}"${nulls}`).join(", ")})`);
+  await add("slug", posts, slug);
+  await add("published", posts, published);
+  await add("category", posts, category, published);
+  if (author) await add("author", posts, author);
+  if (link) await add("post", link[0], link[1]), await add("tag", link[0], link[2]);
+  // What Stingray's text index is on PostgreSQL: anyone can have it, so everyone gets it.
+  await client.query("CREATE EXTENSION IF NOT EXISTS pg_trgm");
+  if (s.id !== "stingray") await client.query(`CREATE INDEX IF NOT EXISTS "bench_title" ON "${posts}" USING gin ("title" gin_trgm_ops)`);
+};
+
 /** Each system in a process of its own; the big ones two at a time, not to choke the disk. */
 async function seed(count) {
   const queue = [...systems];
@@ -151,7 +169,20 @@ function restore(s) {
   copyFileSync(freshFile(s), s.dbFile(s.dir));
 }
 
+async function seedPostgres(s, count) {
+  const t = performance.now();
+  const serve = (job) => withServer(s, ({ call }) => job(call));
+  await postgres.empty(s);
+  await s.prepare(s.dir, { exec, serve, postgres: postgres.addressOf(s) });
+  if (s.id === "strapi") await withServer(s, async () => {});
+  await postgres.fill(s, s.dir, dataset(count), indexPostgres(s));
+  await s.finish?.(serve);
+  if (count <= 100_000) await postgres.keepFresh(s);
+  console.log(s.name, "ready in", Math.round((performance.now() - t) / 1000), "s,", await postgres.megabytes(s), "MB");
+}
+
 async function seedOne(s, count) {
+  if (postgres.server) return seedPostgres(s, count);
   const t = performance.now();
   rmSync(freshFile(s), { force: true });
   const serve = (job) => withServer(s, ({ call }) => job(call));
@@ -288,7 +319,8 @@ async function load(server, id, connections, seconds, from, limits = {}) {
 }
 
 /** Milliseconds for work that never changes: it shows when the computer, and not the CMS, is slower. */
-const bestFile = join(WORK, "best.json");
+/** BENCH_PACE: another file, when the computer now works at another pace (power mode, closed lid). */
+const bestFile = join(WORK, `${process.env.BENCH_PACE ?? "best"}.json`);
 let best = Infinity;
 function fixedWork() {
   const from = performance.now();
@@ -314,7 +346,7 @@ const median = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
 async function measure(rounds) {
   const n = size();
   const seconds = Number(process.env.BENCH_SECONDS ?? 2);
-  const result = { posts: n, date: new Date().toLocaleDateString("sv"), rounds, seconds, unsteady: 0, reconnects: {}, node: process.version, cpu: cpus()[0].model, cores: cpus().length, memoryGB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, systems: {} };
+  const result = { posts: n, date: new Date().toLocaleDateString("sv"), rounds, seconds, unsteady: 0, reconnects: {}, node: process.version, cpu: cpus()[0].model, database: postgres.server ? await postgres.version() : "SQLite", cores: cpus().length, memoryGB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, systems: {} };
   for (const s of systems) result.systems[s.id] = { name: s.name, version: JSON.parse(readFileSync(join(s.dir, "node_modules", s.pkg, "package.json"), "utf8")).version, startMs: [], idleMB: [], busyMB: [], scenarios: {} };
   // The best this computer can do, remembered between runs: one that starts slow must not take that as normal.
   if (existsSync(bestFile)) best = JSON.parse(readFileSync(bestFile, "utf8"));
@@ -338,7 +370,7 @@ async function measure(rounds) {
       if (done.includes(`${round}:${s.id}`)) continue;
       const kept = structuredClone(result);
       const r = result.systems[s.id];
-      restore(s);
+      await (postgres.server ? postgres : { restore }).restore(s);
       let server = await startServer(s);
       try {
         r.startMs.push(server.startMs);
@@ -419,9 +451,10 @@ else if (command === "stingray") {
   // "cache" and "text", those named are on: Stingray's own options, on the data already there.
   const s = systems.find((x) => x.id === "stingray");
   const on = process.argv.slice(3);
-  restore(s);
+  await (postgres.server ? postgres : { restore }).restore(s);
   await withServer(s, ({ call }) => s.configure(call, { cache: on.includes("cache"), text: on.includes("text") }));
-  if (existsSync(freshFile(s))) keepFresh(s);
+  if (postgres.server) await postgres.keepFresh(s);
+  else if (existsSync(freshFile(s))) keepFresh(s);
 }
 else if (command === "check") await check();
 else if (command === "measure") await measure(Number(arg ?? 3));

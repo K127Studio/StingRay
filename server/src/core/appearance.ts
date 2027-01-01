@@ -85,7 +85,7 @@ function font(input: Partial<FontChoice> | undefined, label: string): FontChoice
   return { family, source };
 }
 
-export function saveAppearance(input: Partial<Appearance>) {
+export async function saveAppearance(input: Partial<Appearance>) {
   const colors: Appearance["colors"] = {};
   for (const k of COLOR_KEYS) {
     const v = String(input.colors?.[k] ?? "").trim();
@@ -112,6 +112,6 @@ export function saveAppearance(input: Partial<Appearance>) {
     })(),
     animateStingray: input.animateStingray !== false,
   };
-  setSetting("appearance", next);
+  await setSetting("appearance", next);
   return next;
 }
