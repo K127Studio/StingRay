@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PACKAGE_ROOT } from "../../paths.js";
-import { all, db, get, now, run } from "../db.js";
+import { getAll, database, getOne, now, run, insert, transaction } from "../../lib/db/index.js";
+import { createTables } from "../system.js";
 import { getModel, hasModel, listModels } from "../registry.js";
 import { applySecret, decryptSecret, encryptSecret, secretState, type SecretInput, type SecretState } from "../secret.js";
 import { HttpError, type ModelDef } from "../types.js";
@@ -37,8 +38,8 @@ export interface AppConnection {
   enabled: boolean;
 }
 
-export function bootstrapAppTables() {
-  db.exec(`
+export async function bootstrapAppTables() {
+  await createTables(`
     CREATE TABLE IF NOT EXISTS _sr_apps (
       id TEXT PRIMARY KEY,
       version TEXT NOT NULL,
@@ -88,33 +89,33 @@ export function bootstrapAppTables() {
     CREATE INDEX IF NOT EXISTS _sr_app_runs_record ON _sr_app_runs(connection_id, record_id, id);
     CREATE INDEX IF NOT EXISTS _sr_app_runs_app ON _sr_app_runs(app_id, id);
   `);
-  if (!all<{ name: string }>(`PRAGMA table_info(_sr_app_connections)`).some((c) => c.name === "conditions")) db.exec(`ALTER TABLE _sr_app_connections ADD COLUMN conditions TEXT`);
+  await database.addColumn("_sr_app_connections", "conditions", "TEXT");
 }
 
 const decodeApp = (r: any): InstalledApp => ({ ...r, enabled: !!r.enabled, granted: JSON.parse(r.granted), settings: JSON.parse(r.settings) });
 const decodeConnection = (r: any): AppConnection => ({ ...r, enabled: !!r.enabled, events: JSON.parse(r.events), options: JSON.parse(r.options), conditions: r.conditions ? JSON.parse(r.conditions) : null });
 
-export function getInstalled(id: string): InstalledApp {
-  const row = get(`SELECT * FROM _sr_apps WHERE id = ?`, [id]);
+export async function getInstalled(id: string): Promise<InstalledApp> {
+  const row = await getOne(`SELECT * FROM _sr_apps WHERE id = ?`, [id]);
   if (!row) throw new HttpError(404, `App not installed: ${id}`);
   return decodeApp(row);
 }
 
 /** Active connections of a model for one event, oldest first. */
-export function connectionsFor(model: string, event: AppEvent): AppConnection[] {
-  return all(`SELECT c.* FROM _sr_app_connections c JOIN _sr_apps a ON a.id = c.app_id WHERE c.model = ? AND c.enabled = 1 AND a.enabled = 1 ORDER BY c.id`, [model])
+export async function connectionsFor(model: string, event: AppEvent): Promise<AppConnection[]> {
+  return (await getAll(`SELECT c.* FROM _sr_app_connections c JOIN _sr_apps a ON a.id = c.app_id WHERE c.model = ? AND c.enabled = 1 AND a.enabled = 1 ORDER BY c.id`, [model]))
     .map(decodeConnection)
     .filter((c) => c.events.includes(event));
 }
 
-export function getConnection(id: number): AppConnection {
-  const row = get(`SELECT * FROM _sr_app_connections WHERE id = ?`, [id]);
+export async function getConnection(id: number): Promise<AppConnection> {
+  const row = await getOne(`SELECT * FROM _sr_app_connections WHERE id = ?`, [id]);
   if (!row) throw new HttpError(404, "Connection not found");
   return decodeConnection(row);
 }
 
 /** All the connections of an app, oldest first. */
-export const listConnections = (appId: string): AppConnection[] => all(`SELECT * FROM _sr_app_connections WHERE app_id = ? ORDER BY id`, [appId]).map(decodeConnection);
+export const listConnections = async (appId: string): Promise<AppConnection[]> => (await getAll(`SELECT * FROM _sr_app_connections WHERE app_id = ? ORDER BY id`, [appId])).map(decodeConnection);
 
 /* ----------------------------------------------------------------- settings */
 
@@ -133,40 +134,43 @@ export function resolveSettings(manifest: AppManifest, stored: Record<string, an
 }
 
 /** The settings of an app without its secrets, or null when it is not installed. */
-export function readSettings(id: string): Record<string, unknown> | null {
-  const manifest = catalog().apps.get(id)?.manifest;
-  if (!manifest || !get(`SELECT 1 FROM _sr_apps WHERE id = ?`, [id])) return null;
-  const { settings } = getInstalled(id);
+export async function readSettings(id: string): Promise<Record<string, unknown> | null> {
+  const manifest = (await catalog()).apps.get(id)?.manifest;
+  if (!manifest || !await getOne(`SELECT 1 FROM _sr_apps WHERE id = ?`, [id])) return null;
+  const { settings } = await getInstalled(id);
   return Object.fromEntries(manifest.settings.filter((f) => f.type !== "secret").map((f) => [f.key, settings[f.key] ?? f.default ?? null]));
 }
 
-export function saveSettings(id: string, input: { values?: Record<string, unknown>; secrets?: Record<string, SecretInput> }) {
-  const { manifest } = findApp(id);
-  const { settings } = getInstalled(id);
+export async function saveSettings(id: string, input: { values?: Record<string, unknown>; secrets?: Record<string, SecretInput> }) {
+  const { manifest } = await findApp(id);
+  const { settings } = await getInstalled(id);
   const next: Record<string, unknown> = {};
   for (const f of manifest.settings) {
     // A required field may stay empty for now: the app is then listed as needing setup and does not run.
     next[f.key] = f.type === "secret" ? applySecret(settings[f.key], input.secrets?.[f.key]) : cleanValue({ ...f, required: false }, input.values?.[f.key]);
   }
-  run(`UPDATE _sr_apps SET settings = ?, updated_at = ? WHERE id = ?`, [next, now(), id]);
+  await run(`UPDATE _sr_apps SET settings = ?, updated_at = ? WHERE id = ?`, [next, now(), id]);
 }
 
 /** Values an app saves itself (connect(), renewed tokens). Returns the secrets among them. */
-export function patchSettings(id: string, values: Record<string, unknown>, allowed?: string[]): string[] {
-  const { manifest } = findApp(id);
-  const next = { ...getInstalled(id).settings };
-  const secrets: string[] = [];
-  for (const [key, value] of Object.entries(values)) {
-    const f = manifest.settings.find((x) => x.key === key);
-    if (!f || (allowed && !allowed.includes(key))) throw new HttpError(400, `${manifest.name} tried to save "${key}", which app.json does not allow`);
-    if (f.type === "secret") {
-      const plain = value === null || value === undefined ? "" : String(value);
-      next[key] = plain ? encryptSecret(plain) : "";
-      if (plain) secrets.push(plain);
-    } else next[key] = value === null ? null : cleanValue({ ...f, required: false }, value);
-  }
-  run(`UPDATE _sr_apps SET settings = ?, updated_at = ? WHERE id = ?`, [next, now(), id]);
-  return secrets;
+export async function patchSettings(id: string, values: Record<string, unknown>, allowed?: string[]): Promise<string[]> {
+  const { manifest } = await findApp(id);
+  return transaction(async () => {
+    await database.lock(`app:${id}`);
+    const next = { ...(await getInstalled(id)).settings };
+    const secrets: string[] = [];
+    for (const [key, value] of Object.entries(values)) {
+      const f = manifest.settings.find((x) => x.key === key);
+      if (!f || (allowed && !allowed.includes(key))) throw new HttpError(400, `${manifest.name} tried to save "${key}", which app.json does not allow`);
+      if (f.type === "secret") {
+        const plain = value === null || value === undefined ? "" : String(value);
+        next[key] = plain ? encryptSecret(plain) : "";
+        if (plain) secrets.push(plain);
+      } else next[key] = value === null ? null : cleanValue({ ...f, required: false }, value);
+    }
+    await run(`UPDATE _sr_apps SET settings = ?, updated_at = ? WHERE id = ?`, [next, now(), id]);
+    return secrets;
+  });
 }
 
 /* ----------------------------------------------------------------- install, update, remove */
@@ -181,7 +185,7 @@ interface Offer {
 
 /** The version that can be installed now: the files in the project, or else the online catalog. */
 async function offerOf(id: string): Promise<Offer | undefined> {
-  const local = catalog().apps.get(id);
+  const local = (await catalog()).apps.get(id);
   if (local && local.source !== "catalog") return { manifest: local.manifest, local };
   const remote = (await market()).apps.get(id);
   return remote && { manifest: remote.manifest, remote };
@@ -206,13 +210,13 @@ async function prepare(id: string, version: unknown): Promise<CatalogEntry> {
     await loadModule(entry!);
     return entry!;
   } catch (error) {
-    if (remote && installedVersion(id) !== manifest.version) rmSync(appDir(id, manifest.version), { recursive: true, force: true, maxRetries: 5 });
+    if (remote && await installedVersion(id) !== manifest.version) rmSync(appDir(id, manifest.version), { recursive: true, force: true, maxRetries: 5 });
     if (error instanceof HttpError) throw error;
     throw new HttpError(422, `${manifest.name} could not be loaded: ${(error as Error).message}`);
   }
 }
 
-const installedVersion = (id: string) => get<{ version: string }>(`SELECT version FROM _sr_apps WHERE id = ?`, [id])?.version;
+const installedVersion = async (id: string) => (await getOne<{ version: string }>(`SELECT version FROM _sr_apps WHERE id = ?`, [id]))?.version;
 
 /** Deletes downloaded versions other than `keep`. Leftovers do no harm: a file in use is not an error. */
 function deleteFiles(id: string, keep?: string) {
@@ -227,28 +231,28 @@ function deleteFiles(id: string, keep?: string) {
 }
 
 export async function installApp(id: string, version: unknown) {
-  if (installedVersion(id)) throw new HttpError(409, `${id} is already installed`);
+  if (await installedVersion(id)) throw new HttpError(409, `${id} is already installed`);
   const { manifest } = await prepare(id, version);
-  run(`INSERT INTO _sr_apps (id, version, enabled, granted, settings, installed_at, updated_at) VALUES (?, ?, 1, ?, '{}', ?, ?)`, [id, manifest.version, manifest.permissions, now(), now()]);
+  await run(`INSERT INTO _sr_apps (id, version, enabled, granted, settings, installed_at, updated_at) VALUES (?, ?, 1, ?, '{}', ?, ?)`, [id, manifest.version, manifest.permissions, now(), now()]);
 }
 
 /** Also brings back the files of an installed app that lost them (a restored backup, a new server). */
 export async function updateApp(id: string, version: unknown) {
-  getInstalled(id);
+  await getInstalled(id);
   const { manifest, source } = await prepare(id, version);
-  run(`UPDATE _sr_apps SET version = ?, granted = ?, updated_at = ? WHERE id = ?`, [manifest.version, manifest.permissions, now(), id]);
+  await run(`UPDATE _sr_apps SET version = ?, granted = ?, updated_at = ? WHERE id = ?`, [manifest.version, manifest.permissions, now(), id]);
   deleteFiles(id, source === "catalog" ? manifest.version : undefined);
 }
 
-export function setAppEnabled(id: string, enabled: boolean) {
-  getInstalled(id);
-  run(`UPDATE _sr_apps SET enabled = ?, updated_at = ? WHERE id = ?`, [enabled, now(), id]);
+export async function setAppEnabled(id: string, enabled: boolean) {
+  await getInstalled(id);
+  await run(`UPDATE _sr_apps SET enabled = ?, updated_at = ? WHERE id = ?`, [enabled, now(), id]);
 }
 
 /** Settings, connections and history go; what the app wrote in the records stays. */
-export function removeApp(id: string) {
-  getInstalled(id);
-  run(`DELETE FROM _sr_apps WHERE id = ?`, [id]);
+export async function removeApp(id: string) {
+  await getInstalled(id);
+  await run(`DELETE FROM _sr_apps WHERE id = ?`, [id]);
   deleteFiles(id);
 }
 
@@ -295,10 +299,10 @@ export function cleanOptions(manifest: AppManifest, model: ModelDef, input: Reco
   return out;
 }
 
-export function saveConnection(appId: string, id: number | null, input: any) {
-  const { manifest } = findApp(appId);
-  getInstalled(appId);
-  if (id !== null && getConnection(id).app_id !== appId) throw new HttpError(404, "Connection not found");
+export async function saveConnection(appId: string, id: number | null, input: any) {
+  const { manifest } = await findApp(appId);
+  await getInstalled(appId);
+  if (id !== null && (await getConnection(id)).app_id !== appId) throw new HttpError(404, "Connection not found");
   if (!hasModel(input?.model)) throw new HttpError(400, "Pick a model");
   const model = getModel(input.model);
   const why = incompatible(manifest, model);
@@ -307,23 +311,23 @@ export function saveConnection(appId: string, id: number | null, input: any) {
   const events = manifest.events.filter((e) => Array.isArray(input.events) && input.events.includes(e));
   const values = [model.name, events, cleanOptions(manifest, model, input.options ?? {}, events), cleanConditions(input.conditions), input.on_error === "block" ? "block" : "continue", input.enabled !== false];
   if (id === null) {
-    const res = run(`INSERT INTO _sr_app_connections (app_id, model, events, options, conditions, on_error, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`, [appId, ...values]);
-    return getConnection(Number(res.lastInsertRowid));
+    const newId = await insert(`INSERT INTO _sr_app_connections (app_id, model, events, options, conditions, on_error, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`, [appId, ...values]);
+    return getConnection(newId);
   }
-  run(`UPDATE _sr_app_connections SET model = ?, events = ?, options = ?, conditions = ?, on_error = ?, enabled = ? WHERE id = ?`, [...values, id]);
+  await run(`UPDATE _sr_app_connections SET model = ?, events = ?, options = ?, conditions = ?, on_error = ?, enabled = ? WHERE id = ?`, [...values, id]);
   return getConnection(id);
 }
 
-export function deleteConnection(appId: string, id: number) {
-  run(`DELETE FROM _sr_app_connections WHERE id = ? AND app_id = ?`, [id, appId]);
+export async function deleteConnection(appId: string, id: number) {
+  await run(`DELETE FROM _sr_app_connections WHERE id = ? AND app_id = ?`, [id, appId]);
 }
 
 /* ----------------------------------------------------------------- for the admin */
 
 async function describeApp(id: string) {
-  const current = catalog().apps.get(id);
+  const current = (await catalog()).apps.get(id);
   const offer = await offerOf(id);
-  const row = get(`SELECT * FROM _sr_apps WHERE id = ?`, [id]);
+  const row = await getOne(`SELECT * FROM _sr_apps WHERE id = ?`, [id]);
   const manifest = (row ? (current ?? offer) : (offer ?? current))?.manifest;
   if (!manifest) throw new HttpError(404, `App not found: ${id}`);
   const remote = offer?.remote;
@@ -352,7 +356,7 @@ async function describeApp(id: string) {
       filesMissing: !current,
       update: newer ? offer.manifest : null,
       newPermissions: newer ? newPermissions(app.granted, offer.manifest.permissions) : [],
-      connections: listConnections(app.id).map((c) => ({ ...c, problem: hasModel(c.model) ? incompatible(manifest, getModel(c.model)) : "This model no longer exists" })),
+      connections: (await listConnections(app.id)).map((c) => ({ ...c, problem: hasModel(c.model) ? incompatible(manifest, getModel(c.model)) : "This model no longer exists" })),
     },
   };
 }
@@ -364,9 +368,9 @@ export async function getAppDetails(id: string) {
 
 export async function listApps(refresh = false) {
   const online = await market(refresh);
-  const { apps, problems } = catalog();
+  const { apps, problems } = await catalog();
   const ids = [...new Set([...apps.keys(), ...online.apps.keys()])];
   // Installed, but its files are gone and nobody offers it any more: it can only be removed.
-  const missing = all<{ id: string; version: string }>(`SELECT id, version FROM _sr_apps`).filter((a) => !ids.includes(a.id));
+  const missing = (await getAll<{ id: string; version: string }>(`SELECT id, version FROM _sr_apps`)).filter((a) => !ids.includes(a.id));
   return { apps: await Promise.all(ids.map(describeApp)), missing, problems: [...problems, ...online.problems] };
 }

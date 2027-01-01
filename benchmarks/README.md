@@ -1,6 +1,8 @@
 # Stingray, Directus, Payload and Strapi on the same computer
 
-From 10,000 to 10 million records. Measured on 30 December 2026 by the author of Stingray: run it yourself before trusting it (see [Run it](#run-it)). Raw numbers, every round included: [results/](results/). As a report with charts: [English](stingray-benchmark-2026-extended-en.pdf), [Italian](stingray-benchmark-2026-extended.pdf).
+Two series: on SQLite, each system with its own file, and [on PostgreSQL](#on-postgresql), all four on the same server.
+
+On SQLite, from 10,000 to 10 million records. Measured on 30 December 2026 by the author of Stingray: run it yourself before trusting it (see [Run it](#run-it)). Raw numbers, every round included: [results/](results/). As a report with charts: [English](stingray-benchmark-2026-extended-en.pdf), [Italian](stingray-benchmark-2026-extended.pdf).
 
 ✕: no answer in 60 seconds. ·: too slow for 16 requests at a time, asked one at a time only. –: Strapi has no limit per parent, so it cannot answer that question.
 
@@ -259,7 +261,7 @@ Requests per second, 16 at a time. Not to be compared with the other systems: th
 
 ## Read this before quoting a number
 
-- **One laptop, SQLite, one process each.** Directus, Payload and Strapi often run on PostgreSQL in production: that is not measured here, and Stingray only runs on SQLite.
+- **One laptop, SQLite, one process each.** Directus, Payload and Strapi often run on PostgreSQL in production: see [the other series](#on-postgresql).
 - **The lid was closed**, which made the processor about 25% slower, for everyone. By the check described below, 166 of the 619 measures were still taken with the computer more than 25% below its best pace after three tries. Each value is the median of three rounds, and all the rounds are in the results.
 - **100 authors and 200 tags only.** With 10 million records each author has 100,000 posts and each tag 150,000: a hard case for the systems that go through them all. With more authors and tags the gaps shrink. This is also why creating is slow in Strapi: for each new post it looks for the highest position among all those of the same author.
 - **With 10 million records**, questions that do not fit in memory read the disk, and their times vary a lot between rounds: what counts is the order of magnitude.
@@ -267,6 +269,50 @@ Requests per second, 16 at a time. Not to be compared with the other systems: th
 - **Text in the title** without an index reads the whole table, and in Stingray each search holds up the other requests meanwhile.
 - **Payload** also counts the records in "25 with author and tags" and in "10 authors, 5 posts each": its pages need it.
 - Admin panels, uploads, permissions of ordinary users, GraphQL and plugins are not measured.
+
+## On PostgreSQL
+
+Stingray 0.4.0 also runs on PostgreSQL. Measured on 31 December 2026, from 10,000 to 1 million records, all four on the same PostgreSQL 18.7 server. As a report with charts and every table: [English](stingray-benchmark-2026-postgresql-en.pdf), [Italian](stingray-benchmark-2026-postgresql.pdf). Raw numbers: `results/postgres-*.json`, and `results/sqlite-0.4.0-*.json` for the same Stingray on SQLite.
+
+Requests per second with 1 million records, 16 at a time (higher is better):
+
+| | Stingray 0.4.0 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 1,899 | 347 | 384 | 415 |
+| One record by slug | 1,572 | 330 | 368 | 368 |
+| Latest 25 | 1,569 | 332 | 348 | 321 |
+| Latest 25 of a category | 1,569 | 331 | 343 | 299 |
+| 25 with author and tags | 851 | 180 | 33 | 187 |
+| Latest 25 with a tag | 693 | 241 | 210 | 214 |
+| 10 authors, 5 posts each | 954 | 3.1 | 190 | – |
+| Text in the title | 1,265 | 323 | 331 | 307 |
+| Create | 662 | 231 | 264 | 166 |
+| Update | 636 | 227 | 160 | 237 |
+
+Milliseconds with 1 million records, one request at a time, median (lower is better):
+
+| | Stingray 0.4.0 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 1.25 | 3.72 | 3.82 | 3.77 |
+| One record by slug | 1.35 | 3.76 | 3.91 | 4.03 |
+| Latest 25 | 1.46 | 3.83 | 3.81 | 4.20 |
+| Latest 25 of a category | 1.45 | 3.88 | 3.85 | 4.42 |
+| 25 with author and tags | 3.76 | 7.68 | 95 | 8.53 |
+| Latest 25 with a tag | 7.26 | 14 | 17 | 14 |
+| 10 authors, 5 posts each | 4.02 | 1,009 | 13 | – |
+| Text in the title | 3.62 | 6.74 | 5.79 | 6.48 |
+| Create | 5.95 | 6.11 | 5.68 | 18 |
+| Update | 6.00 | 5.99 | 11 | 6.59 |
+
+With 16 requests at a time Stingray is first in every test, at every size. With one at a time writes are level: Payload creates a little faster at every size, and Directus updates a little faster with 10,000 and 1 million records.
+
+Before quoting a number:
+
+- **Not to be compared with the SQLite series above:** the screen was off, and Windows then slows the processor down. Only the third round with 1 million records had it on for Stingray and Directus, and off for Payload and Strapi: the median limits that advantage, but does not cancel it.
+- **Measured twice:** 100,000 records on PostgreSQL and 1 million on SQLite, first taken with the screen on, were measured again with it off.
+- **Stingray was corrected along the way:** a first series showed a slow filter by tag. It was fixed in 0.4.0, and all four were measured again. The others were not given the same chance.
+- **The same indexes for all four**, with a text index (`pg_trgm`) on the title.
+- **PostgreSQL is on the same computer.** On another machine each trip costs more. Settings: `shared_buffers` 1 GB, `effective_cache_size` 8 GB, `random_page_cost` 1.1; every write is confirmed on disk.
 
 ## How it is made fair
 
@@ -300,6 +346,16 @@ ONLY=stingray RESULT=1000000-cached node benchmarks/run.mjs measure 3
 ONLY=stingray node benchmarks/run.mjs stingray                                    # neither
 ONLY=stingray RESULT=1000000-plain TESTS=contains,create,update node benchmarks/run.mjs measure 3
 node benchmarks/report.mjs en          # the PDF (it for Italian), from all the results (npm install first, for the fonts)
+```
+
+On PostgreSQL, the same commands with the address of a server used for nothing else: `seed` empties the databases `bench_stingray`, `bench_directus`, `bench_payload` and `bench_strapi`.
+
+```bash
+export BENCH_POSTGRES=postgres://postgres@127.0.0.1:5432
+node benchmarks/run.mjs seed 1000000
+node benchmarks/run.mjs check
+RESULT=postgres-1000000 node benchmarks/run.mjs measure 3
+node benchmarks/report-postgres.mjs en
 ```
 
 An interrupted `measure` goes on from the rounds already done. `ONLY=stingray,strapi` picks the systems, `TESTS=byId,contains` the questions, `RESULT=name` names the file. Each system is described in one file of [systems/](systems/): corrections that make one of them faster are welcome.

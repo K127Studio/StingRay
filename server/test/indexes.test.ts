@@ -1,18 +1,18 @@
 // Indexes chosen in the schema: created, renamed, dropped and rebuilt with the table, on a real server.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
 import { startServer } from "./harness.js";
+import { onPostgres, openDatabase } from "./db.js";
+import type { Database } from "../src/lib/db/types.js";
 
 let s: Awaited<ReturnType<typeof startServer>>;
-let db: DatabaseSync;
+let db: Database;
 before(async () => {
   s = await startServer("indexes", {});
-  db = new DatabaseSync(join(s.dir, "db.sqlite"), { readOnly: true });
+  db = await openDatabase(s.database);
 });
 after(async () => {
-  db?.close();
+  await db?.close();
   await s?.stop();
 });
 
@@ -23,12 +23,20 @@ const saved = async (...args: Parameters<typeof save>) => {
   return r.json;
 };
 /** The indexes of a table that Stingray's own names start with "ix." or "ux.", as "name(columns)". */
-const chosen = (table: string) =>
-  db
-    .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND (name LIKE 'ix.%' OR name LIKE 'ux.%') ORDER BY name`)
-    .all(table)
-    .map((i: any) => `${i.name.slice(0, 2)}(${db.prepare(`SELECT name FROM pragma_index_info(?) ORDER BY seqno`).all(i.name).map((c: any) => c.name).join(",")})`)
-    .sort();
+const chosen = async (table: string) => {
+  const out: string[] = [];
+  for (const name of await db.indexes(table)) {
+    if (!/^[iu]x\./.test(name)) continue;
+    const columns = onPostgres
+      ? await db.getAll<{ name: string }>(`SELECT a.attname AS name FROM pg_attribute a WHERE a.attrelid = CAST(? AS regclass) ORDER BY a.attnum`, [`"${name}"`])
+      : await db.getAll<{ name: string }>(`SELECT name FROM pragma_index_info(?) ORDER BY seqno`, [name]);
+    // PostgreSQL also writes the key that ends every order.
+    const list = columns.map((c) => c.name);
+    if (onPostgres && name.startsWith("ix.") && list.at(-1) === "id") list.pop();
+    out.push(`${name.slice(0, 2)}(${list.join(",")})`);
+  }
+  return out.sort();
+};
 const title = { name: "title", type: "string" };
 const slug = { name: "slug", type: "string" };
 const kind = { name: "kind", type: "string" };
@@ -39,7 +47,7 @@ test("a field, several fields and the default order get an index, and lose it", 
     pagination: { defaultOrder: { field: "updated_at", direction: "desc" } },
   });
   assert.ok(first.migration);
-  assert.deepEqual(chosen("post"), ["ix(kind,created_at)", "ix(title)", "ix(updated_at)", "ux(kind,slug)"]);
+  assert.deepEqual(await chosen("post"), ["ix(kind,created_at)", "ix(title)", "ix(updated_at)", "ux(kind,slug)"]);
 
   // Saving the same again changes nothing, and records nothing.
   const again = await saved("post", first.model.fields, { indexes: first.model.indexes, pagination: first.model.pagination });
@@ -47,7 +55,7 @@ test("a field, several fields and the default order get an index, and lose it", 
 
   const less = await saved("post", [title, slug, kind], { indexes: [{ fields: ["kind", "slug"], unique: true }] });
   assert.ok(less.migration, "dropping an index is a migration");
-  assert.deepEqual(chosen("post"), ["ux(kind,slug)"]);
+  assert.deepEqual(await chosen("post"), ["ux(kind,slug)"]);
 });
 
 test("a unique index refuses the second record, and the change when records clash", async () => {
@@ -56,20 +64,20 @@ test("a unique index refuses the second record, and the change when records clas
   assert.equal((await s.call("POST", "/api/post", { title: "B", slug: "a", kind: "news" })).status, 409);
   const r = await save("post", [title, slug, kind], { indexes: [{ fields: ["title"], unique: true }] });
   assert.equal(r.status, 409, JSON.stringify(r.json));
-  assert.deepEqual(chosen("post"), ["ux(kind,slug)"], "nothing changed");
+  assert.deepEqual(await chosen("post"), ["ux(kind,slug)"], "nothing changed");
 });
 
 test("indexes follow renames and table rebuilds", async () => {
   await saved("page", [{ ...title, index: true }, slug]);
   // The two names swap: each index must end on the right column.
   await saved("page", [{ ...title, name: "heading", index: true }, { ...slug, name: "title" }], {}, { renames: { title: "heading", slug: "title" } });
-  assert.deepEqual(chosen("page"), ["ix(heading)"]);
+  assert.deepEqual(await chosen("page"), ["ix(heading)"]);
   await saved("page", [{ ...title, name: "heading", index: true, required: true }, title]);
-  assert.deepEqual(chosen("page"), ["ix(heading)"], "still there after a rebuild");
+  assert.deepEqual(await chosen("page"), ["ix(heading)"], "still there after a rebuild");
   await saved("page", [{ ...title, name: "heading", index: true, required: true }, title], { table: "pages" });
-  assert.deepEqual(chosen("pages"), ["ix(heading)"], "still there after renaming the table");
+  assert.deepEqual(await chosen("pages"), ["ix(heading)"], "still there after renaming the table");
   await saved("page", [title], { table: "pages" });
-  assert.deepEqual(chosen("pages"), []);
+  assert.deepEqual(await chosen("pages"), []);
 });
 
 test("what cannot be indexed is refused, or ignored on a single field", async () => {
@@ -80,20 +88,19 @@ test("what cannot be indexed is refused, or ignored on a single field", async ()
   assert.equal((await save("bad", [title, { name: "up", type: "virtual", expression: "upper(title)" }], { indexes: [{ fields: ["up"] }] })).status, 400);
   const { model } = await saved("good", [{ name: "data", type: "json", index: true }, { name: "secret", type: "password", index: true }]);
   assert.deepEqual(model.fields.map((f: any) => f.index), [undefined, undefined]);
-  assert.deepEqual(chosen("good"), []);
+  assert.deepEqual(await chosen("good"), []);
 });
 
 test("both sides of a many-to-many relation are indexed", async () => {
   await saved("tag", [title]);
   await saved("photo", [title], { relations: [{ name: "tags", type: "manyToMany", target: "tag" }] }, { inverse: true });
-  const first = db.prepare(`SELECT ii.name AS col FROM pragma_index_list('photo_tag_links') il JOIN pragma_index_info(il.name) ii WHERE ii.seqno = 0`).all().map((r: any) => r.col).sort();
-  assert.deepEqual(first, ["photo_id", "tag_id"]);
+  for (const column of ["photo_id", "tag_id"]) assert.ok(await db.startsIndex("photo_tag_links", column), column);
 });
 
 test("schema as code carries the indexes, and says what it would do", async () => {
   const schema = { models: [{ name: "event", fields: [title, kind], indexes: [{ fields: ["kind", "title"] }] }] };
   await s.ok("POST", "/system/schema/apply", { schema });
-  assert.deepEqual(chosen("event"), ["ix(kind,title)"]);
+  assert.deepEqual(await chosen("event"), ["ix(kind,title)"]);
   const before = (await s.ok("GET", "/system/migrations")).migrations.length;
   await s.ok("POST", "/system/schema/apply", { schema });
   assert.equal((await s.ok("GET", "/system/migrations")).migrations.length, before);

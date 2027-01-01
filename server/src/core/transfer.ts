@@ -1,4 +1,4 @@
-import { all, q } from "./db.js";
+import { getAll, q } from "../lib/db/index.js";
 import { bulkCreate } from "./mutations.js";
 import { decodeRow } from "./query.js";
 import { getModel, physicalColumns } from "./registry.js";
@@ -48,10 +48,10 @@ const csvCell = (v: unknown) => {
   return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-export function exportModel(modelName: string, format: "csv" | "json") {
+export async function exportModel(modelName: string, format: "csv" | "json") {
   const model = getModel(modelName);
   const cols = physicalColumns(model);
-  const rows = all(`SELECT ${cols.map(q).join(", ")} FROM ${q(model.table)} ORDER BY ${q(model.primaryKey)}`).map((r) => decodeRow(model, { ...r }));
+  const rows = (await getAll(`SELECT ${cols.map(q).join(", ")} FROM ${q(model.table)} ORDER BY ${q(model.primaryKey)}`)).map((r) => decodeRow(model, { ...r }));
   if (format === "json") return JSON.stringify(rows, null, 2);
   return [cols.join(","), ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(","))].join("\n");
 }

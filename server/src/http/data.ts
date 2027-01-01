@@ -43,27 +43,27 @@ export const dataRoutes = new Hono<AppEnv>()
   .get("/:model/single", async (c) => {
     const model = getModel(c.req.param("model"));
     if (!model.singleton) throw new HttpError(400, `${model.name} is not a singleton`);
-    const id = singletonId(model);
+    const id = await singletonId(model);
     const row = id === null ? null : await findOne(c.get("ctx"), model.name, id, { locale: c.req.query("locale"), richText: c.req.query("richText") as any });
     return c.json({ data: row });
   })
   .put("/:model/single", async (c) => c.json({ data: await upsertSingleton(c.get("ctx"), c.req.param("model"), await body(c)), ...appsReply() }))
   /* Drafts, publishing and review (models with drafts on). */
   .post("/:model/:id/draft", async (c) => c.json({ data: await saveDraft(c.get("ctx"), c.req.param("model"), c.req.param("id"), await body(c)), ...appsReply() }))
-  .delete("/:model/:id/draft", (c) => c.json({ data: discardDraft(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
+  .delete("/:model/:id/draft", async (c) => c.json({ data: await discardDraft(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
   .post("/:model/:id/publish", async (c) => {
     const b = await body(c).catch(() => ({}));
-    return c.json({ data: publishRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"), { at: b?.at }) });
+    return c.json({ data: await publishRecord(c.get("ctx"), c.req.param("model"), c.req.param("id"), { at: b?.at }) });
   })
-  .post("/:model/:id/unpublish", (c) => c.json({ data: unpublishRecord(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
-  .delete("/:model/:id/schedule", (c) => c.json({ data: cancelSchedule(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
+  .post("/:model/:id/unpublish", async (c) => c.json({ data: await unpublishRecord(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
+  .delete("/:model/:id/schedule", async (c) => c.json({ data: await cancelSchedule(c.get("ctx"), c.req.param("model"), c.req.param("id")) }))
   .post("/:model/:id/submit", async (c) => {
     const b = await body(c).catch(() => ({}));
-    return c.json({ data: submitForReview(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.note) });
+    return c.json({ data: await submitForReview(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.note) });
   })
   .post("/:model/:id/request-changes", async (c) => {
     const b = await body(c);
-    return c.json({ data: requestChanges(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.comment) });
+    return c.json({ data: await requestChanges(c.get("ctx"), c.req.param("model"), c.req.param("id"), b?.comment) });
   })
   .get("/:model/:id", async (c) => {
     const row = await findOne(c.get("ctx"), c.req.param("model"), c.req.param("id"), { locale: c.req.query("locale"), richText: c.req.query("richText") as any });
@@ -128,7 +128,7 @@ export const realtimeRoutes = new Hono<AppEnv>().get("/", (c) => {
           continue;
         }
         // Row-level security: deletions carry only the id, others are checked against the filter.
-        if (e.event !== "delete" && grant.filter && !matchesFilter(ctx, model, e.id, grant.filter)) continue;
+        if (e.event !== "delete" && grant.filter && !await matchesFilter(ctx, model, e.id, grant.filter)) continue;
         // Drafts stay with those who may see them: others hear about a record once it is published (and when it is unpublished).
         if (model.drafts && !seesDrafts(ctx, model.name) && e.event !== "delete" && e.event !== "unpublish" && e.record?._status !== "published") continue;
         const record = e.record ? stripFields({ ...e.record }, grant.hidden) : null;

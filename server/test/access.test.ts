@@ -5,15 +5,15 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { freePort } from "./harness.js";
+import { dropDatabase, newDatabase, openDatabase } from "./db.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-access-"));
-const dbFile = join(dir, "db.sqlite");
+const database = newDatabase(dir);
 const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@access.test", password: randomBytes(12).toString("hex") };
@@ -54,7 +54,8 @@ async function start() {
     env: {
       ...process.env,
       STINGRAY_PORT: String(port),
-      STINGRAY_DB: dbFile,
+      STINGRAY_DB: database,
+      STINGRAY_DATA_DIR: dir,
       STINGRAY_MEDIA_DIR: join(dir, "media"),
       STINGRAY_MIGRATIONS_DIR: join(dir, "migrations"),
       STINGRAY_EXTENSIONS_DIR: join(dir, "extensions"),
@@ -98,6 +99,7 @@ before(async () => {
 });
 after(async () => {
   await stop();
+  await dropDatabase(database);
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
@@ -157,18 +159,18 @@ test("password fields: hashed, never returned, checked by verify", async () => {
     assert.ok(r.status >= 400 || !JSON.stringify(r.json).includes("scrypt"), JSON.stringify(r.json));
     if (!("select" in q)) assert.ok(r.status >= 400);
   }
-  const stored = () => {
-    const db = new DatabaseSync(dbFile, { readOnly: true });
+  const stored = async () => {
+    const db = await openDatabase(database);
     try {
-      return (db.prepare("SELECT password FROM website_user WHERE id = ?").get(made.data.id) as any).password as string;
+      return (await db.getOne("SELECT password FROM website_user WHERE id = ?", [made.data.id]))!.password as string;
     } finally {
-      db.close();
+      await db.close();
     }
   };
-  const hash = stored();
+  const hash = await stored();
   assert.match(hash, /^scrypt\$/);
   await ok("PATCH", `/api/website_user/${made.data.id}`, { email: "ada@site.test", password: "" });
-  assert.equal(stored(), hash, "an empty password keeps the current one");
+  assert.equal(await stored(), hash, "an empty password keeps the current one");
   for (const [path, what] of [[`/system/revisions/website_user/${made.data.id}`, "revisions"], ["/openapi.json", "openapi"]]) assert.ok(!JSON.stringify(await ok("GET", path)).includes("scrypt$"), what);
 
   const key = "key:" + (await ok("POST", "/system/api-keys", { name: "site", scopes: { website_user: ["read"] } })).key;
@@ -230,26 +232,26 @@ test("storage and OAuth secrets: encrypted, not sent back, old clear ones sealed
   assert.ok(!JSON.stringify(seen).includes("clear-secret") && !JSON.stringify(seen).includes("enc:v1"));
   assert.equal(seen.settings.storage.secret.stored, true);
   assert.equal(seen.settings.auth.oauthProviders.github.secret.stored, true);
-  const raw = () => {
-    const db = new DatabaseSync(dbFile);
-    const rows = db.prepare("SELECT key, value FROM _sr_settings").all() as { key: string; value: string }[];
+  const raw = async () => {
+    const db = await openDatabase(database);
+    const rows = await db.getAll<{ key: string; value: string }>("SELECT key, value FROM _sr_settings");
     return { db, rows, text: JSON.stringify(rows) };
   };
-  let r = raw();
-  r.db.close();
+  let r = await raw();
+  await r.db.close();
   assert.ok(!r.text.includes("clear-secret"));
   assert.ok(r.text.includes("enc:v1"));
 
   // As an older version left it: in clear.
   await stop();
-  r = raw();
+  r = await raw();
   const storage = JSON.parse(r.rows.find((x) => x.key === "storage")!.value);
   storage.s3.secretAccessKey = "old-clear-secret";
-  r.db.prepare("UPDATE _sr_settings SET value = ? WHERE key = 'storage'").run(JSON.stringify(storage));
-  r.db.close();
+  await r.db.run("UPDATE _sr_settings SET value = ? WHERE key = 'storage'", [JSON.stringify(storage)]);
+  await r.db.close();
   await start();
-  r = raw();
-  r.db.close();
+  r = await raw();
+  await r.db.close();
   assert.ok(!r.text.includes("old-clear-secret"));
   assert.match(log, /encrypted in the settings: storage key/);
 });

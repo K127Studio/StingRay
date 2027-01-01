@@ -12,22 +12,22 @@ import { ADMIN_DIST } from "./paths.js";
 import { seedAdmin } from "./core/auth.js";
 import { cache } from "./core/cache.js";
 import { flushAudit } from "./core/audit.js";
-import { db, get } from "./core/db.js";
+import { database, getOne } from "./lib/db/index.js";
 import { bus, startWebhookWorker } from "./core/events.js";
-import { beginStop, drain, isStopping, pendingWork } from "./core/lifecycle.js";
+import { beginWrite, isPaused, beginStop, drain, isStopping, pendingWork } from "./core/lifecycle.js";
 import { loadHookFiles, provideServices } from "./core/hooks.js";
 import { readMedia } from "./core/media.js";
 import { loadRoles } from "./core/permissions.js";
 import { loadRegistry, onSchemaChange } from "./core/registry.js";
 import { sealStoredSecrets } from "./core/settingsecrets.js";
-import { bootstrapSystemTables } from "./core/system.js";
+import { bootstrapSystemTables, loadSettings } from "./core/system.js";
 import { bootstrapCollabTables } from "./core/collab.js";
 import { runScheduledPublishing } from "./core/mutations.js";
 import { previewRecord, verifyPreviewToken } from "./core/preview.js";
 import { ensureIndexes, refreshStatistics } from "./core/schema.js";
 import { syncAllSearch } from "./core/search.js";
 import { services } from "./core/services.js";
-import { bootstrapBackupTables, runScheduledBackup } from "./core/backup.js";
+import { bootstrapBackupTables, removeLeftovers, runScheduledBackup } from "./core/backup.js";
 import { bootstrapAutomationTables, startAutomations } from "./core/automations.js";
 import { appAsset } from "./core/apps/catalog.js";
 import { finishConnect } from "./core/apps/connect.js";
@@ -42,21 +42,23 @@ import { mediaRoutes } from "./http/media.js";
 import { rateLimit, withContext, type AppEnv } from "./http/env.js";
 import { systemRoutes } from "./http/system.js";
 
-bootstrapSystemTables();
-sealStoredSecrets(); // storage and OAuth keys saved in clear by earlier versions
-bootstrapCollabTables();
-bootstrapBackupTables();
-bootstrapAutomationTables();
-bootstrapAppTables();
-loadRegistry();
-ensureIndexes();
-syncAllSearch();
-loadRoles();
-seedAdmin();
+await bootstrapSystemTables();
+await loadSettings();
+await sealStoredSecrets(); // storage and OAuth keys saved in clear by earlier versions
+await bootstrapCollabTables();
+removeLeftovers();
+await bootstrapBackupTables();
+await bootstrapAutomationTables();
+await bootstrapAppTables();
+await loadRegistry();
+await ensureIndexes();
+await syncAllSearch();
+await loadRoles();
+await seedAdmin();
 onSchemaChange(() => cache.clear());
 provideServices(services);
 await loadHookFiles(config.extensionsDir);
-startApps();
+await startApps();
 
 // /stingray/_/api/… is /api/…: a site on the same domain only has to pass /stingray/* on.
 const app = new Hono<AppEnv>({
@@ -120,14 +122,27 @@ for (const prefix of ["/api", "/graphql", "/auth", "/custom"]) {
 }
 
 /* For load balancers and containers: 503 while stopping, or when the database does not answer. */
-app.get("/health", (c) => {
+app.get("/health", async (c) => {
   if (isStopping()) return c.json({ ok: false, stopping: true }, 503);
   try {
-    get("SELECT 1");
+    await getOne("SELECT 1");
   } catch {
     return c.json({ ok: false }, 503);
   }
   return c.json({ ok: true, env: config.env });
+});
+/* While the data moves to another database: reading goes on, writing waits. */
+app.use("*", async (c, next) => {
+  const { method, path } = c.req;
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS" || path === "/system/database/switch" || (method === "POST" && /^\/api\/[^/]+\/query$/.test(path))) return next();
+  if (path === "/graphql" && !/\bmutation\b/.test(await c.req.text())) return next();
+  if (isPaused()) return c.json({ error: "The database is being changed: try again in a moment" }, 503, { "retry-after": "10" });
+  const end = beginWrite();
+  try {
+    await next();
+  } finally {
+    end();
+  }
 });
 app.get("/openapi.json", (c) => c.json(buildOpenApi()));
 
@@ -182,12 +197,12 @@ app.get("/media/:id/:name?", async (c) => {
 });
 
 /* Site preview: one record as editors see it, pending draft included, with a signed token. */
-app.get("/preview/:model/:id", (c) => {
+app.get("/preview/:model/:id", async (c) => {
   const { model, id } = c.req.param();
   verifyPreviewToken(model, id, c.req.query("token") ?? "");
   c.header("cache-control", "no-store");
   c.header("x-robots-tag", "noindex");
-  return c.json({ data: previewRecord(model, id, { locale: c.req.query("locale"), richText: c.req.query("richText") }) });
+  return c.json({ data: await previewRecord(model, id, { locale: c.req.query("locale"), richText: c.req.query("richText") }) });
 });
 
 /* Icons and screenshots of apps, for <img> in the panel. An SVG opened on its own cannot run scripts. */
@@ -234,10 +249,10 @@ app.get("/", (c) => c.redirect(existsSync(dist) ? `${PANEL}/` : "/openapi.json")
 
 startWebhookWorker();
 // Scheduled publishing: every 30 s, records whose _publish_at has passed go live.
-setInterval(() => {
+setInterval(async () => {
   if (isStopping()) return;
   try {
-    runScheduledPublishing();
+    await runScheduledPublishing();
   } catch (error) {
     console.error("[stingray] scheduled publishing:", error);
   }
@@ -245,11 +260,11 @@ setInterval(() => {
 // Automatic backups: checked every 5 minutes against the configured interval.
 setInterval(() => runScheduledBackup().catch((error) => console.error("[stingray] scheduled backup:", error)), 5 * 60_000).unref();
 // Tables grow: SQLite looks again at the ones that changed a lot.
-setInterval(() => !isStopping() && refreshStatistics(), 60 * 60_000).unref();
+setInterval(() => void (!isStopping() && refreshStatistics()), 60 * 60_000).unref();
 startAutomations();
 
-const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
-  console.log(`[stingray] API on http://localhost:${info.port} (${config.env}) · db ${config.dbPath}`);
+const server = serve({ fetch: app.fetch, port: config.port }, async (info) => {
+  console.log(`[stingray] API on http://localhost:${info.port} (${config.env}) · ${database.kind === "sqlite" ? config.dbPath : await database.version()}`);
 });
 
 /**
@@ -273,14 +288,15 @@ async function shutdown(why: string) {
   }
   await Promise.race([flushAudit(), new Promise((r) => setTimeout(r, 1000))]);
   try {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    db.close();
+    await database.close();
   } catch (error) {
     console.error("[stingray] closing the database:", (error as Error).message);
   }
   console.log("[stingray] stopped");
   process.exit(0);
 }
+// An extension that forgets an `await` (db.run, email.send…) must not stop the server for everybody.
+process.on("unhandledRejection", (error) => console.error("[stingray] a call that nobody awaited failed:", error));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 // Windows has no signals to catch: `stingray dev` and PM2 send this message instead.

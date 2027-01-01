@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { freePort } from "./harness.js";
+import { dropDatabase, newDatabase } from "./db.js";
 
 /**
  * End-to-end: a real server on its own temporary database, media folder and migrations, with an
@@ -18,6 +19,7 @@ import { freePort } from "./harness.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-e2e-"));
+const database = newDatabase(dir);
 const port = await freePort();
 const B = `http://localhost:${port}`;
 const admin = { email: "admin@e2e.test", password: randomBytes(12).toString("hex") };
@@ -57,7 +59,8 @@ before(async () => {
     env: {
       ...process.env,
       STINGRAY_PORT: String(port),
-      STINGRAY_DB: join(dir, "stingray.db"),
+      STINGRAY_DB: database,
+      STINGRAY_DATA_DIR: dir,
       STINGRAY_MEDIA_DIR: join(dir, "media"),
       STINGRAY_MIGRATIONS_DIR: join(dir, "migrations"),
       STINGRAY_EXTENSIONS_DIR: join(dir, "extensions"),
@@ -81,6 +84,7 @@ after(async () => {
     child.kill();
     await exited;
   }
+  await dropDatabase(database);
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

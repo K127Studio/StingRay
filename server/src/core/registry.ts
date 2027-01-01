@@ -1,31 +1,44 @@
-import { all, run, now } from "./db.js";
+import { getAll, now, run } from "../lib/db/index.js";
 import { normalizeModelPagination } from "./pagination.js";
 import { HttpError, IDENT, type ComponentDef, type FieldDef, type IndexDef, type ModelDef, type RelationDef } from "./types.js";
 
 const models = new Map<string, ModelDef>();
 const components = new Map<string, ComponentDef>();
-const listeners = new Set<() => void>();
+const listeners = new Set<() => unknown>();
 
-export function loadRegistry() {
+export async function loadRegistry() {
+  // Both read before the maps are touched: a request in between finds the old ones, not half of the new.
+  const modelRows = await getAll<{ definition: string }>(`SELECT definition FROM _sr_models ORDER BY name`);
+  const componentRows = await getAll<{ definition: string }>(`SELECT definition FROM _sr_components ORDER BY name`);
   models.clear();
   components.clear();
-  for (const row of all<{ definition: string }>(`SELECT definition FROM _sr_models ORDER BY name`)) {
+  for (const row of modelRows) {
     const def = normalizeModel(JSON.parse(row.definition));
     models.set(def.name, def);
   }
-  for (const row of all<{ definition: string }>(`SELECT definition FROM _sr_components ORDER BY name`)) {
+  for (const row of componentRows) {
     const def = JSON.parse(row.definition) as ComponentDef;
     components.set(def.name, def);
   }
 }
 
-export function onSchemaChange(fn: () => void) {
+export function onSchemaChange(fn: () => unknown) {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
-export function emitSchemaChange() {
-  for (const fn of listeners) fn();
+export async function emitSchemaChange() {
+  for (const fn of listeners) await fn();
 }
+
+let changing: Promise<unknown> = Promise.resolve();
+/** Changes of the schema go one at a time: each compares the tables with the models as the one before left them. */
+export const oneAtATime =
+  <A extends unknown[], R>(change: (...args: A) => Promise<R>) =>
+  (...args: A): Promise<R> => {
+    const mine = changing.then(() => change(...args));
+    changing = mine.catch(() => {});
+    return mine;
+  };
 
 export const listModels = () => [...models.values()];
 export const hasModel = (name: string) => models.has(name);
@@ -42,8 +55,8 @@ export function getComponent(name: string) {
   return component;
 }
 
-export function storeModel(def: ModelDef) {
-  run(
+export async function storeModel(def: ModelDef) {
+  await run(
     `INSERT INTO _sr_models (name, table_name, definition, introspected, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(name) DO UPDATE SET table_name = excluded.table_name, definition = excluded.definition,
@@ -53,13 +66,13 @@ export function storeModel(def: ModelDef) {
   models.set(def.name, def);
 }
 
-export function unstoreModel(name: string) {
-  run(`DELETE FROM _sr_models WHERE name = ?`, [name]);
+export async function unstoreModel(name: string) {
+  await run(`DELETE FROM _sr_models WHERE name = ?`, [name]);
   models.delete(name);
 }
 
-export function storeComponent(def: ComponentDef) {
-  run(
+export async function storeComponent(def: ComponentDef) {
+  await run(
     `INSERT INTO _sr_components (name, definition, updated_at) VALUES (?, ?, ?)
      ON CONFLICT(name) DO UPDATE SET definition = excluded.definition, updated_at = excluded.updated_at`,
     [def.name, def, now()],
@@ -67,8 +80,8 @@ export function storeComponent(def: ComponentDef) {
   components.set(def.name, def);
 }
 
-export function unstoreComponent(name: string) {
-  run(`DELETE FROM _sr_components WHERE name = ?`, [name]);
+export async function unstoreComponent(name: string) {
+  await run(`DELETE FROM _sr_components WHERE name = ?`, [name]);
   components.delete(name);
 }
 
@@ -204,6 +217,13 @@ export function physicalColumns(model: ModelDef): string[] {
   if (model.softDelete) cols.push("deleted_at");
   if (model.drafts) cols.push("_status", "_published_at", "_publish_at", "_draft");
   return [...new Set(cols)];
+}
+
+/** Whether a row may have no value there. */
+export function isNullable(model: ModelDef, column: string) {
+  if (column === model.primaryKey) return false;
+  const field = fieldOf(model, column);
+  return !(field ? field.required && !field.condition && field.type !== "virtual" && !model.introspected : column === "_status");
 }
 
 export function fieldOf(model: ModelDef, name: string) {

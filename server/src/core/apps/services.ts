@@ -1,6 +1,6 @@
 import { createAi } from "../ai/index.js";
 import { AiError } from "../ai/types.js";
-import { get, now, run } from "../db.js";
+import { getOne, now, run } from "../../lib/db/index.js";
 import { sendEmail } from "../email/send.js";
 import { uploadMedia } from "../media.js";
 import { createRecord, deleteRecord, mergeTranslations, publishRecord, readTranslations, updateRecord } from "../mutations.js";
@@ -172,8 +172,8 @@ export function createServices(appId: string, granted: AppPermissions, signal: A
       async translations(model, id, options) {
         read();
         const def = getModel(model);
-        const live = readTranslations(def, id);
-        return options?.pending ? mergeTranslations(live, rawRecord(def, id)?._draft?.__translations) : live;
+        const live = await readTranslations(def, id);
+        return options?.pending ? mergeTranslations(live, (await rawRecord(def, id))?._draft?.__translations) : live;
       },
       async create(model, data) {
         write();
@@ -189,18 +189,18 @@ export function createServices(appId: string, granted: AppPermissions, signal: A
       },
       async publish(model, id) {
         write();
-        return publishRecord(SYSTEM_CTX, model, id) as Data;
+        return await publishRecord(SYSTEM_CTX, model, id) as Data;
       },
       async notes(model, id) {
-        const row = get<{ data: string }>(`SELECT data FROM _sr_app_notes WHERE app_id = ? AND model = ? AND record_id = ?`, [appId, model, String(id)]);
+        const row = await getOne<{ data: string }>(`SELECT data FROM _sr_app_notes WHERE app_id = ? AND model = ? AND record_id = ?`, [appId, model, String(id)]);
         return row ? JSON.parse(row.data) : null;
       },
       async setNotes(model, id, notes) {
         const key = [appId, model, String(id)];
-        if (notes === null || notes === undefined) return void run(`DELETE FROM _sr_app_notes WHERE app_id = ? AND model = ? AND record_id = ?`, key);
+        if (notes === null || notes === undefined) return void (await run(`DELETE FROM _sr_app_notes WHERE app_id = ? AND model = ? AND record_id = ?`, key));
         const data = JSON.stringify(notes);
         if (data.length > MAX_NOTES) throw new AppStop(`Notes about a record can be ${MAX_NOTES / 1000} KB at most`);
-        run(`INSERT INTO _sr_app_notes (app_id, model, record_id, data, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_id, model, record_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, [...key, data, now()]);
+        await run(`INSERT INTO _sr_app_notes (app_id, model, record_id, data, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_id, model, record_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, [...key, data, now()]);
       },
     },
     email: {
@@ -211,14 +211,14 @@ export function createServices(appId: string, granted: AppPermissions, signal: A
     },
     settings: {
       async save(values) {
-        secrets.push(...patchSettings(appId, values));
+        secrets.push(...await patchSettings(appId, values));
         Object.assign(settings, values);
       },
     },
     media: {
       async upload({ name, type, data, alt, folder }) {
         need(granted.media, "add media");
-        return uploadMedia(new File([data as BlobPart], name, { type }), alt, folder) as unknown as Promise<Data>;
+        return await uploadMedia(new File([data as BlobPart], name, { type }), alt, folder) as unknown as Promise<Data>;
       },
     },
   };

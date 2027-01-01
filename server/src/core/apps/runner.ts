@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { config } from "../../config.js";
 import { changedFields, matchRecord } from "../conditions.js";
-import { all, get, now, run } from "../db.js";
-import { bus, type ChangeEvent } from "../events.js";
+import { getAll, getOne, now, run, insert } from "../../lib/db/index.js";
+import { onChange, type ChangeEvent } from "../events.js";
 import { registerHooks, type HookEvent } from "../hooks.js";
-import { isStopping, track } from "../lifecycle.js";
+import { isResting, track } from "../lifecycle.js";
 import { mergeTranslations } from "../mutations.js";
 import { rawRecord } from "../query.js";
 import { getModel, hasModel, onSchemaChange } from "../registry.js";
@@ -70,9 +70,9 @@ const inOrigin = <T>(work: Work, fn: () => Promise<T>) => requestStore.run(work.
 /** Loads the app, runs it and does what it returned, all within a time limit. Secrets are removed from the log and from errors. */
 async function execute(work: Work): Promise<Data[]> {
   const { connection: c, log } = work;
-  const entry = findApp(c.app_id);
+  const entry = await findApp(c.app_id);
   const { manifest } = entry;
-  const installed = getInstalled(c.app_id);
+  const installed = await getInstalled(c.app_id);
   const model = getModel(c.model);
   const { values, missing, secrets } = resolveSettings(manifest, installed.settings);
   const redact = (s: string) => secrets.reduce((text, secret) => text.replaceAll(secret, "•••"), s);
@@ -125,13 +125,13 @@ async function execute(work: Work): Promise<Data[]> {
 }
 
 /** The line in Runs of an app that ran at once, without the queue. */
-function remember(c: AppConnection, event: AppContext["event"], id: string | number | undefined, started: number, log: string[], error: Error | null) {
+async function remember(c: AppConnection, event: AppContext["event"], id: string | number | undefined, started: number, log: string[], error: Error | null) {
   try {
-    run(
+    await run(
       `INSERT INTO _sr_app_runs (app_id, connection_id, model, record_id, event, status, attempts, log, error, duration_ms, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
       [c.app_id, c.id, c.model, id === undefined ? null : String(id), event, error ? "failed" : "success", log, error?.message ?? null, Math.round(performance.now() - started), now(), now()],
     );
-    prune(c.app_id);
+    await prune(c.app_id);
   } catch {
     /* the app was removed while it ran */
   }
@@ -144,7 +144,7 @@ async function runBefore(event: AppEvent, e: HookEvent) {
   if (chain.length >= MAX_CHAIN) return;
   let data = e.data;
   let changed = false;
-  for (const c of connectionsFor(e.model.name, event)) {
+  for (const c of await connectionsFor(e.model.name, event)) {
     if (chain.includes(c.id)) continue;
     const record = e.previous ?? null;
     if (c.conditions && !matchRecord(c.conditions, event === "beforeDelete" ? record : { ...record, ...data }, event === "beforeDelete" ? null : record)) continue;
@@ -162,7 +162,7 @@ async function runBefore(event: AppEvent, e: HookEvent) {
     } catch (err) {
       error = err as Error;
     }
-    remember(c, event, e.id, started, log, error);
+    await remember(c, event, e.id, started, log, error);
     // ctx.reject() always refuses the operation; other failures only when the connection says so.
     if (error && (c.on_error === "block" || error instanceof AppRejection)) throw new HttpError(422, error.message);
   }
@@ -171,31 +171,27 @@ async function runBefore(event: AppEvent, e: HookEvent) {
 
 /* ----------------------------------------------------------------- after*: queue */
 
-function enqueue(c: AppConnection, event: AppContext["event"], id: string | number, change: Omit<Payload, "request">, chain: number[]) {
+async function enqueue(c: AppConnection, event: AppContext["event"], id: string | number, change: Omit<Payload, "request">, chain: number[]) {
   // Addresses and devices are personal data: kept in the queue only for apps allowed to see them.
-  const payload: Payload = { ...change, request: getInstalled(c.app_id).granted.request ? currentRequest() : null };
-  const res = run(
+  const payload: Payload = { ...change, request: (await getInstalled(c.app_id)).granted.request ? currentRequest() : null };
+  const newId = await insert(
     `INSERT INTO _sr_app_runs (app_id, connection_id, model, record_id, event, status, next_attempt_at, payload, chain, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
     [c.app_id, c.id, c.model, String(id), event, now(), payload, chain, now(), now()],
   );
-  setImmediate(processRuns);
-  return Number(res.lastInsertRowid);
+  wake();
+  return newId;
 }
 
-function onChange(change: ChangeEvent) {
+async function follow(change: ChangeEvent) {
   const chain = chainStore.getStore() ?? [];
   if (chain.length >= MAX_CHAIN) return;
-  try {
-    for (const c of connectionsFor(change.model, AFTER[change.event])) {
-      if (!chain.includes(c.id) && (!c.conditions || matchRecord(c.conditions, change.record, change.previous))) enqueue(c, AFTER[change.event], change.id, { record: change.record, previous: change.previous ?? null, at: change.at }, chain);
-    }
-  } catch (error) {
-    // The record is saved already: a queue problem must not fail the request.
-    console.error("[stingray] apps:", error);
+  for (const c of await connectionsFor(change.model, AFTER[change.event])) {
+    if (!chain.includes(c.id) && (!c.conditions || matchRecord(c.conditions, change.record, change.previous))) await enqueue(c, AFTER[change.event], change.id, { record: change.record, previous: change.previous ?? null, at: change.at }, chain);
   }
 }
 
 const running = new Set<number>();
+const wake = () => void setImmediate(() => processRuns().catch((error) => console.error("[stingray] apps:", error)));
 
 async function runOne(row: any) {
   const attempt = row.attempts + 1;
@@ -212,32 +208,34 @@ async function runOne(row: any) {
       now(),
       row.id,
     ]);
-  run(`UPDATE _sr_app_runs SET status = 'running', attempts = ?, updated_at = ? WHERE id = ?`, [attempt, now(), row.id]);
+  // Read a moment ago: only who changes it from "waiting" runs it.
+  const { changes } = await run(`UPDATE _sr_app_runs SET status = 'running', attempts = ?, updated_at = ? WHERE id = ? AND attempts = ? AND status IN ('pending', 'retrying')`, [attempt, now(), row.id, row.attempts]);
+  if (!changes) return;
   try {
-    const connection = getConnection(row.connection_id);
-    if (row.event !== "manual" && (!connection.enabled || !getInstalled(row.app_id).enabled)) return void finish("skipped", "Turned off before it could run");
+    const connection = await getConnection(row.connection_id);
+    if (row.event !== "manual" && (!connection.enabled || !(await getInstalled(row.app_id)).enabled)) return void (await finish("skipped", "Turned off before it could run"));
     const { record, previous, at = row.created_at, request = null } = JSON.parse(row.payload) as Payload;
     const id = getModel(row.model).primaryKeyType === "TEXT" ? row.record_id : Number(row.record_id);
     await execute({ connection, event: row.event, id, record, previous, at, request, data: null, attempt, chain: JSON.parse(row.chain), log });
-    finish("success", null);
+    await finish("success", null);
   } catch (error) {
     const giveUp = error instanceof AppRejection || error instanceof AppStop || error instanceof HttpError || attempt >= MAX_ATTEMPTS;
-    finish(giveUp ? "failed" : "retrying", (error as Error).message, giveUp ? null : new Date(Date.now() + retryDelay(attempt)).toISOString());
+    await finish(giveUp ? "failed" : "retrying", (error as Error).message, giveUp ? null : new Date(Date.now() + retryDelay(attempt)).toISOString());
   }
-  prune(row.app_id);
+  await prune(row.app_id);
 }
 
-export function processRuns() {
+export async function processRuns() {
   // Stopping: queued runs stay in the database and go on after the restart.
-  if (isStopping() || running.size >= MAX_PARALLEL) return;
-  const due = all(
+  if (isResting() || running.size >= MAX_PARALLEL) return;
+  const due = await getAll(
     `SELECT * FROM _sr_app_runs r WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ?
        AND NOT EXISTS (SELECT 1 FROM _sr_app_runs p WHERE p.connection_id = r.connection_id AND p.record_id = r.record_id AND p.id < r.id AND p.status IN ('pending', 'retrying', 'running'))
      ORDER BY id LIMIT ?`,
     [now(), MAX_PARALLEL - running.size],
   );
   for (const row of due) {
-    if (running.has(row.id)) continue;
+    if (running.has(row.id) || running.size >= MAX_PARALLEL) continue;
     running.add(row.id);
     // Outside any app's context: the chain of a run is the one stored with it.
     chainStore.run([], () =>
@@ -245,26 +243,26 @@ export function processRuns() {
         .catch((error) => console.error("[stingray] apps:", error))
         .finally(() => {
           running.delete(row.id);
-          setImmediate(processRuns);
+          wake();
         }),
     );
   }
 }
 
-function prune(appId: string) {
-  run(`DELETE FROM _sr_app_runs WHERE app_id = ? AND status IN ('success', 'failed', 'skipped') AND id <= (SELECT id FROM _sr_app_runs WHERE app_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`, [appId, appId, KEEP_RUNS]);
+async function prune(appId: string) {
+  await run(`DELETE FROM _sr_app_runs WHERE app_id = ? AND status IN ('success', 'failed', 'skipped') AND id <= (SELECT id FROM _sr_app_runs WHERE app_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`, [appId, appId, KEEP_RUNS]);
 }
 
 /* ----------------------------------------------------------------- admin operations */
 
-export function runOnRecord(appId: string, connectionId: number, recordId: unknown) {
-  const c = getConnection(connectionId);
+export async function runOnRecord(appId: string, connectionId: number, recordId: unknown) {
+  const c = await getConnection(connectionId);
   if (c.app_id !== appId) throw new HttpError(404, "Connection not found");
   if (!hasModel(c.model)) throw new HttpError(400, "This model no longer exists");
   const model = getModel(c.model);
-  const record = recordId === undefined || recordId === "" ? null : rawRecord(model, recordId as string);
+  const record = recordId === undefined || recordId === "" ? null : await rawRecord(model, recordId as string);
   if (!record) throw new HttpError(404, `${c.model} ${recordId ?? ""} not found`);
-  return { runId: enqueue(c, "manual", record[model.primaryKey], { record, previous: null, at: now() }, []) };
+  return { runId: await enqueue(c, "manual", record[model.primaryKey], { record, previous: null, at: now() }, []) };
 }
 
 /**
@@ -273,11 +271,11 @@ export function runOnRecord(appId: string, connectionId: number, recordId: unkno
  * it as ctx.input. No further tries: the caller hears what went wrong.
  */
 export async function runApp(appId: string, { model: name, id, input }: { model: string; id: string | number; input?: unknown }): Promise<Data> {
-  if (!getInstalled(appId).enabled) throw new HttpError(409, `${appId} is switched off`);
-  const connection = listConnections(appId).find((c) => c.model === name && c.enabled);
+  if (!(await getInstalled(appId)).enabled) throw new HttpError(409, `${appId} is switched off`);
+  const connection = (await listConnections(appId)).find((c) => c.model === name && c.enabled);
   if (!connection) throw new HttpError(409, `${appId} is not connected to ${name}`);
   const model = getModel(name);
-  const record = rawRecord(model, id);
+  const record = await rawRecord(model, id);
   if (!record) throw new HttpError(404, `${name} ${id} not found`);
   const log: string[] = [];
   const started = performance.now();
@@ -288,21 +286,21 @@ export async function runApp(appId: string, { model: name, id, input }: { model:
   } catch (error) {
     failure = error as Error;
   }
-  remember(connection, "manual", id, started, log, failure);
+  await remember(connection, "manual", id, started, log, failure);
   if (failure) throw failure instanceof HttpError ? failure : new HttpError(failure instanceof AppRejection ? 422 : 502, failure.message);
   return reply[appId] ?? {};
 }
 
-export function retryRun(appId: string, id: number) {
-  const row = get(`SELECT * FROM _sr_app_runs WHERE id = ? AND app_id = ?`, [id, appId]);
+export async function retryRun(appId: string, id: number) {
+  const row = await getOne(`SELECT * FROM _sr_app_runs WHERE id = ? AND app_id = ?`, [id, appId]);
   if (!row) throw new HttpError(404, "Run not found");
   if (row.status !== "failed" || !row.payload) throw new HttpError(409, "Only failed after-save runs can be retried");
-  run(`UPDATE _sr_app_runs SET status = 'pending', attempts = 0, error = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?`, [now(), now(), id]);
-  setImmediate(processRuns);
+  await run(`UPDATE _sr_app_runs SET status = 'pending', attempts = 0, error = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?`, [now(), now(), id]);
+  wake();
 }
 
-export function listAppRuns(appId: string) {
-  return all(`SELECT id, connection_id, model, record_id, event, status, attempts, next_attempt_at, log, error, duration_ms, created_at, payload IS NOT NULL AS retryable FROM _sr_app_runs WHERE app_id = ? ORDER BY id DESC LIMIT 100`, [appId]).map((r) => ({
+export async function listAppRuns(appId: string) {
+  return (await getAll(`SELECT id, connection_id, model, record_id, event, status, attempts, next_attempt_at, log, error, duration_ms, created_at, payload IS NOT NULL AS retryable FROM _sr_app_runs WHERE app_id = ? ORDER BY id DESC LIMIT 100`, [appId])).map((r) => ({
     ...r,
     log: JSON.parse(r.log),
     retryable: !!r.retryable && r.status === "failed",
@@ -310,8 +308,8 @@ export function listAppRuns(appId: string) {
 }
 
 export async function testApp(id: string) {
-  const entry = findApp(id);
-  const installed = getInstalled(id);
+  const entry = await findApp(id);
+  const installed = await getInstalled(id);
   const { values, missing, secrets } = resolveSettings(entry.manifest, installed.settings);
   if (missing.length) throw new HttpError(400, `Not set up yet: ${missing.join(", ")}`);
   const app = await loadModule(entry);
@@ -327,20 +325,20 @@ export async function testApp(id: string) {
   }
 }
 
-export function startApps() {
+export async function startApps() {
   // Runs cut off by a crash or a forced stop start again.
-  run(`UPDATE _sr_app_runs SET status = 'pending', next_attempt_at = ? WHERE status = 'running'`, [now()]);
+  await run(`UPDATE _sr_app_runs SET status = 'pending', next_attempt_at = ? WHERE status = 'running'`, [now()]);
   registerHooks(
     {
       model: "*",
-      beforeCreate: (e) => runBefore("beforeCreate", e) as any,
-      beforeUpdate: (e) => runBefore("beforeUpdate", e) as any,
+      beforeCreate: async (e) => await runBefore("beforeCreate", e) as any,
+      beforeUpdate: async (e) => await runBefore("beforeUpdate", e) as any,
       beforeDelete: async (e) => void (await runBefore("beforeDelete", e)),
     },
     "apps",
   );
-  bus.on("change", onChange);
+  onChange(follow);
   // Restoring a backup made before apps existed drops these tables, and every save looks them up.
   onSchemaChange(bootstrapAppTables);
-  setInterval(processRuns, Math.min(2000, config.schedulerIntervalMs)).unref();
+  setInterval(wake, Math.min(2000, config.schedulerIntervalMs)).unref();
 }

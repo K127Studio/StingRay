@@ -8,7 +8,7 @@ export const name = "Stingray";
 export const pkg = "stingray-cms";
 export const install = ["npm", "install", process.env.STINGRAY_PACKAGE ?? "stingray-cms@latest", "--no-audit", "--no-fund"];
 const admin = { email: "admin@example.com", password: "bench-only-password" };
-export const env = (port) => ({ STINGRAY_PORT: port, STINGRAY_DB: "data.db", STINGRAY_APP_REGISTRIES: "none", STINGRAY_ENV: "development", JWT_SECRET: "bench-secret-0123456789abcdef0123456789", ADMIN_EMAIL: admin.email, ADMIN_PASSWORD: admin.password, PUBLIC_URL: `http://127.0.0.1:${port}` });
+export const env = (port, postgres) => ({ STINGRAY_PORT: port, STINGRAY_DB: postgres ?? "data.db", STINGRAY_APP_REGISTRIES: "none", STINGRAY_ENV: "development", JWT_SECRET: "bench-secret-0123456789abcdef0123456789", ADMIN_EMAIL: admin.email, ADMIN_PASSWORD: admin.password, PUBLIC_URL: `http://127.0.0.1:${port}` });
 export const start = ["node_modules/stingray-cms/bin/stingray.js", "start"];
 export const health = "/health";
 export const dbFile = (dir) => join(dir, "data.db");

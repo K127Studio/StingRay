@@ -1,4 +1,4 @@
-import { all, get } from "./db.js";
+import { database } from "../lib/db/index.js";
 
 /**
  * What else changes when a table is written, and what a piece of SQL reads. It comes from the
@@ -22,21 +22,18 @@ const push = <T>(map: Map<string, T[]>, key: string, ...values: T[]) => void map
 /** Names that appear in the SQL. One too many only costs a cached answer; one too few would leave it old. */
 const namesIn = (sql: string, names: string[]) => names.filter((n) => sql.toLowerCase().includes(n));
 
-function current(): Graph {
-  const version = get<{ schema_version: number }>(`PRAGMA schema_version`)!.schema_version;
+/** Reads it again when the structure of the database has changed. */
+export async function loadDependencies(): Promise<Graph> {
+  const version = await database.structureVersion();
   if (graph?.version === version) return graph;
-  // Not the triggers of the text indexes: they change nothing that a query can show.
-  const objects = all<{ type: string; name: string; tbl_name: string; sql: string | null }>(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE '%.tri.a_'`);
+  const { objects, keys } = await database.structure();
   const names = objects.filter((o) => o.type !== "trigger").map((o) => o.name.toLowerCase());
   const next: Graph = { version, names, views: new Map(), triggers: new Map(), children: new Map() };
   for (const o of objects) {
-    if (o.type === "view") next.views.set(o.name.toLowerCase(), namesIn(o.sql ?? "", names));
-    if (o.type === "trigger") push(next.triggers, o.tbl_name.toLowerCase(), ...namesIn(o.sql ?? "", names));
+    if (o.type === "view") next.views.set(o.name.toLowerCase(), namesIn(o.sql, names));
+    if (o.type === "trigger") push(next.triggers, o.table.toLowerCase(), ...namesIn(o.sql, names));
   }
-  for (const k of all<{ child: string; parent: string; on_delete: string; on_update: string }>(
-    `SELECT m.name AS child, f."table" AS parent, f.on_delete, f.on_update FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table'`,
-  ))
-    push(next.children, k.parent.toLowerCase(), { table: k.child.toLowerCase(), onDelete: k.on_delete.toUpperCase(), onUpdate: k.on_update.toUpperCase() });
+  for (const k of keys) push(next.children, k.parent.toLowerCase(), { table: k.child.toLowerCase(), onDelete: k.onDelete, onUpdate: k.onUpdate });
   return (graph = next);
 }
 
@@ -46,8 +43,8 @@ const changes = (action: string) => action === "CASCADE" || action === "SET NULL
  * The tables a write to `table` can change: the table, those its triggers name and, when rows were
  * deleted, those the foreign keys empty (SET NULL) or delete from in turn (CASCADE).
  */
-export function affectedTables(table: string, deleted: boolean): Set<string> {
-  const { triggers, children } = current();
+export async function affectedTables(table: string, deleted: boolean): Promise<Set<string>> {
+  const { triggers, children } = await loadDependencies();
   /** Table → whether its deletions were followed too. */
   const seen = new Map<string, boolean>();
   const visit = (name: string, rowsDeleted: boolean) => {
@@ -64,11 +61,11 @@ export function affectedTables(table: string, deleted: boolean): Set<string> {
   return new Set(seen.keys());
 }
 
-/** The tables that the subqueries of a computed field read, through views too. */
+/** The tables that the subqueries of a computed field read, through views too. After loadDependencies(). */
 export function tablesReadBy(expression: string): Set<string> {
   const out = new Set<string>();
   if (!/\bselect\b/i.test(expression)) return out;
-  const { names, views } = current();
+  const { names, views } = graph!;
   const visit = (name: string) => {
     if (out.has(name)) return;
     out.add(name);
@@ -79,4 +76,4 @@ export function tablesReadBy(expression: string): Set<string> {
 }
 
 /** Whether the value of a computed field changes by itself, with nobody writing. */
-export const isTimeDependent = (expression: string) => /'now'|\bcurrent_(date|time|timestamp)\b|\brandom(blob)?\s*\(|\b(date|time|datetime|julianday|unixepoch)\s*\(\s*\)/i.test(expression);
+export const isTimeDependent = (expression: string) => /'now'|\bnow\s*\(|\bcurrent_(date|time|timestamp)\b|\brandom(blob)?\s*\(|\b(date|time|datetime|julianday|unixepoch)\s*\(\s*\)/i.test(expression);

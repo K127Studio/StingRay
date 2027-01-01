@@ -1,143 +1,28 @@
 /** Makes the PDF report from results/*.json, in Stingray's own look: node benchmarks/report.mjs [it|en] [out.pdf] (needs Chrome or Edge). */
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { HERE, IDS, L, LANG, TESTS, bars, css, failed, grid, growth, key, list, mark, median, ms, n, pages, panel, percent, print, rate, read, sizeName, systems, table, value } from "./look.mjs";
 
-const LANG = process.argv[2] ?? "it";
-if (!["it", "en"].includes(LANG)) throw new Error("The language is it or en");
-const L = (it, en) => (LANG === "it" ? it : en);
-const HERE = fileURLToPath(new URL(".", import.meta.url));
-const ROOT = join(HERE, "..");
-const read = (name) => JSON.parse(readFileSync(join(HERE, "results", `${name}.json`), "utf8"));
 const SIZES = [10_000, 100_000, 1_000_000, 10_000_000];
 /** For each size: everyone, Stingray with its cache, Stingray without its text index. */
 const main = SIZES.map((x) => read(x)), cached = SIZES.map((x) => read(`${x}-cached`)), plain = SIZES.map((x) => read(`${x}-plain`));
 const all = [...main, ...cached, ...plain];
 const [small, , , big] = main;
 
-// The logo and its colors come from the panel, so the report follows them.
-const logoSource = readFileSync(join(ROOT, "web/src/components/Logo.tsx"), "utf8");
-const LOGO = /LOGO_PATH = "([^"]+)"/.exec(logoSource)[1];
-const [FROM, TO] = [/from: "(#\w+)"/, /to: "(#\w+)"/].map((r) => r.exec(logoSource)[1]);
-const font = (path) => pathToFileURL(join(ROOT, "node_modules", path)).href;
-
-const IDS = ["stingray", "directus", "payload", "strapi"];
-const TESTS = {
-  byId: [L("Un record per id", "One record by id"), L("La lettura più semplice", "The simplest read")],
-  bySlug: [L("Un record per slug", "One record by slug"), L("La pagina di un articolo", "The page of an article")],
-  newest: [L("Ultimi 25", "Latest 25"), L("La home di un blog", "The home page of a blog")],
-  category: [L("Ultimi 25 di una categoria", "Latest 25 of a category"), L("Filtro e ordinamento insieme", "Filter and sort together")],
-  withRelations: [L("25 con autore e tag", "25 with author and tags"), L("Una lista con le sue relazioni", "A list with its relations")],
-  byTag: [L("Ultimi 25 con un tag", "Latest 25 with a tag"), L("Filtro attraverso una relazione", "Filter through a relation")],
-  authorsWithPosts: [L("10 autori con 5 post", "10 authors, 5 posts each"), L("Pochi elementi per ciascuno", "A few items for each")],
-  contains: [L("Testo nel titolo", "Text in the title"), L("Una parte qualsiasi del titolo", "Any part of the title")],
-  create: [L("Creazione", "Create"), L("Un nuovo post", "A new post")],
-  update: [L("Modifica", "Update"), L("Un campo di un post", "One field of a post")],
-};
-const n = (x, digits = 0) => x.toLocaleString(L("it-IT", "en-GB"), { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: "always" });
-const ms = (x) => n(x, x < 10 ? 2 : 0);
-const rate = (x) => n(x, x < 1 ? 2 : x < 10 ? 1 : 0);
-const sizeName = (x) => (x < 1e6 ? n(x) : L(`${x / 1e6} ${x === 1e6 ? "milione" : "milioni"}`, `${x / 1e6} million`));
-const median = (list) => { const s = [...list].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
-const value = (r, id, test, key) => r.systems[id].scenarios[test]?.[key] ?? null;
-const failed = (r, id, test) => !!r.systems[id].scenarios[test]?.failed;
 const lead = (r, test) => value(r, "stingray", test, "rps") / Math.max(...IDS.slice(1).map((id) => value(r, id, test, "rps") ?? 0));
 const leads = main.map((r) => Object.keys(TESTS).map((t) => lead(r, t)));
 const heroes = leads.map(median), hero = heroes[3];
 if (leads.flat().some((x) => !(x > 1))) throw new Error("Stingray is not first everywhere: the text of the report says so, rewrite it");
 
-const mark = (size, id) => `<svg viewBox="0 0 32 32" width="${size}" height="${size}"><defs><linearGradient id="${id}" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="${FROM}"/><stop offset="1" stop-color="${TO}"/></linearGradient></defs><path d="${LOGO}" fill="url(#${id})"/></svg>`;
-const NONE = { failed: L("nessuna risposta", "no answer"), impossible: L("non possibile", "not possible") };
-/** Bars that share a baseline; each panel has its own scale unless `max` says otherwise. */
-const bars = (rows, format, max = Math.max(...rows.map((r) => r.value ?? 0))) => {
-  return `<div class="bars">${rows.map((r) => `<div class="row ${r.cls ?? ""}"><span class="name">${r.name}</span><span class="track">${r.value === null ? `<em>${r.failed ? NONE.failed : NONE.impossible}</em>` : `<i style="width:${Math.max((r.value / max) * 80, 0.6)}%"></i><b>${format(r.value)}</b>`}</span></div>`).join("")}</div>`;
-};
-/** Requests per second as the records grow: both scales are logarithmic, a flat line means no slowdown. */
-const LINES = { stingray: ["#8b8cf8", (x, y) => `<circle cx="${x}" cy="${y}" r="4"/>`], directus: ["#c98500", (x, y) => `<rect x="${x - 3.6}" y="${y - 3.6}" width="7.2" height="7.2"/>`], payload: ["#e35fa3", (x, y) => `<path d="M${x} ${y - 4.6}l4.4 7.8h-8.8z"/>`], strapi: ["#199e70", (x, y) => `<path d="M${x} ${y - 5}l5 5l-5 5l-5-5z"/>`] };
-const growth = (test) => {
-  const [low, high] = [0.05, 6000], X = (i) => 48 + i * 77, Y = (v) => 12 + (1 - Math.log(v / low) / Math.log(high / low)) * 130;
-  const ticks = [0.1, 1, 10, 100, 1000].map((v) => `<line x1="34" x2="300" y1="${Y(v)}" y2="${Y(v)}" stroke="#ffffff14"/><text x="28" y="${Y(v) + 3.5}" text-anchor="end">${n(v, v < 1 ? 1 : 0)}</text>`).join("");
-  const lines = [...IDS].reverse().map((id) => {
-    const [color, shape] = LINES[id], points = main.map((r, i) => [X(i), value(r, id, test, "rps"), failed(r, id, test)]);
-    const good = points.filter((q) => q[1] !== null);
-    if (!good.length) return "";
-    const lost = points.filter((q) => q[2]).map(([x]) => { const px = x + (IDS.indexOf(id) - 2) * 13; return `<path d="M${px - 3.6} 147.4l7.2 7.2m0-7.2l-7.2 7.2" stroke="${color}" stroke-width="2.2"/>`; }).join("");
-    return `<polyline points="${good.map(([x, v]) => `${x},${Y(v)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2"/><g fill="${color}" stroke="#141416" stroke-width="1.5">${good.map(([x, v]) => shape(x, Y(v))).join("")}</g>${lost}`;
-  }).join("");
-  return `<svg class="lines" viewBox="0 0 306 174">${ticks}${SIZES.map((x, i) => `<text x="${X(i)}" y="170" text-anchor="middle">${sizeName(x)}</text>`).join("")}${lines}</svg>`;
-};
-const key = `<div class="legend">${IDS.map((id) => `<span><svg viewBox="0 0 12 12" width="3.4mm" height="3.4mm" fill="${LINES[id][0]}">${LINES[id][1](6, 6)}</svg>${big.systems[id].name}</span>`).join("")}<span><svg viewBox="0 0 12 12" width="3.4mm" height="3.4mm"><path d="M2 2l8 8m0-8l-8 8" stroke="#d4d4d8" stroke-width="2"/></svg>${L("Nessuna risposta in 60 secondi", "No answer in 60 seconds")}</span></div>`;
-const systems = (get, lost = () => false) => IDS.map((id) => ({ name: big.systems[id].name, value: get(id), failed: lost(id), cls: id === "stingray" ? "us" : "" }));
-const panel = (title, sub, body, cls = "") => `<div class="panel ${cls}"><h3>${title}</h3><p class="sub">${sub}</p>${body}</div>`;
-const grid = (r, key, format) => `<div class="grid">${Object.entries(TESTS).map(([t, [title, sub]]) => panel(title, sub, bars(systems((id) => value(r, id, t, key), (id) => failed(r, id, t)), format))).join("")}</div>`;
-
-let pageNumber = 0;
-const page = (kicker, title, intro, body) => `<section><header>${mark(20, `m${++pageNumber}`)}<span>Stingray</span><span class="kicker">${kicker}</span></header><h2>${title}</h2><p class="intro">${intro}</p>${body}<footer><span>Benchmark 2026 · Stingray ${big.systems.stingray.version}</span><span>${pageNumber + 1}</span></footer></section>`;
-const table = (title, r, key, format, lowIsBest) => `<h3 class="cap">${title}</h3><table><thead><tr><th></th>${IDS.map((id) => `<th>${r.systems[id].name}</th>`).join("")}</tr></thead><tbody>${Object.entries(TESTS).map(([t, [name]]) => {
-  const list = IDS.map((id) => value(r, id, t, key)), best = (lowIsBest ? Math.min : Math.max)(...list.filter((x) => x !== null));
-  return `<tr><td>${name}</td>${list.map((x, i) => `<td class="${x === best && x !== null ? "best" : ""}">${x !== null ? format(x) : failed(r, IDS[i], t) ? "✕" : r.systems[IDS[i]].scenarios[t]?.alone ? "·" : "–"}</td>`).join("")}</tr>`;
-}).join("")}</tbody></table>`;
-
+const page = pages(`Benchmark 2026 · Stingray ${big.systems.stingray.version}`);
 const S = (r, t, key = "rps") => value(r, "stingray", t, key);
 const kept = (id, t) => (value(big, id, t, "rps") === null ? null : (value(big, id, t, "rps") / value(small, id, t, "rps")) * 100);
-const percent = (x) => `${n(x)}%`;
 // A question that got no answer twice was not asked a third time.
 const measures = all.reduce((sum, r) => sum + Object.values(r.systems).reduce((a, s) => a + Object.values(s.scenarios).reduce((b, x) => b + (x.failed ? 2 : x.rpsRounds.length), 0), 0), 0);
 const unsteady = all.reduce((sum, r) => sum + r.unsteady, 0);
 const date = new Date(all.map((r) => r.date).sort().at(-1)).toLocaleDateString(L("it-IT", "en-GB"), { day: "numeric", month: "long", year: "numeric" });
-const list = (items) => `<ul>${items.map(([b, t]) => `<li><b>${b}</b><span>${t}</span></li>`).join("")}</ul>`;
 
 const cacheTests = Object.entries(TESTS).filter(([t]) => !["create", "update"].includes(t));
 const html = `<!doctype html><html lang="${LANG}"><meta charset="utf-8"><title>${L("Benchmark Stingray 2026", "Stingray benchmark 2026")}</title><style>
-@font-face { font-family: Inter; src: url("${font("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")}"); font-weight: 100 900; }
-@font-face { font-family: Mono; src: url("${font("@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2")}"); }
-@page { size: 210mm 297mm; margin: 0; }
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { font: 400 9.5pt/1.5 Inter; color: #f4f4f5; background: #0a0a0a; }
-section { position: relative; width: 210mm; height: 297mm; padding: 15mm 16mm 0; overflow: hidden; break-after: page; background: radial-gradient(110mm 70mm at 0 0, #6366f126, transparent), radial-gradient(110mm 70mm at 100% 0, #ec489914, transparent), #0a0a0a; }
-section:last-child { break-after: auto; }
-header { display: flex; align-items: center; gap: 2.2mm; font-weight: 600; font-size: 10pt; letter-spacing: -.01em; }
-header .kicker { margin-left: auto; font-weight: 400; font-size: 8.5pt; color: #a1a1aa; }
-h1, h2, h3 { font-weight: 600; letter-spacing: -.025em; }
-h2 { font-size: 23pt; line-height: 1.15; margin-top: 9mm; max-width: 165mm; }
-.intro { color: #a1a1aa; font-size: 10pt; margin: 3mm 0 6mm; max-width: 160mm; }
-footer { position: absolute; left: 16mm; right: 16mm; bottom: 9mm; display: flex; justify-content: space-between; color: #a1a1aa; font-size: 8pt; }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3.2mm; }
-.panel { background: #141416; border: .25mm solid #ffffff14; border-radius: 3.2mm; padding: 3.6mm 4.4mm; }
-.panel h3 { font-size: 10.5pt; line-height: 1.25; letter-spacing: -.01em; }
-.sub { color: #a1a1aa; font-size: 8pt; line-height: 1.3; margin: .4mm 0 2.4mm; }
-.row { display: flex; align-items: center; height: 5.3mm; font-size: 8.3pt; color: #a1a1aa; }
-.name { width: 16mm; flex: none; }
-.track { flex: 1; display: flex; align-items: center; gap: 1.6mm; white-space: nowrap; }
-.track i { height: 3mm; background: #71717a; border-radius: 0 1mm 1mm 0; flex: none; }
-.track b { font-weight: 500; color: #d4d4d8; font-variant-numeric: tabular-nums; }
-.track em { font-style: normal; color: #a1a1aa; }
-.us, .us b { color: #f4f4f5 !important; font-weight: 600 !important; }
-.us i { background: #8b8cf8; }
-/* The logo's pink, one step darker: that is what passes the contrast and color blindness checks here. */
-.on i { background: #e35fa3; }
-.wide .name { width: 47mm; } .wide .row { height: 7.5mm; font-size: 9pt; } .wide .track i { height: 3.4mm; }
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.2mm; margin-bottom: 3.2mm; }
-.tile strong { display: block; font-size: 20pt; font-weight: 600; letter-spacing: -.03em; line-height: 1.2; }
-.tile span { color: #a1a1aa; font-size: 8.3pt; line-height: 1.35; display: block; margin-top: 1mm; }
-.legend { display: flex; gap: 6mm; font-size: 8.5pt; color: #d4d4d8; margin-bottom: 3mm; } .legend i { display: inline-block; width: 3mm; height: 3mm; border-radius: .8mm; margin-right: 1.6mm; vertical-align: -.4mm; }
-ul { list-style: none; } li { display: grid; grid-template-columns: 44mm 1fr; gap: 5mm; padding: 3.8mm 0; border-top: .25mm solid #ffffff1a; font-size: 9.3pt; } li b { font-weight: 600; } li span { color: #c4c4cc; }
-.gap { margin-top: 3.2mm; } .lines { display: block; width: 100%; } .lines text { font-size: 9.5px; fill: #a1a1aa; } .legend svg { margin-right: 1.6mm; vertical-align: -.5mm; } .note { color: #a1a1aa; font-size: 8pt; margin-top: 2.5mm; }
-.five .name { width: 35mm; } .five .row { height: 6mm; }
-.pair .row { height: 4.7mm; } .pair .bars { margin-bottom: 0; } .pair .track i { height: 3mm; } .pair .name { width: 21mm; }
-table { width: 100%; border-collapse: collapse; font-size: 8.2pt; } th, td { text-align: right; padding: .5mm 2mm; line-height: 1.45; border-top: .25mm solid #ffffff14; font-variant-numeric: tabular-nums; color: #c4c4cc; } th { color: #a1a1aa; font-weight: 500; border: 0; } td:first-child { text-align: left; color: #f4f4f5; padding-left: 0; } .best { color: #f4f4f5; font-weight: 700; }
-.cap { font-size: 10.5pt; margin: 4.2mm 0 1mm; letter-spacing: -.01em; }
-pre { font: 8.4pt/1.7 Mono; background: #141416; border: .25mm solid #ffffff14; border-radius: 3.2mm; padding: 4mm 5mm; color: #d4d4d8; margin-top: 3mm; }
-.cover { padding: 24mm 20mm; background: radial-gradient(150mm 120mm at 0 0, #6366f14d, transparent), radial-gradient(150mm 120mm at 100% 35%, #ec489926, transparent), radial-gradient(160mm 90mm at 40% 100%, #0ea5e91f, transparent), #0a0a0a; }
-.cover .brand { display: flex; align-items: center; gap: 4mm; font-size: 19pt; font-weight: 600; letter-spacing: -.025em; }
-.cover h1 { font-size: 45pt; line-height: 1.04; margin-top: 40mm; letter-spacing: -.04em; }
-.cover .lead { font-size: 13pt; line-height: 1.5; color: #c4c4cc; margin-top: 7mm; max-width: 135mm; }
-.cover .hero { margin-top: 20mm; display: flex; align-items: flex-end; gap: 7mm; } .cover .hero strong { font-size: 76pt; line-height: .85; font-weight: 600; letter-spacing: -.05em; } .cover .hero span { max-width: 74mm; color: #d4d4d8; font-size: 11pt; line-height: 1.4; }
-.cover .manta { position: absolute; right: -30mm; bottom: 2mm; opacity: .2; transform: rotate(-16deg); }
-.cover .meta { position: absolute; left: 20mm; bottom: 20mm; color: #c4c4cc; font-size: 9.5pt; line-height: 1.7; }
+${css}
 </style><body>
 <section class="cover"><div class="manta">${mark("145mm", "bg")}</div><div class="brand">${mark("13mm", "cover")}Stingray</div>
 <h1>${L(`Quattro CMS,<br>lo stesso computer.`, `Four CMSs,<br>one computer.`)}</h1><p class="lead">${L(`Stingray, Directus, Payload e Strapi a confronto: da 10.000 a 10 milioni di record, con gli stessi dati e le stesse domande.`, `Stingray, Directus, Payload and Strapi compared: from 10,000 to 10 million records, with the same data and the same questions.`)}</p>
@@ -153,11 +38,11 @@ ${panel(L("Quante volte più veloce del secondo classificato", "How many times t
   [L("Punto debole", "Weak spot"), L(`Con l'indice di testo le creazioni rallentano al crescere dei dati: da ${rate(S(small, "create"))} a ${rate(S(big, "create"))} al secondo. Senza, a 10 milioni sono ${rate(S(plain[3], "create"))}.`, `With the text index, creating slows down as the records grow: from ${rate(S(small, "create"))} to ${rate(S(big, "create"))} per second. Without it, with 10 million, it is ${rate(S(plain[3], "create"))}.`)],
 ])}</div>`)}
 
-${page(L("Crescita", "Growth"), L("Da 10.000 a 10 milioni di record", "From 10,000 to 10 million records"), L("Richieste al secondo, più in alto è meglio. Ogni riga della griglia vale dieci volte quella sotto; una linea piatta vuol dire nessun rallentamento.", "Requests per second, higher is better. Each grid line is ten times the one below; a flat line means no slowdown."), `${key}
-<div class="grid">${["byId", "withRelations", "byTag", "authorsWithPosts", "contains", "create"].map((t) => panel(TESTS[t][0], t === "contains" ? L("Stingray con l'indice di testo", "Stingray with its text index") : TESTS[t][1], growth(t))).join("")}</div>`)}
+${page(L("Crescita", "Growth"), L("Da 10.000 a 10 milioni di record", "From 10,000 to 10 million records"), L("Richieste al secondo, più in alto è meglio. Ogni riga della griglia vale dieci volte quella sotto; una linea piatta vuol dire nessun rallentamento.", "Requests per second, higher is better. Each grid line is ten times the one below; a flat line means no slowdown."), `${key(big)}
+<div class="grid">${["byId", "withRelations", "byTag", "authorsWithPosts", "contains", "create"].map((t) => panel(TESTS[t][0], t === "contains" ? L("Stingray con l'indice di testo", "Stingray with its text index") : TESTS[t][1], growth(main, t))).join("")}</div>`)}
 
 ${page(L("Crescita", "Growth"), L("Che cosa rallenta, e perché", "What slows down, and why"), L("Velocità rimasta con 10 milioni di record, in percentuale di quella con 10.000. 100% vuol dire nessun rallentamento.", "Speed left with 10 million records, as a percentage of that with 10,000. 100% means no slowdown."), `
-<div class="grid">${["withRelations", "byTag", "authorsWithPosts", "create"].map((t) => panel(TESTS[t][0], TESTS[t][1], bars(systems((id) => kept(id, t), (id) => failed(big, id, t)), (x) => (x < 1 ? L("meno dell'1%", "less than 1%") : percent(x)), 110))).join("")}</div>
+<div class="grid">${["withRelations", "byTag", "authorsWithPosts", "create"].map((t) => panel(TESTS[t][0], TESTS[t][1], bars(systems(big, (id) => kept(id, t), (id) => failed(big, id, t)), (x) => (x < 1 ? L("meno dell'1%", "less than 1%") : percent(x)), 110))).join("")}</div>
 <div class="gap">${list([
   [L("Filtro per tag", "Filter by tag"), L(`Con 10 milioni di record ogni tag ha 150.000 post. Directus e Payload passano a risposte da secondi, e con 16 richieste insieme non rispondono entro 60. Stingray (${rate(S(big, "byTag"))} al secondo) e Strapi (${rate(value(big, "strapi", "byTag", "rps"))}) tengono.`, `With 10 million records each tag has 150,000 posts. Directus and Payload go to answers that take seconds, and with 16 requests at a time they give none within 60. Stingray (${rate(S(big, "byTag"))} per second) and Strapi (${rate(value(big, "strapi", "byTag", "rps"))}) hold.`)],
   [L("Autori con i post", "Authors with posts"), L("Ogni autore ha 100.000 post. Directus rallenta con il loro numero, Stingray e Payload no.", "Each author has 100,000 posts. Directus slows down with their number, Stingray and Payload do not.")],
@@ -185,9 +70,9 @@ ${page("Cache", L("Stingray con la cache accesa", "Stingray with its cache on"),
 `)}
 
 ${page(L("Risorse", "Resources"), L("Avvio e memoria", "Start and memory"), L("Ogni CMS appena installato, in modalità produzione, con 10 milioni di record nel database. Barra più corta, risultato migliore.", "Each CMS freshly installed, in production mode, with 10 million records in the database. Shorter bars are better."), `
-${panel(L("Avvio", "Start"), L("Secondi dal lancio alla prima risposta", "Seconds from launch to the first answer"), bars(systems((id) => big.systems[id].startMs / 1000), (x) => n(x, 1)), "wide")}
-<div class="gap">${panel(L("Memoria a riposo", "Memory when idle"), L("MB appena avviato", "MB right after the start"), bars(systems((id) => big.systems[id].idleMB), n), "wide")}</div>
-<div class="gap">${panel(L("Memoria dopo il carico", "Memory after the load"), L("MB alla fine di tutte le prove", "MB at the end of all the tests"), bars(systems((id) => big.systems[id].busyMB), n), "wide")}</div>
+${panel(L("Avvio", "Start"), L("Secondi dal lancio alla prima risposta", "Seconds from launch to the first answer"), bars(systems(big, (id) => big.systems[id].startMs / 1000), (x) => n(x, 1)), "wide")}
+<div class="gap">${panel(L("Memoria a riposo", "Memory when idle"), L("MB appena avviato", "MB right after the start"), bars(systems(big, (id) => big.systems[id].idleMB), n), "wide")}</div>
+<div class="gap">${panel(L("Memoria dopo il carico", "Memory after the load"), L("MB alla fine di tutte le prove", "MB at the end of all the tests"), bars(systems(big, (id) => big.systems[id].busyMB), n), "wide")}</div>
 <div class="gap">${list([[L("Avvio", "Start"), L("Conta quando il server si riavvia: aggiornamenti, modifiche, macchine che si accendono al bisogno. Non dipende dal numero di record.", "It matters when the server restarts: updates, changes, machines that start on demand. It does not depend on the number of records.")], [L("Memoria", "Memory"), L(`Dopo il carico Payload ne usa meno: ${big.systems.payload.busyMB} MB contro ${big.systems.stingray.busyMB}. Chi non ha risposto a una domanda è stato riavviato, e la sua memoria riparte da zero.`, `After the load Payload uses less: ${big.systems.payload.busyMB} MB against ${big.systems.stingray.busyMB}. A system that gave no answer to a question was started again, and its memory starts over.`)]])}</div>`)}
 
 ${page(L("Limiti", "Limits"), L("Da leggere prima di citare un numero", "Read this before quoting a number"), L("Un benchmark risponde solo alla domanda che fa. Questo misura le API REST, su un solo computer, con SQLite.", "A benchmark only answers the question it asks. This one measures the REST APIs, on one computer, with SQLite."), list([
@@ -223,15 +108,5 @@ node benchmarks/run.mjs measure 3</pre>`)}
 ${[3, 2, 1, 0].map((i) => page(L("Tabelle", "Tables"), L(`${sizeName(SIZES[i])}${i > 1 ? " di" : ""} record, tutti i numeri`, `${sizeName(SIZES[i])} records, all the numbers`), L("In evidenza il migliore di ogni riga.", "The best of each row is highlighted.") + (i > 1 ? L(" ✕: nessuna risposta in 60 secondi. ·: troppo lento per 16 richieste insieme.", " ✕: no answer in 60 seconds. ·: too slow for 16 requests at a time.") : ""), table(L("Richieste al secondo, 16 insieme", "Requests per second, 16 at a time"), main[i], "rps", rate) + table(L("Millisecondi, una richiesta alla volta (mediana)", "Milliseconds, one request at a time (median)"), main[i], "ms", ms, true) + table(L("Millisecondi, 16 insieme (95 richieste su 100 entro questo tempo)", "Milliseconds, 16 at a time (95 requests out of 100 within this time)"), main[i], "p95", (x) => n(x, x < 10 ? 1 : 0), true))).join("\n")}
 </body></html>`;
 
-const out = resolve(process.argv[3] ?? join(HERE, `stingray-benchmark-2026-extended${L("", "-en")}.pdf`));
-rmSync(out, { force: true }); // stops here if another program holds it: the browser would say nothing
-const browser = [process.env.CHROME, "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p && existsSync(p));
-if (!browser) throw new Error("Chrome or Edge not found: give its path in CHROME");
-const dir = mkdtempSync(join(tmpdir(), "stingray-report-"));
-try {
-  writeFileSync(join(dir, "report.html"), html);
-  execFileSync(browser, ["--headless=new", "--disable-gpu", "--no-first-run", `--user-data-dir=${join(dir, "profile")}`, "--allow-file-access-from-files", "--no-pdf-header-footer", "--virtual-time-budget=5000", `--print-to-pdf=${out}`, pathToFileURL(join(dir, "report.html")).href], { stdio: "ignore", timeout: 60_000 });
-} finally {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-}
-console.log(out, Math.round(statSync(out).size / 1024), "KB; leads:", heroes.map((x) => x.toFixed(1)).join(" "));
+const file = process.argv[3] ?? `${HERE}stingray-benchmark-2026-extended${L("", "-en")}.pdf`;
+console.log(print(html, file), "; leads:", heroes.map((x) => x.toFixed(1)).join(" "));

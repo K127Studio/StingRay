@@ -4,15 +4,17 @@ import { config } from "../config.js";
 import { bootstrapAutomationTables } from "./automations.js";
 import { cache } from "./cache.js";
 import { bootstrapCollabTables } from "./collab.js";
-import { all, db, get, q, run, now } from "./db.js";
-import { isStopping, track } from "./lifecycle.js";
+import { currentDatabase, database, getAll, getOne, now, run } from "../lib/db/index.js";
+import { isResting, track } from "./lifecycle.js";
 import { adapterFor } from "./media.js";
 import { loadRoles } from "./permissions.js";
+import { copyDatabase } from "./copy.js";
+import { openSqlite, type SqliteDatabase } from "../lib/db/sqlite.js";
 import { emitSchemaChange, listModels, loadRegistry } from "./registry.js";
 import { ensureIndexes } from "./schema.js";
-import { reindex } from "./search.js";
+import { reindexAll } from "./search.js";
 import { sealStoredSecrets } from "./settingsecrets.js";
-import { bootstrapSystemTables, clearSettingsCache, getSetting, setSetting } from "./system.js";
+import { bootstrapSystemTables, createTables, getSetting, loadSettings, setSetting } from "./system.js";
 import { readTarGz, TarGzWriter } from "./tar.js";
 import { HttpError } from "./types.js";
 
@@ -43,20 +45,19 @@ export interface BackupSettings {
 const DEFAULTS: BackupSettings = { enabled: false, intervalHours: 24, keep: 7, destination: "local", content: "db" };
 const CONTENTS: BackupContent[] = ["db", "media", "both"];
 const contentOf = (v: unknown): BackupContent => (CONTENTS.includes(v as BackupContent) ? (v as BackupContent) : "db");
-const localDir = () => resolve(dirname(resolve(config.dbPath)), "backups");
+const localDir = () => resolve(config.dataDir, "backups");
 const NAME = /^stingray-\d{8}-\d{6}-(auto|manual|safety)(\.db|-media\.tar\.gz|-full\.tar\.gz)$/;
 // Never restored: the list of backups itself must survive a restore.
 const KEEP_LIVE = new Set(["_sr_backups"]);
 
 /** Temporary files of a backup, download or restore that a crash or forced stop cut short. */
-function removeLeftovers() {
+export function removeLeftovers() {
   if (!existsSync(localDir())) return;
   for (const f of readdirSync(localDir())) if (/^\.(partial|download|restore)-/.test(f)) rmSync(join(localDir(), f), { force: true });
 }
 
-export function bootstrapBackupTables() {
-  removeLeftovers();
-  db.exec(`CREATE TABLE IF NOT EXISTS _sr_backups (
+export async function bootstrapBackupTables() {
+  await createTables(`CREATE TABLE IF NOT EXISTS _sr_backups (
     name TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     destination TEXT NOT NULL,
@@ -65,14 +66,14 @@ export function bootstrapBackupTables() {
     size INTEGER NOT NULL,
     created_at TEXT NOT NULL
   )`);
-  if (!all<{ name: string }>(`PRAGMA table_info(_sr_backups)`).some((c) => c.name === "content")) db.exec(`ALTER TABLE _sr_backups ADD COLUMN content TEXT NOT NULL DEFAULT 'db'`);
+  await database.addColumn("_sr_backups", "content", "TEXT NOT NULL DEFAULT 'db'");
 }
 
 export function loadBackupSettings(): BackupSettings {
   return { ...DEFAULTS, ...(getSetting<Partial<BackupSettings>>("backups") ?? {}) };
 }
 
-export function saveBackupSettings(input: Partial<BackupSettings>) {
+export async function saveBackupSettings(input: Partial<BackupSettings>) {
   const next: BackupSettings = {
     enabled: !!input.enabled,
     intervalHours: Math.min(Math.max(Number(input.intervalHours) || 24, 1), 24 * 30),
@@ -80,17 +81,15 @@ export function saveBackupSettings(input: Partial<BackupSettings>) {
     destination: input.destination === "storage" ? "storage" : "local",
     content: contentOf(input.content),
   };
-  setSetting("backups", next);
+  await setSetting("backups", next);
   return next;
 }
 
-export function listBackups() {
-  return all(`SELECT * FROM _sr_backups ORDER BY created_at DESC`);
+export async function listBackups() {
+  return await getAll(`SELECT * FROM _sr_backups ORDER BY created_at DESC`);
 }
 
 const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-
-const vacuumInto = (file: string) => db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
 
 interface MediaEntry {
   id: number;
@@ -98,9 +97,23 @@ interface MediaEntry {
   driver: string;
 }
 
+/** The whole database in a SQLite file, whichever holds it: a backup can go back in either. */
+async function copyToFile(path: string) {
+  const live = currentDatabase();
+  if (live.kind === "sqlite") return (live as SqliteDatabase).backupTo(path);
+  const file = openSqlite(path);
+  try {
+    await copyDatabase(live, file);
+    // One file, without the journal beside it.
+    await file.exec("PRAGMA journal_mode = DELETE");
+  } finally {
+    await file.close();
+  }
+}
+
 /** Writes the .tar.gz: manifest, database copy (optional), then every media file. */
 async function writeArchive(file: string, content: BackupContent) {
-  const media = all<{ id: number; storage_key: string; driver: string }>(`SELECT id, storage_key, driver FROM _sr_media ORDER BY id`);
+  const media = await getAll<{ id: number; storage_key: string; driver: string }>(`SELECT id, storage_key, driver FROM _sr_media ORDER BY id`);
   const entries: MediaEntry[] = [];
   const missing: number[] = [];
   const tar = new TarGzWriter(file);
@@ -108,7 +121,7 @@ async function writeArchive(file: string, content: BackupContent) {
     if (content === "both") {
       const tmp = `${file}.db`;
       rmSync(tmp, { force: true });
-      vacuumInto(tmp);
+      await copyToFile(tmp);
       try {
         await tar.add("stingray.db", readFileSync(tmp));
       } finally {
@@ -147,7 +160,7 @@ async function makeBackup(kind: "manual" | "auto" | "safety", contentInput?: Bac
   const partial = join(localDir(), `.partial-${name}`);
   rmSync(partial, { force: true });
   try {
-    if (content === "db") vacuumInto(partial);
+    if (content === "db") await copyToFile(partial);
     else await writeArchive(partial, content);
     renameSync(partial, file);
   } catch (error) {
@@ -166,19 +179,19 @@ async function makeBackup(kind: "manual" | "auto" | "safety", contentInput?: Bac
     // A local media driver already wrote a copy in the media folder: drop the temporary file.
     rmSync(file, { force: true });
   }
-  run(`INSERT INTO _sr_backups (name, kind, destination, driver, storage_key, size, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [name, kind, settings.destination, driver, key, size, content, now()]);
+  await run(`INSERT INTO _sr_backups (name, kind, destination, driver, storage_key, size, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [name, kind, settings.destination, driver, key, size, content, now()]);
   if (kind === "auto") await prune(settings.keep);
-  return get(`SELECT * FROM _sr_backups WHERE name = ?`, [name]);
+  return getOne(`SELECT * FROM _sr_backups WHERE name = ?`, [name]);
 }
 
 async function prune(keep: number) {
-  const autos = all<{ name: string }>(`SELECT name FROM _sr_backups WHERE kind = 'auto' ORDER BY created_at DESC`);
+  const autos = await getAll<{ name: string }>(`SELECT name FROM _sr_backups WHERE kind = 'auto' ORDER BY created_at DESC`);
   for (const b of autos.slice(keep)) await deleteBackup(b.name).catch((e) => console.warn("[stingray] backup prune:", e.message));
 }
 
-function rowOf(name: string) {
+async function rowOf(name: string) {
   if (!NAME.test(name)) throw new HttpError(400, "Invalid backup name");
-  const row = get<{ name: string; destination: string; driver: string; storage_key: string; content: BackupContent }>(`SELECT * FROM _sr_backups WHERE name = ?`, [name]);
+  const row = await getOne<{ name: string; destination: string; driver: string; storage_key: string; content: BackupContent }>(`SELECT * FROM _sr_backups WHERE name = ?`, [name]);
   if (!row) throw new HttpError(404, "Backup not found");
   return row;
 }
@@ -188,7 +201,7 @@ function rowOf(name: string) {
  * temporary file; call cleanup() when done with it.
  */
 export async function backupFile(name: string): Promise<{ path: string; cleanup: () => void }> {
-  const row = rowOf(name);
+  const row = await rowOf(name);
   if (row.destination === "local") {
     const path = join(localDir(), row.name);
     if (!existsSync(path)) throw new HttpError(404, "Backup file is missing");
@@ -201,68 +214,47 @@ export async function backupFile(name: string): Promise<{ path: string; cleanup:
 }
 
 export async function deleteBackup(name: string) {
-  const row = rowOf(name);
+  const row = await rowOf(name);
   if (row.destination === "local") rmSync(join(localDir(), row.name), { force: true });
   else await adapterFor(row.driver).delete(row.storage_key);
-  run(`DELETE FROM _sr_backups WHERE name = ?`, [name]);
+  await run(`DELETE FROM _sr_backups WHERE name = ?`, [name]);
 }
 
-/** Copies every table of the SQLite file at `tmp` into the live database, in one transaction. */
-function restoreDatabase(tmp: string) {
-  const ftsShadow = /_(data|idx|content|docsize|config)$/;
-  db.exec("PRAGMA foreign_keys = OFF");
+/** Puts the content of a SQLite file in place of the live data, whichever database holds it. */
+async function restoreDatabase(file: string) {
   try {
-    db.exec(`ATTACH DATABASE '${tmp.replace(/'/g, "''")}' AS b`);
-    try {
-      const check = get<{ integrity_check: string }>(`PRAGMA b.integrity_check`);
-      if (check?.integrity_check !== "ok") throw new HttpError(400, "The backup is damaged");
-      db.exec("BEGIN IMMEDIATE");
+    const live = currentDatabase();
+    if (live.kind === "sqlite") await (live as SqliteDatabase).restoreFrom(file, KEEP_LIVE);
+    else {
+      const backup = openSqlite(file, { readOnly: true });
       try {
-        const live = all<{ name: string; type: string }>(`SELECT name, type FROM main.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'`);
-        // Search indexes are dropped and rebuilt from the data afterwards.
-        for (const t of live) if (t.type === "view") db.exec(`DROP VIEW IF EXISTS main.${q(t.name)}`);
-        for (const t of live) if (t.type === "table" && t.name.startsWith("_sr_fts_") && t.name !== "_sr_fts_meta" && !ftsShadow.test(t.name)) db.exec(`DROP TABLE IF EXISTS main.${q(t.name)}`);
-        for (const t of all<{ name: string }>(`SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`))
-          if (!KEEP_LIVE.has(t.name)) db.exec(`DROP TABLE IF EXISTS main.${q(t.name)}`);
-        const tables = all<{ name: string; sql: string }>(`SELECT name, sql FROM b.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL`).filter(
-          (t) => (!KEEP_LIVE.has(t.name) && !t.name.startsWith("_sr_fts_")) || t.name === "_sr_fts_meta",
-        );
-        for (const t of tables) {
-          db.exec(t.sql);
-          db.exec(`INSERT INTO main.${q(t.name)} SELECT * FROM b.${q(t.name)}`);
-        }
-        for (const o of all<{ sql: string }>(`SELECT sql FROM b.sqlite_master WHERE type IN ('index', 'trigger', 'view') AND sql IS NOT NULL AND tbl_name NOT LIKE '_sr_fts_%' AND name NOT LIKE '_sr_fts_%'`)) db.exec(o.sql);
-        if (get(`SELECT 1 FROM b.sqlite_master WHERE name = 'sqlite_sequence'`)) {
-          db.exec(`DELETE FROM main.sqlite_sequence`);
-          db.exec(`INSERT INTO main.sqlite_sequence SELECT * FROM b.sqlite_sequence`);
-        }
-        const violations = all(`PRAGMA main.foreign_key_check`);
-        if (violations.length) throw new HttpError(409, "The backup has broken foreign keys", violations.slice(0, 10));
-        db.exec("COMMIT");
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
+        await copyDatabase(backup, live, { replace: KEEP_LIVE });
+      } finally {
+        await backup.close();
       }
-    } finally {
-      db.exec("DETACH DATABASE b");
     }
-  } finally {
-    db.exec("PRAGMA foreign_keys = ON");
+  } catch (error) {
+    if ((error as any).damaged) throw new HttpError(400, (error as Error).message);
+    if ((error as any).broken) throw new HttpError(409, (error as Error).message, (error as any).broken);
+    throw error;
   }
-  // A backup of an older version lacks the tables and columns added since.
-  bootstrapSystemTables();
-  bootstrapCollabTables();
-  bootstrapAutomationTables();
-  // Everything in memory came from the old data: reload it.
-  clearSettingsCache();
-  sealStoredSecrets();
-  loadRegistry();
-  loadRoles();
+  await reloadDatabase();
+}
+
+/** After the data was replaced from outside: everything in memory came from the old one. */
+export async function reloadDatabase() {
+  // Data of an older version lacks the tables and columns added since.
+  await bootstrapSystemTables();
+  await bootstrapCollabTables();
+  await bootstrapAutomationTables();
+  await loadSettings();
+  await sealStoredSecrets();
+  await loadRegistry();
+  await loadRoles();
   cache.clear();
-  ensureIndexes();
-  db.exec(`DELETE FROM _sr_fts_meta`);
-  for (const m of listModels()) if (m.search.enabled) reindex(m);
-  emitSchemaChange();
+  await ensureIndexes();
+  await reindexAll();
+  await emitSchemaChange();
 }
 
 /** A storage key from an archive is only written back if it is a plain relative path. */
@@ -275,7 +267,7 @@ const safeKey = (key: string) => !!key && !key.startsWith("/") && !key.includes(
 export const restoreBackup = (name: string) => track(restoreNow(name));
 
 async function restoreNow(name: string) {
-  const row = rowOf(name);
+  const row = await rowOf(name);
   const content: BackupContent = row.content ?? "db";
   mkdirSync(localDir(), { recursive: true });
   // Work from a local file (backups in S3/R2 are streamed down first).
@@ -304,8 +296,8 @@ async function restoreNow(name: string) {
     }
 
     const safety = await createBackup("safety", content);
-    if (content === "db") restoreDatabase(source);
-    else if (content === "both") restoreDatabase(tmpDb);
+    if (content === "db") await restoreDatabase(source);
+    else if (content === "both") await restoreDatabase(tmpDb);
 
     let files = 0;
     if (manifest) {
@@ -322,7 +314,7 @@ async function restoreNow(name: string) {
         } catch {
           adapter = adapterFor();
         }
-        const mime = get<{ mime: string }>(`SELECT mime FROM _sr_media WHERE storage_key = ?`, [key])?.mime ?? "application/octet-stream";
+        const mime = (await getOne<{ mime: string }>(`SELECT mime FROM _sr_media WHERE storage_key = ?`, [key]))?.mime ?? "application/octet-stream";
         await adapter.put(key, data, mime);
         files++;
       });
@@ -339,8 +331,8 @@ async function restoreNow(name: string) {
 /** Timer: an automatic backup when the interval has passed since the last one. */
 export async function runScheduledBackup() {
   const s = loadBackupSettings();
-  if (!s.enabled || isStopping()) return null;
-  const last = get<{ created_at: string }>(`SELECT created_at FROM _sr_backups WHERE kind = 'auto' ORDER BY created_at DESC LIMIT 1`);
+  if (!s.enabled || isResting()) return null;
+  const last = await getOne<{ created_at: string }>(`SELECT created_at FROM _sr_backups WHERE kind = 'auto' ORDER BY created_at DESC LIMIT 1`);
   if (last && Date.now() - new Date(last.created_at).getTime() < s.intervalHours * 3600_000) return null;
   return createBackup("auto");
 }

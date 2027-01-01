@@ -7,7 +7,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import sharp from "sharp";
 import { config } from "../config.js";
 import { cache } from "./cache.js";
-import { all, get, run, now } from "./db.js";
+import { getAll, getOne, run, now, insert, database } from "../lib/db/index.js";
 import { openSecret } from "./settingsecrets.js";
 import { getSetting } from "./system.js";
 import { HttpError } from "./types.js";
@@ -181,27 +181,27 @@ async function storeFile(file: File) {
   return { key, buffer, width, height, mime, driver: adapter.name };
 }
 
-function folderId(value: unknown): number | null {
+async function folderId(value: unknown): Promise<number | null> {
   if (value === null || value === undefined || value === "" || value === "root") return null;
   const id = Number(value);
-  if (!get(`SELECT 1 FROM _sr_media_folders WHERE id = ?`, [id])) throw new HttpError(400, "Unknown folder");
+  if (!await getOne(`SELECT 1 FROM _sr_media_folders WHERE id = ?`, [id])) throw new HttpError(400, "Unknown folder");
   return id;
 }
 
 export async function uploadMedia(file: File, alt?: string, folder?: unknown) {
   const stored = await storeFile(file);
-  const res = run(
+  const newId = await insert(
     `INSERT INTO _sr_media (filename, original_name, mime, size, width, height, driver, storage_key, alt, folder_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [stored.key.split("/").pop(), file.name, stored.mime, stored.buffer.length, stored.width, stored.height, stored.driver, stored.key, alt ?? null, folderId(folder), now(), now()],
+    [stored.key.split("/").pop(), file.name, stored.mime, stored.buffer.length, stored.width, stored.height, stored.driver, stored.key, alt ?? null, await folderId(folder), now(), now()],
   );
-  return getMedia(Number(res.lastInsertRowid));
+  return getMedia(newId);
 }
 
 /** Swaps the file behind a media id: every record using it shows the new file, URLs keep working. */
 export async function replaceMedia(id: number, file: File) {
-  const old = getMedia(id);
+  const old = await getMedia(id);
   const stored = await storeFile(file);
-  run(`UPDATE _sr_media SET filename = ?, original_name = ?, mime = ?, size = ?, width = ?, height = ?, driver = ?, storage_key = ?, updated_at = ? WHERE id = ?`, [
+  await run(`UPDATE _sr_media SET filename = ?, original_name = ?, mime = ?, size = ?, width = ?, height = ?, driver = ?, storage_key = ?, updated_at = ? WHERE id = ?`, [
     stored.key.split("/").pop(),
     file.name,
     stored.mime,
@@ -218,13 +218,13 @@ export async function replaceMedia(id: number, file: File) {
   return getMedia(id);
 }
 
-export function updateMediaInfo(id: number, b: { alt?: string | null; title?: string | null; caption?: string | null; folderId?: unknown; focal?: { x: number; y: number } | null }) {
-  getMedia(id);
+export async function updateMediaInfo(id: number, b: { alt?: string | null; title?: string | null; caption?: string | null; folderId?: unknown; focal?: { x: number; y: number } | null }) {
+  await getMedia(id);
   const sets: string[] = [];
   const params: unknown[] = [];
   const set = (col: string, v: unknown) => (sets.push(`${col} = ?`), params.push(v));
   for (const k of ["alt", "title", "caption"] as const) if (b[k] !== undefined) set(k, b[k] === "" ? null : b[k]);
-  if (b.folderId !== undefined) set("folder_id", folderId(b.folderId));
+  if (b.folderId !== undefined) set("folder_id", await folderId(b.folderId));
   if (b.focal !== undefined) {
     const clamp = (n: unknown) => Math.min(Math.max(Number(n), 0), 1);
     if (b.focal && (Number.isNaN(Number(b.focal.x)) || Number.isNaN(Number(b.focal.y)))) throw new HttpError(400, "focal needs x and y between 0 and 1");
@@ -235,57 +235,57 @@ export function updateMediaInfo(id: number, b: { alt?: string | null; title?: st
   }
   if (!sets.length) return getMedia(id);
   set("updated_at", now());
-  run(`UPDATE _sr_media SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
+  await run(`UPDATE _sr_media SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
   return getMedia(id);
 }
 
 /* ----------------------------------------------------------------- folders */
 
-export function listFolders() {
-  return all(`SELECT f.*, (SELECT COUNT(*) FROM _sr_media m WHERE m.folder_id = f.id) AS files FROM _sr_media_folders f ORDER BY f.name COLLATE NOCASE`);
+export async function listFolders() {
+  return await getAll(`SELECT f.*, (SELECT COUNT(*) FROM _sr_media m WHERE m.folder_id = f.id) AS files FROM _sr_media_folders f ORDER BY LOWER(f.name), f.id`);
 }
 
-export function createFolder(name: string, parent?: unknown) {
+export async function createFolder(name: string, parent?: unknown) {
   const clean = String(name ?? "").trim();
   if (!clean || clean.length > 80) throw new HttpError(400, "Folder name: 1 to 80 characters");
-  const res = run(`INSERT INTO _sr_media_folders (name, parent_id, created_at) VALUES (?, ?, ?)`, [clean, folderId(parent), now()]);
-  return get(`SELECT * FROM _sr_media_folders WHERE id = ?`, [Number(res.lastInsertRowid)]);
+  const newId = await insert(`INSERT INTO _sr_media_folders (name, parent_id, created_at) VALUES (?, ?, ?)`, [clean, await folderId(parent), now()]);
+  return await getOne(`SELECT * FROM _sr_media_folders WHERE id = ?`, [newId]);
 }
 
-export function updateFolder(id: number, b: { name?: string; parentId?: unknown }) {
-  if (!get(`SELECT 1 FROM _sr_media_folders WHERE id = ?`, [id])) throw new HttpError(404, "Folder not found");
+export async function updateFolder(id: number, b: { name?: string; parentId?: unknown }) {
+  if (!await getOne(`SELECT 1 FROM _sr_media_folders WHERE id = ?`, [id])) throw new HttpError(404, "Folder not found");
   if (b.name !== undefined) {
     const clean = String(b.name).trim();
     if (!clean || clean.length > 80) throw new HttpError(400, "Folder name: 1 to 80 characters");
-    run(`UPDATE _sr_media_folders SET name = ? WHERE id = ?`, [clean, id]);
+    await run(`UPDATE _sr_media_folders SET name = ? WHERE id = ?`, [clean, id]);
   }
   if (b.parentId !== undefined) {
-    const parent = folderId(b.parentId);
+    const parent = await folderId(b.parentId);
     // No cycles: the new parent cannot be the folder or one of its descendants.
-    for (let p = parent; p !== null; p = get<{ parent_id: number | null }>(`SELECT parent_id FROM _sr_media_folders WHERE id = ?`, [p])?.parent_id ?? null)
+    for (let p = parent; p !== null; p = (await getOne<{ parent_id: number | null }>(`SELECT parent_id FROM _sr_media_folders WHERE id = ?`, [p]))?.parent_id ?? null)
       if (p === id) throw new HttpError(400, "A folder cannot go inside itself");
-    run(`UPDATE _sr_media_folders SET parent_id = ? WHERE id = ?`, [parent, id]);
+    await run(`UPDATE _sr_media_folders SET parent_id = ? WHERE id = ?`, [parent, id]);
   }
-  return get(`SELECT * FROM _sr_media_folders WHERE id = ?`, [id]);
+  return await getOne(`SELECT * FROM _sr_media_folders WHERE id = ?`, [id]);
 }
 
 /** Deletes a folder; its files and subfolders move up to its parent, nothing is lost. */
-export function deleteFolder(id: number) {
-  const folder = get<{ parent_id: number | null }>(`SELECT parent_id FROM _sr_media_folders WHERE id = ?`, [id]);
+export async function deleteFolder(id: number) {
+  const folder = await getOne<{ parent_id: number | null }>(`SELECT parent_id FROM _sr_media_folders WHERE id = ?`, [id]);
   if (!folder) throw new HttpError(404, "Folder not found");
-  run(`UPDATE _sr_media SET folder_id = ? WHERE folder_id = ?`, [folder.parent_id, id]);
-  run(`UPDATE _sr_media_folders SET parent_id = ? WHERE parent_id = ?`, [folder.parent_id, id]);
-  run(`DELETE FROM _sr_media_folders WHERE id = ?`, [id]);
+  await run(`UPDATE _sr_media SET folder_id = ? WHERE folder_id = ?`, [folder.parent_id, id]);
+  await run(`UPDATE _sr_media_folders SET parent_id = ? WHERE parent_id = ?`, [folder.parent_id, id]);
+  await run(`DELETE FROM _sr_media_folders WHERE id = ?`, [id]);
 }
 
-export function getMedia(id: number) {
-  const row = get<any>(`SELECT * FROM _sr_media WHERE id = ?`, [id]);
+export async function getMedia(id: number) {
+  const row = await getOne<any>(`SELECT * FROM _sr_media WHERE id = ?`, [id]);
   if (!row) throw new HttpError(404, "Media not found");
   return { ...row, url: `/media/${row.id}/${encodeURIComponent(row.original_name)}` };
 }
 
 /** folder: a folder id, "root" (no folder) or undefined (everything). `without`: files to leave out. */
-export function listMedia(folder?: string, search?: string, without?: Set<number>) {
+export async function listMedia(folder?: string, search?: string, without?: Set<number>) {
   const where: string[] = [];
   const params: unknown[] = [];
   if (folder === "root") where.push("folder_id IS NULL");
@@ -294,26 +294,24 @@ export function listMedia(folder?: string, search?: string, without?: Set<number
     params.push(Number(folder));
   }
   if (search?.trim()) {
-    where.push("(original_name LIKE ? OR alt LIKE ? OR title LIKE ?)");
+    where.push(`(${["original_name", "alt", "title"].map((c) => database.sql.like(c, false)).join(" OR ")})`);
     const like = `%${search.trim()}%`;
     params.push(like, like, like);
   }
-  if (without) {
-    where.push("id NOT IN (SELECT value FROM json_each(?))");
-    params.push([...without]);
-  }
-  return all(`SELECT * FROM _sr_media${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT 500`, params).map((row) => ({
+  // Written in the query: there may be more of them than a query takes parameters. They are numbers.
+  if (without?.size) where.push(`id NOT IN (${[...without].map(Number).filter(Number.isSafeInteger).join(", ")})`);
+  return (await getAll(`SELECT * FROM _sr_media${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT 500`, params)).map((row) => ({
     ...row,
     url: `/media/${row.id}/${encodeURIComponent(row.original_name)}`,
   }));
 }
 
 export async function deleteMedia(id: number) {
-  const row = getMedia(id);
+  const row = await getMedia(id);
   await adapterFor(row.driver).delete(row.storage_key);
   rmSync(resolve(config.mediaDir, ".cache", String(id)), { recursive: true, force: true });
-  run(`DELETE FROM _sr_media WHERE id = ?`, [id]);
-  cache.invalidateTable("_sr_media", true); // records that used the file now have none
+  await run(`DELETE FROM _sr_media WHERE id = ?`, [id]);
+  await cache.invalidateTable("_sr_media", true); // records that used the file now have none
 }
 
 export interface Transform {
@@ -326,7 +324,7 @@ export interface Transform {
 
 /** On-the-fly resize, crop and conversion, cached on disk per variant. */
 export async function readMedia(id: number, t: Transform) {
-  const row = getMedia(id);
+  const row = await getMedia(id);
   const wantsTransform = (t.w || t.h || t.format) && row.mime.startsWith("image/") && row.mime !== "image/svg+xml" && row.mime !== "image/gif";
   if (!wantsTransform) return { body: await adapterFor(row.driver).get(row.storage_key), mime: row.mime };
   const clamp = (n?: number) => (n ? Math.min(Math.max(Math.round(n), 1), 4000) : undefined);

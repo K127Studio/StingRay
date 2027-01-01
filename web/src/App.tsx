@@ -121,7 +121,7 @@ const routes: [string, (p: Record<string, string>) => ReactNode, Section?][] = [
 export function App() {
   const s = useSession();
   const path = usePath();
-  const [schema, setSchema] = useState<{ models: ModelDef[]; components: ComponentDef[]; env?: string; pagination?: PaginationInfo }>({ models: [], components: [] });
+  const [schema, setSchema] = useState<{ models: ModelDef[]; components: ComponentDef[]; env?: string; database?: string; pagination?: PaginationInfo }>({ models: [], components: [] });
   const reload = async () => setSchema(await api.get("/system/models"));
 
   // What this person may open. Asked again with every new token, so a changed role shows within minutes.
@@ -218,7 +218,7 @@ export function App() {
           footer: (
             <Box className="flex items-center gap-2 px-1 text-xs text-foreground-muted">
               <Database className="h-3.5 w-3.5" />
-              SQLite · local
+              {schema.database === "postgres" ? "PostgreSQL" : "SQLite · local"}
             </Box>
           ),
         }}

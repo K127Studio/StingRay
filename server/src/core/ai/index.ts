@@ -1,4 +1,4 @@
-import { all, run } from "../db.js";
+import { getAll, run } from "../../lib/db/index.js";
 import { applyChoices, missingFields, openChoices, publicChoices, storedChoices, type Values } from "../fieldsettings.js";
 import type { SecretInput, SecretState } from "../secret.js";
 import { getSetting, setSetting } from "../system.js";
@@ -64,8 +64,8 @@ export function publicAi(): PublicAiConfig {
   return { ...config, providers, secrets, problems: problemsOf(config) };
 }
 /** Changes what is given and leaves the rest as it is. */
-export function saveAi(input: AiInput): PublicAiConfig {
-  setSetting(KEY, merge(load(), input ?? {}));
+export async function saveAi(input: AiInput): Promise<PublicAiConfig> {
+  await setSetting(KEY, merge(load(), input ?? {}));
   return publicAi();
 }
 
@@ -135,10 +135,10 @@ function* parts(texts: [string, string][]) {
   if (part.length) yield part;
 }
 
-function translate(config: AiConfig, request: TranslateRequest, source: string, signal: AbortSignal) {
+async function translate(config: AiConfig, request: TranslateRequest, source: string, signal: AbortSignal) {
   // Nothing to translate in an empty text: it comes back as it is.
   const filled = Object.entries(request.texts).filter(([, text]) => text.trim());
-  return withProviders(config, "translate", source, signal, async (id, settings, count) => {
+  return await withProviders(config, "translate", source, signal, async (id, settings, count) => {
     const texts = { ...request.texts };
     for (const part of parts(filled)) {
       const done = await translateWith(id, settings, { ...request, texts: Object.fromEntries(part) }, signal);
@@ -174,15 +174,15 @@ export async function testAi(provider: unknown, input: AiInput = {}) {
 /* ----------------------------------------------------------------- what was used */
 
 /** Providers do not tell a key how much of its quota is left: this counts what was asked from here. */
-function count(provider: AiProviderId, model: string, source: string, tokens: Tokens) {
+async function count(provider: AiProviderId, model: string, source: string, tokens: Tokens) {
   try {
-    run(
+    await run(
       `INSERT INTO _sr_ai_usage (month, provider, model, source, requests, input, output) VALUES (?, ?, ?, ?, 1, ?, ?)
-       ON CONFLICT(month, provider, model, source) DO UPDATE SET requests = requests + 1, input = input + excluded.input, output = output + excluded.output`,
+       ON CONFLICT(month, provider, model, source) DO UPDATE SET requests = _sr_ai_usage.requests + 1, input = _sr_ai_usage.input + excluded.input, output = _sr_ai_usage.output + excluded.output`,
       [new Date().toISOString().slice(0, 7), provider, model, source, tokens.input, tokens.output],
     );
   } catch (error) {
     console.warn("[stingray] AI usage not counted:", (error as Error).message);
   }
 }
-export const aiUsage = () => all<{ month: string; provider: AiProviderId; model: string; source: string; requests: number; input: number; output: number }>(`SELECT * FROM _sr_ai_usage ORDER BY month DESC, requests DESC LIMIT 200`);
+export const aiUsage = () => getAll<{ month: string; provider: AiProviderId; model: string; source: string; requests: number; input: number; output: number }>(`SELECT * FROM _sr_ai_usage ORDER BY month DESC, requests DESC LIMIT 200`);

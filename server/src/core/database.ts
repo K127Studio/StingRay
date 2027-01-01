@@ -2,15 +2,15 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "../config.js";
-import { get } from "./db.js";
+import { database } from "../lib/db/index.js";
+import type { PostgresSettings } from "../lib/db/open.js";
 import { openSecret, sealSecret } from "./settingsecrets.js";
 import { getSetting, setSetting } from "./system.js";
 import { HttpError } from "./types.js";
 
 /**
- * Connection settings for an external database (PostgreSQL / MySQL / another SQLite file).
- * The engine keeps running on the local SQLite file (config.dbPath); these settings are stored,
- * validated and testable, ready for the SQL adapters.
+ * Connection settings for an external database. Saving them changes nothing by itself: moving to the
+ * PostgreSQL they describe, and back, is in dbswitch.ts. MySQL can only be tested for now.
  */
 export type DbDriver = "postgres" | "mysql" | "sqlite";
 export type SslMode = "disable" | "require" | "verify-ca" | "verify-full";
@@ -111,15 +111,22 @@ function validate(s: DatabaseSettings) {
   if (s.pool.max < 1 || s.pool.min < 0 || s.pool.min > s.pool.max) throw new HttpError(400, "Pool: 0 ≤ min ≤ max, max ≥ 1");
 }
 
-export function saveDatabase(input: Partial<DatabaseSettings> & { clearPassword?: boolean }) {
+export async function saveDatabase(input: Partial<DatabaseSettings> & { clearPassword?: boolean }) {
   const next = merge(input);
   validate(next);
-  setSetting("database", { ...next, password: sealSecret(next.password), url: sealSecret(next.url) });
+  await setSetting("database", { ...next, password: sealSecret(next.password), url: sealSecret(next.url) });
   return maskDatabase(next);
 }
 
 /** Info about the database the engine is running on right now. */
-export function activeDatabase() {
+export async function activeDatabase() {
+  const about = { driver: database.kind, version: (await database.version()).replace(/^\w+ /, ""), tables: (await database.tables()).filter((t) => !t.view).length };
+  if (database.kind === "postgres") {
+    const row = (await database.getOne<{ place: string; size: number }>(
+      `SELECT current_database() || ' · schema ' || current_schema() AS place, (SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'm')) AS size`,
+    ))!;
+    return { ...about, ...row };
+  }
   const file = resolve(config.dbPath);
   let size = 0;
   for (const f of [file, `${file}-wal`]) {
@@ -130,17 +137,31 @@ export function activeDatabase() {
     }
   }
   return {
-    driver: "sqlite",
-    file,
+    ...about,
+    place: file,
     size,
-    version: get<{ v: string }>(`SELECT sqlite_version() AS v`)?.v,
-    journalMode: get<{ journal_mode: string }>(`PRAGMA journal_mode`)?.journal_mode,
-    tables: get<{ n: number }>(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)?.n ?? 0,
   };
 }
 
 const sslFor = (s: DatabaseSettings) =>
   s.ssl.mode === "disable" ? undefined : { rejectUnauthorized: s.ssl.mode !== "require", ...(s.ssl.ca ? { ca: s.ssl.ca } : {}) };
+
+/** The saved settings, as the adapter takes them. */
+export function postgresSettings(): PostgresSettings {
+  const s = load();
+  if (s.driver !== "postgres") throw new HttpError(400, "Save the connection of a PostgreSQL first");
+  validate(s);
+  return {
+    ...(s.mode === "url" ? { connectionString: s.url } : { host: s.host, port: s.port, database: s.database, user: s.user, password: s.password }),
+    schema: s.schema || "public",
+    ssl: sslFor(s),
+    min: s.pool.min,
+    max: s.pool.max,
+    idleTimeoutMillis: s.pool.idleTimeoutMs,
+    connectionTimeoutMillis: s.pool.connectionTimeoutMs,
+    ...(s.statementTimeoutMs > 0 && { statement_timeout: s.statementTimeoutMs }),
+  };
+}
 
 /** Opens a real connection with the given (or saved) settings, runs a probe query and closes it. */
 export async function testDatabase(input?: Partial<DatabaseSettings> & { clearPassword?: boolean }) {

@@ -48,6 +48,8 @@ async function tryRefresh() {
   if (!s?.refreshToken) return false;
   refreshing ??= fetch(apiUrl("/auth/refresh"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: s.refreshToken }) })
     .then(async (r) => {
+      // The server is busy or restarting: the session is still good.
+      if (r.status >= 500) throw new ApiError(r.status, (await r.json().catch(() => null))?.error ?? "The server is not answering: try again in a moment");
       if (!r.ok) return false;
       session.set(await r.json());
       return true;

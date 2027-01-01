@@ -1,9 +1,8 @@
 // Related records loaded with "include" (REST) and nested fields (GraphQL): how many, which, in what order.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
 import { startServer } from "./harness.js";
+import { openDatabase } from "./db.js";
 
 let s: Awaited<ReturnType<typeof startServer>>;
 const text = (name: string) => ({ name, type: "string" });
@@ -99,15 +98,15 @@ test("GraphQL answers the same", async () => {
 });
 
 test("a table without an index on the relation gives the same answer", async () => {
-  const db = new DatabaseSync(join(s.dir, "db.sqlite"));
+  const db = await openDatabase(s.database);
   try {
     const query = { include: { books: { limit: 2, offset: 1, orderBy: { stars: "asc" } }, first: { orderBy: { stars: "asc" } } } };
     const before = await ask("writer", query);
-    const on = db.prepare(`SELECT l.name FROM pragma_index_list('book') l JOIN pragma_index_info(l.name) i WHERE i.seqno = 0 AND i.name = 'writer_id'`).all() as any[];
-    assert.ok(on.length);
-    for (const { name } of on) db.exec(`DROP INDEX "${name}"`);
+    assert.ok(await db.startsIndex("book", "writer_id"));
+    for (const name of await db.indexes("book")) if (name.includes("writer_id")) await db.exec(`DROP INDEX "${name}"`);
+    assert.ok(!(await db.startsIndex("book", "writer_id")));
     assert.deepEqual((await ask("writer", query)).data, before.data);
   } finally {
-    db.close();
+    await db.close();
   }
 });

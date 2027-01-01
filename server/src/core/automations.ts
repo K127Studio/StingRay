@@ -1,9 +1,10 @@
 import { config } from "../config.js";
-import { all, db, get, run, now } from "./db.js";
-import { isStopping, track } from "./lifecycle.js";
+import { getAll, getOne, run, now, insert } from "../lib/db/index.js";
+import { createTables } from "./system.js";
+import { isResting, track } from "./lifecycle.js";
 import { sendEmail } from "./email/send.js";
 import { cleanConditions, matchRecord } from "./conditions.js";
-import { bus, type ChangeEvent } from "./events.js";
+import { onChange, type ChangeEvent } from "./events.js";
 import { createRecord, publishRecord, updateRecord } from "./mutations.js";
 import { hasModel } from "./registry.js";
 import { HttpError, SYSTEM_CTX } from "./types.js";
@@ -42,8 +43,8 @@ const EVENTS = ["create", "update", "delete", "publish", "unpublish"];
 const MAX_DEPTH = 3;
 const MAX_ACTIONS = 20;
 
-export function bootstrapAutomationTables() {
-  db.exec(`
+export async function bootstrapAutomationTables() {
+  await createTables(`
     CREATE TABLE IF NOT EXISTS _sr_automations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -76,12 +77,12 @@ const decode = (r: any): Automation => ({
   actions: JSON.parse(r.actions),
 });
 
-export function listAutomations(): Automation[] {
-  return all(`SELECT * FROM _sr_automations ORDER BY id`).map(decode);
+export async function listAutomations(): Promise<Automation[]> {
+  return (await getAll(`SELECT * FROM _sr_automations ORDER BY id`)).map(decode);
 }
 
-export function getAutomation(id: number) {
-  const row = get(`SELECT * FROM _sr_automations WHERE id = ?`, [id]);
+export async function getAutomation(id: number) {
+  const row = await getOne(`SELECT * FROM _sr_automations WHERE id = ?`, [id]);
   if (!row) throw new HttpError(404, "Automation not found");
   return decode(row);
 }
@@ -123,10 +124,10 @@ function validate(input: any) {
   return { name, enabled: input.enabled !== false, trigger, conditions, actions };
 }
 
-export function saveAutomation(id: number | null, input: unknown) {
+export async function saveAutomation(id: number | null, input: unknown) {
   const a = validate(input);
   if (id === null) {
-    const res = run(`INSERT INTO _sr_automations (name, enabled, trigger, conditions, actions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+    const newId = await insert(`INSERT INTO _sr_automations (name, enabled, trigger, conditions, actions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
       a.name,
       a.enabled ? 1 : 0,
       a.trigger,
@@ -135,19 +136,19 @@ export function saveAutomation(id: number | null, input: unknown) {
       now(),
       now(),
     ]);
-    return getAutomation(Number(res.lastInsertRowid));
+    return getAutomation(newId);
   }
-  getAutomation(id);
-  run(`UPDATE _sr_automations SET name = ?, enabled = ?, trigger = ?, conditions = ?, actions = ?, updated_at = ? WHERE id = ?`, [a.name, a.enabled ? 1 : 0, a.trigger, a.conditions, a.actions, now(), id]);
+  await getAutomation(id);
+  await run(`UPDATE _sr_automations SET name = ?, enabled = ?, trigger = ?, conditions = ?, actions = ?, updated_at = ? WHERE id = ?`, [a.name, a.enabled ? 1 : 0, a.trigger, a.conditions, a.actions, now(), id]);
   return getAutomation(id);
 }
 
-export function deleteAutomation(id: number) {
-  run(`DELETE FROM _sr_automations WHERE id = ?`, [id]);
+export async function deleteAutomation(id: number) {
+  await run(`DELETE FROM _sr_automations WHERE id = ?`, [id]);
 }
 
-export function listRuns(id: number) {
-  return all(`SELECT * FROM _sr_automation_runs WHERE automation_id = ? ORDER BY id DESC LIMIT 50`, [id]).map((r) => ({ ...r, log: JSON.parse(r.log), trigger: JSON.parse(r.trigger) }));
+export async function listRuns(id: number) {
+  return (await getAll(`SELECT * FROM _sr_automation_runs WHERE automation_id = ? ORDER BY id DESC LIMIT 50`, [id])).map((r) => ({ ...r, log: JSON.parse(r.log), trigger: JSON.parse(r.trigger) }));
 }
 
 /* ----------------------------------------------------------------- templates */
@@ -216,7 +217,7 @@ async function runAction(a: Action, scope: Scope, model: string | null) {
     }
     case "publish": {
       if (!model || scope.id === null) throw new Error("No record to publish");
-      publishRecord(SYSTEM_CTX, model, scope.id);
+      await publishRecord(SYSTEM_CTX, model, scope.id);
       return `Published ${model} #${scope.id}`;
     }
     case "log":
@@ -255,7 +256,7 @@ async function execute(automation: Automation, change: Partial<ChangeEvent> | nu
     active.delete(automation.id);
     depth--;
   }
-  run(`INSERT INTO _sr_automation_runs (automation_id, status, trigger, log, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [
+  await run(`INSERT INTO _sr_automation_runs (automation_id, status, trigger, log, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [
     automation.id,
     status,
     { why, model: scope.model, event: scope.event, id: scope.id },
@@ -263,14 +264,14 @@ async function execute(automation: Automation, change: Partial<ChangeEvent> | nu
     Math.round(performance.now() - started),
     now(),
   ]);
-  run(`UPDATE _sr_automations SET last_run_at = ? WHERE id = ?`, [now(), automation.id]);
-  run(`DELETE FROM _sr_automation_runs WHERE automation_id = ? AND id NOT IN (SELECT id FROM _sr_automation_runs WHERE automation_id = ? ORDER BY id DESC LIMIT 200)`, [automation.id, automation.id]);
+  await run(`UPDATE _sr_automations SET last_run_at = ? WHERE id = ?`, [now(), automation.id]);
+  await run(`DELETE FROM _sr_automation_runs WHERE automation_id = ? AND id NOT IN (SELECT id FROM _sr_automation_runs WHERE automation_id = ? ORDER BY id DESC LIMIT 200)`, [automation.id, automation.id]);
   return { status, log };
 }
 
-function onChange(change: ChangeEvent) {
+async function follow(change: ChangeEvent) {
   if (depth >= MAX_DEPTH) return;
-  const matches = listAutomations().filter(
+  const matches = (await listAutomations()).filter(
     (a) => a.enabled && !active.has(a.id) && a.trigger.type === "event" && (a.trigger.model === change.model || a.trigger.model === "*") && a.trigger.events.includes(change.event),
   );
   for (const a of matches) {
@@ -286,17 +287,21 @@ function onChange(change: ChangeEvent) {
   }
 }
 
+/** When each last started here: the list may have been read before the run that is in the database now. */
+const lastStart = new Map<number, number>();
+
 async function onTick() {
-  for (const a of listAutomations()) {
-    if (isStopping()) return;
+  for (const a of await listAutomations()) {
+    if (isResting()) return;
     if (!a.enabled || a.trigger.type !== "schedule" || active.has(a.id)) continue;
-    const last = a.last_run_at ? new Date(a.last_run_at).getTime() : 0;
+    const last = Math.max(a.last_run_at ? new Date(a.last_run_at).getTime() : 0, lastStart.get(a.id) ?? 0);
     if (Date.now() - last < a.trigger.everyMinutes * 60_000) continue;
+    lastStart.set(a.id, Date.now());
     await runAutomation(a, null, "schedule").catch((error) => console.error(`[stingray] automation "${a.name}":`, error));
   }
 }
 
 export function startAutomations() {
-  bus.on("change", onChange);
+  onChange(follow);
   setInterval(() => onTick().catch((e) => console.error("[stingray] automations:", e)), config.schedulerIntervalMs).unref();
 }

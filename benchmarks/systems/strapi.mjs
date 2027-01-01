@@ -7,8 +7,8 @@ const relation = (relation, target, side) => ({ type: "relation", relation, targ
 
 export const name = "Strapi";
 export const pkg = "@strapi/strapi";
-export const install = ["npx", "--yes", "create-strapi-app@5.68.0", "strapi", "--js", "--use-npm", "--dbclient", "sqlite", "--dbfile", ".tmp/data.db", "--non-interactive", "--no-run", "--no-git-init", "--no-example", "--install", "--skip-cloud"];
-export const env = (port) => ({ HOST: "127.0.0.1", PORT: port, STRAPI_TELEMETRY_DISABLED: "true", DATABASE_CLIENT: "sqlite", DATABASE_FILENAME: ".tmp/data.db" });
+export const install = ["npx", "--yes", "create-strapi-app@5.68.0", "strapi", "--js", "--use-npm", "--dbclient", "sqlite", "--dbfile", ".tmp/data.db", "--non-interactive", "--no-run", "--no-git-init", "--no-example", "--install", "--skip-cloud", "&&", "npm", "install", "pg@8", "--prefix", "strapi", "--no-audit", "--no-fund"];
+export const env = (port, postgres) => ({ HOST: "127.0.0.1", PORT: port, STRAPI_TELEMETRY_DISABLED: "true", ...(postgres ? { DATABASE_CLIENT: "postgres", DATABASE_URL: postgres } : { DATABASE_CLIENT: "sqlite", DATABASE_FILENAME: ".tmp/data.db" }) });
 export const start = ["node_modules/@strapi/strapi/bin/strapi.js", "start"];
 export const health = "/_health";
 export const dbFile = (dir) => join(dir, ".tmp/data.db");
