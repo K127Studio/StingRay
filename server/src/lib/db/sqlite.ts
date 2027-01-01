@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { q, toParam, type Column, type Database, type Structure, type TextIndex, type Violation } from "./types.js";
+import { inTurn, q, toParam, type Column, type Database, type Structure, type TextIndex, type Violation } from "./types.js";
 
 /** SQLite, in a file of this server: the database Stingray uses when no other is set. */
 export interface SqliteDatabase extends Database {
@@ -292,12 +292,20 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     }
   }
 
+  /** Texts that had more than that, and until when to believe it: it decides how to look, never what is found. */
+  const common = new Map<string, number>();
   async function textCondition(ix: TextIndex, text: string) {
     const index = trigramName(ix);
     if (!ready.has(index) || [...text].length < 3 || text.includes("\0")) return null;
     const param = `"${text.replace(/"/g, '""')}"`;
+    const key = `${index} ${param}`;
+    if ((common.get(key) ?? 0) > Date.now()) return null;
     const found = (await getOne<{ n: number }>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${q(index)} WHERE ${q(index)} MATCH ? LIMIT ${COMMON + 1})`, [param]))!.n;
-    if (found > COMMON) return null;
+    if (found > COMMON) {
+      if (common.size >= 1000) common.clear();
+      common.set(key, Date.now() + 60_000);
+      return null;
+    }
     return { where: (alias: string) => `${alias}.${rowidOf(ix)} IN (SELECT rowid FROM ${q(index)} WHERE ${q(index)} MATCH ?)`, param };
   }
 
@@ -310,6 +318,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     run,
     insert,
     getEach,
+    together: inTurn,
     runEach,
     exec,
     transaction,
@@ -326,6 +335,9 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       like: (column, escape = true) => `${column} LIKE ?${escape ? " ESCAPE '\\'" : ""}`,
       jsonHas: (column) => `EXISTS (SELECT 1 FROM json_each(${column}) WHERE json_each.value = ?)`,
       common: (column) => `+${column}`,
+      sortLater: (expression) => `+${expression}`,
+      linkCost: 6,
+      among: (column, query) => `${column} IN (${query})`,
       joinFrom: (left, right, on) => `${left} CROSS JOIN ${right} ON ${on}`,
       order: (expression, direction) => `${expression} ${direction.toUpperCase()}`,
       // SQLite keeps an integer key in every index by itself, a text one it does not.
@@ -368,6 +380,8 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     uniqueColumns: async (table) =>
       (await getAll<{ name: string }>(`SELECT MIN(i.name) AS name FROM pragma_index_list(?) l JOIN pragma_index_info(l.name) i WHERE l."unique" = 1 AND l.partial = 0 GROUP BY l.name HAVING COUNT(*) = 1`, [table])).map((c) => c.name),
     indexes: async (table) => (await getAll<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?`, [table])).map((i) => i.name),
+    // The last number given: right, unless many rows were deleted. A view has none.
+    rowCount: (table) => getOne<{ n: number | null }>(`SELECT MAX(_rowid_) AS n FROM ${q(table)}`).then((r) => r?.n ?? 0, () => null),
     startsIndex: async (table, column, whole = false) =>
       !!(await getOne(`SELECT 1 FROM pragma_index_list(?) l JOIN pragma_index_info(l.name) i WHERE i.seqno = 0${whole ? " AND l.partial = 0" : ""} AND i.name = ? COLLATE NOCASE`, [table, column])),
     createTable,

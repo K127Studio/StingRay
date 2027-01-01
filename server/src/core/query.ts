@@ -6,6 +6,7 @@ import { runAfter, runBefore } from "./hooks.js";
 import { authorize, isEditor, seesDrafts, stripFields, type Grant, type Where } from "./permissions.js";
 import { fieldOf, getModel, isNullable, physicalColumns, relationOf } from "./registry.js";
 import { effectivePagination } from "./pagination.js";
+import { NO_PLAN, plan, type Point, type Start } from "./planner.js";
 import { richTextToHtml } from "./richtext.js";
 import { searchClause } from "./search.js";
 import { textIndexOf } from "./textindex.js";
@@ -87,8 +88,8 @@ interface Compiler {
   aliasCounter: number;
   ctx: RequestContext;
   reads: Reads | null;
-  /** For a page of records: a filter through a link table may start from the links, when they are few. */
-  page: boolean;
+  /** The relations to start from, chosen by the planner: a list of keys instead of a question for each record. */
+  starts: Start | null;
   /** What the database said, by question. */
   answers: Map<string, unknown>;
   /** What to ask it before compiling again. */
@@ -99,10 +100,10 @@ interface Compiler {
  * Turns a filter into SQL. That part never waits: when it needs an answer from the database it writes down the question
  * and goes on, then is done again with the answers. Most queries ask nothing.
  */
-async function compiled<T>(ctx: RequestContext, reads: Reads | null, build: (c: Compiler) => T, page = false): Promise<{ built: T; params: unknown[] }> {
+async function compiled<T>(ctx: RequestContext, reads: Reads | null, build: (c: Compiler) => T, starts: Start | null = null): Promise<{ built: T; params: unknown[] }> {
   const answers: Compiler["answers"] = new Map();
   for (;;) {
-    const c: Compiler = { params: [], aliasCounter: 0, ctx, reads, page, answers, asked: new Map() };
+    const c: Compiler = { params: [], aliasCounter: 0, ctx, reads, starts, answers, asked: new Map() };
     const built = build(c);
     if (!c.asked.size) return { built, params: c.params };
     for (const [key, ask] of c.asked) answers.set(key, await ask());
@@ -115,33 +116,6 @@ function textCondition(c: Compiler, model: ModelDef, field: string, text: string
   const key = JSON.stringify([index.table, field, text]);
   if (!c.answers.has(key)) c.asked.set(key, () => database.textCondition(index, text));
   return (c.answers.get(key) as TextCondition) ?? null;
-}
-
-/** Up to here a page starts from the links of the filter, beyond from its order. */
-const FEW_LINKS = 1000;
-/** Filters that had more than that, and until when to believe it: it decides how to look, never what is found. */
-const manyLinks = new Map<string, number>();
-const MANY_FOR = 60_000;
-
-/**
- * The records linked to what a filter asks for, or null when they are many. A page in order is found by going through
- * the records until it is full: quick for a tag that many have, but a tag that few or none have means reading them all.
- */
-async function fewLinked(key: string, sql: string, params: unknown[]): Promise<unknown[] | null> {
-  if ((manyLinks.get(key) ?? 0) > Date.now()) return null;
-  const rows = await getAll<{ id: unknown }>(`${sql} LIMIT ${FEW_LINKS + 1}`, params);
-  if (rows.length <= FEW_LINKS) return [...new Set(rows.map((r) => r.id))];
-  if (manyLinks.size >= 2000) manyLinks.clear();
-  manyLinks.set(key, Date.now() + MANY_FOR);
-  return null;
-}
-
-/** `column IN (…)`. The list is filled up to a power of two with its last value, so there are few different queries. */
-function isOneOf(column: string, values: unknown[], c: Compiler) {
-  if (!values.length) return "FALSE";
-  const size = 2 ** Math.ceil(Math.log2(values.length));
-  for (let i = 0; i < size; i++) c.params.push(values[Math.min(i, values.length - 1)]);
-  return `${column} IN (${Array(size).fill("?").join(", ")})`;
 }
 
 /** Columns that hold numbers. */
@@ -270,7 +244,14 @@ function compileOps(model: ModelDef, name: string, alias: string, col: string, o
 const isOpObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0 && Object.keys(v).every((k) => k.startsWith("_"));
 
-function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: Where, c: Compiler): string {
+/** What a filter on a relation asks for; `_some` and `_none` say how many. */
+function relationFilter(sub: Where): { mode: "some" | "none"; inner: Where } {
+  if (!sub || !("_some" in sub || "_none" in sub)) return { mode: "some", inner: sub };
+  return { mode: "_none" in sub ? "none" : "some", inner: (sub._none ?? sub._some) as Where };
+}
+
+/** The records at the other end of a relation that the filter wants: where they are, and how they are tied to `model`. */
+function related(model: ModelDef, rel: RelationDef, inner: Where, c: Compiler) {
   const { ctx } = c;
   if (rel.type === "morphTo") throw new HttpError(400, `Filtering through polymorphic relation "${rel.name}" is not supported`);
   const target = getModel(rel.target!);
@@ -278,41 +259,49 @@ function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: W
   noteTable(c.reads, target.table, tgrant);
   if (rel.type === "manyToMany") noteTable(c.reads, rel.through!);
   const a = `t${++c.aliasCounter}`;
-  let mode: "some" | "none" = "some";
-  let inner: Where = sub;
-  if (sub && ("_some" in sub || "_none" in sub)) {
-    mode = "_none" in sub ? "none" : "some";
-    inner = (sub._none ?? sub._some) as Where;
-  }
-  const [paramsBefore, askedBefore] = [c.params.length, c.asked.size];
+  const j = `j${c.aliasCounter}`;
   const conds = [compileWhere(target, inner ?? {}, a, c, tgrant)];
   if (tgrant.filter) conds.push(compileWhere(target, tgrant.filter, a, c));
   if (target.softDelete) conds.push(isLive(a));
   if (target.drafts && !seesDrafts(ctx, target.name)) conds.push(isPublished(a));
-  let sql: string;
-  if (rel.type === "belongsTo") {
-    sql = `SELECT 1 FROM ${q(target.table)} ${a} WHERE ${a}.${q(target.primaryKey)} = ${alias}.${q(rel.foreignKey!)} AND ${conds.join(" AND ")}`;
-  } else if (rel.type === "hasMany" || rel.type === "hasOne") {
-    sql = `SELECT 1 FROM ${q(target.table)} ${a} WHERE ${a}.${q(rel.foreignKey!)} = ${alias}.${q(model.primaryKey)} AND ${conds.join(" AND ")}`;
-  } else {
-    const j = `j${c.aliasCounter}`;
-    const from = `FROM ${q(rel.through!)} ${j} JOIN ${q(target.table)} ${a} ON ${a}.${q(target.primaryKey)} = ${j}.${q(rel.otherKey!)} WHERE`;
-    // Only the records of the page itself, and once everything inside the filter has its answers.
-    if (c.page && mode === "some" && alias === "t0" && c.asked.size === askedBefore) {
-      const links = `SELECT ${j}.${q(rel.foreignKey!)} AS id ${from} ${conds.join(" AND ")}`;
-      const params = c.params.slice(paramsBefore);
-      const key = JSON.stringify([links, params]);
-      const few = c.answers.get(key) as unknown[] | null | undefined;
-      if (few === undefined) c.asked.set(key, () => fewLinked(key, links, params));
-      else if (few) {
-        c.params.length = paramsBefore;
-        return isOneOf(`${alias}.${q(model.primaryKey)}`, few, c);
-      }
-    }
-    sql = `SELECT 1 ${from} ${j}.${q(rel.foreignKey!)} = ${alias}.${q(model.primaryKey)} AND ${conds.join(" AND ")}`;
-  }
-  return `${mode === "none" ? "NOT " : ""}EXISTS (${sql})`;
+  const where = conds.join(" AND ");
+  const own = `${q(target.table)} ${a}`;
+  // `key`: the column there that says which record of the model; `column`: the one here with the same value.
+  if (rel.type === "belongsTo")
+    return { from: own, where, key: `${a}.${q(target.primaryKey)}`, column: rel.foreignKey!, links: `${own} JOIN ${q(model.table)} ${j} ON ${j}.${q(rel.foreignKey!)} = ${a}.${q(target.primaryKey)}` };
+  if (rel.type !== "manyToMany") return { from: own, where, key: `${a}.${q(rel.foreignKey!)}`, column: model.primaryKey, links: own };
+  const from = `${q(rel.through!)} ${j} JOIN ${own} ON ${a}.${q(target.primaryKey)} = ${j}.${q(rel.otherKey!)}`;
+  return { from, where, key: `${j}.${q(rel.foreignKey!)}`, column: model.primaryKey, links: from };
 }
+
+function relationExists(model: ModelDef, alias: string, rel: RelationDef, sub: Where, c: Compiler, isStart: boolean): string {
+  const { mode, inner } = relationFilter(sub);
+  const { from, where, key, column } = related(model, rel, inner, c);
+  if (isStart) return database.sql.among(`${alias}.${q(column)}`, `SELECT ${key} FROM ${from} WHERE ${where}`);
+  return `${mode === "none" ? "NOT " : ""}EXISTS (SELECT 1 FROM ${from} WHERE ${key} = ${alias}.${q(column)} AND ${where})`;
+}
+
+/** The relations a search could start from: what is found is always among their records. */
+function startsOf(model: ModelDef, where: Where | undefined): Start[] {
+  if (!where || typeof where !== "object") return [];
+  return Object.entries(where).flatMap(([key, value]): Start[] => {
+    if (key === "_and") return Array.isArray(value) ? value.flatMap((w) => startsOf(model, w)) : [];
+    if (key === "_or") {
+      // All the sides, or what matches only the one left out would be missing.
+      const sides = Array.isArray(value) ? value.map((w) => startsOf(model, w)[0]) : [];
+      return sides.length && sides.every(Boolean) ? [sides.flat()] : [];
+    }
+    const rel = value === undefined ? null : relationOf(model, key);
+    return rel && rel.type !== "morphTo" && relationFilter(value).mode === "some" ? [[{ holder: where, relation: key }]] : [];
+  });
+}
+
+/** One row for each record that a relation of the filter leads to. */
+const linksOf = (ctx: RequestContext, model: ModelDef) => async ({ holder, relation }: Point) => {
+  const { inner } = relationFilter((holder as Record<string, Where>)[relation]);
+  const { built, params } = await compiled(ctx, null, (c) => related(model, relationOf(model, relation)!, inner, c));
+  return { sql: `SELECT 1 FROM ${built.links} WHERE ${built.where}`, params };
+};
 
 export function compileWhere(model: ModelDef, where: Where | undefined, alias: string, c: Compiler, grant?: Grant): string {
   if (!where || typeof where !== "object") return "TRUE";
@@ -334,7 +323,7 @@ export function compileWhere(model: ModelDef, where: Where | undefined, alias: s
     }
     const rel = relationOf(model, key);
     if (rel) {
-      parts.push(relationExists(model, alias, rel, value, c));
+      parts.push(relationExists(model, alias, rel, value, c, !!c.starts?.some((p) => p.holder === where && p.relation === key)));
       continue;
     }
     const col = columnExpr(c.reads, model, alias, key, grant);
@@ -483,12 +472,8 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
     return f?.type === "virtual" ? `(${f.expression}) AS ${q(n)}` : `${alias}.${q(n)}`;
   });
 
-  // Filters
-  const { built: conds, params: whereParams } = await compiled(ctx, reads, (c) => {
-    const list = [compileWhere(model, payload.where, alias, c, grant)];
-    if (grant.filter) list.push(compileWhere(model, grant.filter, alias, c));
-    return list;
-  }, !opts.unbounded && !opts.perParent);
+  // Filters: the conditions that do not depend on where the search starts
+  const conds: string[] = [];
   if (model.softDelete) {
     const canSeeTrash = isEditor(ctx, model.name);
     if (payload.onlyDeleted && canSeeTrash) conds.push(`${alias}."deleted_at" IS NOT NULL`);
@@ -496,17 +481,25 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
   }
   // Drafts and records in review exist only for editors; everyone else reads published content.
   if (!drafts) conds.push(isPublished(alias));
+  const searchParams: unknown[] = [];
   let rank: { sql: string; param: string } | null = null;
   if (payload.search !== undefined && payload.search !== null && String(payload.search).trim()) {
     if (!model.search.enabled) throw new HttpError(400, `Full-text search is off for ${model.name}: turn it on in the schema`);
     const sc = searchClause(model, alias, String(payload.search), grant.hidden);
     if (sc?.param) {
       conds.push(sc.where);
-      whereParams.push(sc.param);
+      searchParams.push(sc.param);
       rank = { sql: sc.rank, param: sc.param };
     } else if (sc) conds.push(sc.where);
   }
-  const whereSql = conds.join(" AND ");
+  const filtered = async (starts: Start | null) => {
+    const { built, params } = await compiled(ctx, reads, (c) => {
+      const list = [compileWhere(model, payload.where, alias, c, grant)];
+      if (grant.filter) list.push(compileWhere(model, grant.filter, alias, c));
+      return list;
+    }, starts);
+    return { sql: [...built, ...conds].join(" AND "), params: [...params, ...searchParams] };
+  };
 
   const pg = effectivePagination(model);
 
@@ -548,6 +541,19 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
     cursorSql = ` AND (${ors.join(" OR ")})`;
   }
   const offset = useCursor || opts.unbounded ? 0 : Math.max(Number(payload.offset ?? 0) || 0, 0);
+  const wantCount = !opts.unbounded && !opts.skipCount && (pg.countTotal === "always" || (pg.countTotal === "onRequest" && payload.count === true));
+
+  // Where to start from. Everything in the filter is checked first: nobody counts what they may not read.
+  let page = await filtered(null);
+  const inOrder = page;
+  // Not for the records of each parent: those are few already, and it would start again for every one.
+  const starts = opts.unbounded || opts.perParent ? [] : [...startsOf(model, payload.where), ...startsOf(model, grant.filter)];
+  const sortedBy = fieldOf(model, order[0][0])?.type === "virtual" ? null : order[0][0];
+  const chosen = starts.length ? await plan({ table: model.table, need: offset + limit + 1, order: sortedBy, total: wantCount, starts }, linksOf(ctx, model)) : NO_PLAN;
+  if (chosen.page) {
+    page = await filtered(chosen.page);
+    orderSql = order.map(([n, d]) => database.sql.order(database.sql.sortLater(orderExpr(n)), d, isNullable(model, n))).join(", ");
+  }
   // A search with no explicit order lists the best matches first (offset pages only: rank is not a cursor key).
   if (rank && !payload.orderBy && !useCursor) {
     orderSql = `${rank.sql} ASC, ${orderSql}`;
@@ -560,8 +566,8 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
     const from = through
       ? `${database.sql.joinFrom(`${q(through.table)} l0`, `${q(model.table)} ${alias}`, `${alias}.${q(model.primaryKey)} = l0.${q(through.otherKey)}`)} WHERE l0.${q(foreignKey)} = ?`
       : `${q(model.table)} ${alias} WHERE ${alias}.${q(foreignKey)} = ?`;
-    const sql = `SELECT ${cols.join(", ")} FROM ${from} AND ${whereSql} ORDER BY ${orderSql} LIMIT ${limit + 1} OFFSET ${start}`;
-    const lists = await database.getEach(sql, keys.map((key) => [key, ...whereParams]));
+    const sql = `SELECT ${cols.join(", ")} FROM ${from} AND ${page.sql} ORDER BY ${orderSql} LIMIT ${limit + 1} OFFSET ${start}`;
+    const lists = await database.getEach(sql, keys.map((key) => [key, ...page.params]));
     return lists.flatMap((list) => {
       const more = list.length > limit;
       if (more) list.pop();
@@ -570,20 +576,21 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
     });
   }
 
-  const sql = `SELECT ${cols.join(", ")} FROM ${q(model.table)} ${alias} WHERE ${whereSql}${cursorSql} ORDER BY ${orderSql}${
+  const sql = `SELECT ${cols.join(", ")} FROM ${q(model.table)} ${alias} WHERE ${page.sql}${cursorSql} ORDER BY ${orderSql}${
     limit > 0 ? ` LIMIT ${limit + 1}${offset ? ` OFFSET ${offset}` : ""}` : ""
   }`;
-  let rows = opts.perParent ? await rowsPerParent(opts.perParent) : await getAll(sql, [...whereParams, ...pageParams, ...orderParams]);
+  const all = chosen.total === chosen.page ? page : chosen.total ? await filtered(chosen.total) : inOrder;
+  let total: number | undefined;
+  let rows: Record<string, any>[] = [];
+  await database.together<void>([
+    async () => void (rows = opts.perParent ? await rowsPerParent(opts.perParent) : await getAll(sql, [...page.params, ...pageParams, ...orderParams])),
+    ...(wantCount ? [async () => void (total = (await getOne<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${all.sql}`, all.params))?.n ?? 0)] : []),
+  ]);
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);
   rows = rows.map((r) => decodeRow(model, { ...r }));
   if (model.drafts && baseGrant.hidden.length) for (const r of rows) stripFields(r, baseGrant.hidden);
 
-  let total: number | undefined;
-  const wantCount = pg.countTotal === "always" || (pg.countTotal === "onRequest" && payload.count === true);
-  if (wantCount && !opts.unbounded && !opts.skipCount) {
-    total = ((await getOne<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${whereSql}`, whereParams))?.n ?? 0) as number;
-  }
   const last = rows[rows.length - 1];
   const nextCursor = useCursor && hasMore && last ? encodeCursor(order.map(([n]) => last[n])) : null;
 
@@ -671,10 +678,11 @@ export async function selectChildren(ctx: RequestContext, rel: RelationDef, keys
 async function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<string, any>[], payload: QueryPayload, truncated: Set<string>, reads: Reads | null, depth = 0, path = "") {
   if (!payload.include || !rows.length) return;
   if (depth > 5) throw new HttpError(400, "Includes nested too deep (max 5)");
-  for (const [name, value] of Object.entries(payload.include)) {
-    if (!value) continue;
-    const rel = relationOf(model, name);
-    if (!rel) throw new HttpError(400, `Unknown relation "${name}" on ${model.name}`);
+  const include = Object.entries(payload.include).filter(([, value]) => value);
+  for (const [name] of include) if (!relationOf(model, name)) throw new HttpError(400, `Unknown relation "${name}" on ${model.name}`);
+  // Each one gives back what puts its records in the rows, so they go in the order asked whichever ends first.
+  const fill = await database.together(include.map(([name, value]) => async (): Promise<() => void> => {
+    const rel = relationOf(model, name)!;
     const sub = subPayload(value, payload);
     const subWhere = (extra: Where): Where => (sub.where ? { _and: [sub.where, extra] } : extra);
 
@@ -684,34 +692,41 @@ async function loadIncludes(ctx: RequestContext, model: ModelDef, rows: Record<s
       const found = keys.length ? (await selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: keys } }) }, { unbounded: true, reads })).data : [];
       await loadIncludes(ctx, target, found, sub, truncated, reads, depth + 1, `${path}${name}.`);
       const map = new Map(found.map((r) => [String(r[target.primaryKey]), r]));
-      for (const r of rows) r[name] = r[rel.foreignKey!] == null ? null : (map.get(String(r[rel.foreignKey!])) ?? null);
-    } else if (rel.type !== "morphTo") {
+      return () => {
+        for (const r of rows) r[name] = r[rel.foreignKey!] == null ? null : (map.get(String(r[rel.foreignKey!])) ?? null);
+      };
+    }
+    if (rel.type !== "morphTo") {
       const keys = [...new Set(rows.map((r) => r[model.primaryKey]))];
       const children = await selectChildren(ctx, rel, keys, sub, reads);
       await loadIncludes(ctx, getModel(rel.target!), [...children.values()].flatMap((c) => c.rows), sub, truncated, reads, depth + 1, `${path}${name}.`);
-      for (const r of rows) {
-        const own = children.get(String(r[model.primaryKey]));
-        if (rel.type !== "hasOne" && own?.more) truncated.add(path + name);
-        r[name] = rel.type === "hasOne" ? (own?.rows[0] ?? null) : (own?.rows ?? []);
-      }
-    } else {
-      const byType = new Map<string, any[]>();
-      for (const r of rows) {
-        const t = r[`${rel.name}_type`];
-        if (!t) continue;
-        if (!byType.has(t)) byType.set(t, []);
-        byType.get(t)!.push(r[`${rel.name}_id`]);
-      }
-      const found = new Map<string, any>();
-      for (const [type, ids] of byType) {
-        if (rel.morphTypes?.length && !rel.morphTypes.includes(type)) continue;
-        const target = getModel(type);
-        const { data: list } = await selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: ids } }) }, { unbounded: true, reads });
-        for (const x of list) found.set(`${type}:${x[target.primaryKey]}`, { __type: type, ...x });
-      }
-      for (const r of rows) r[name] = found.get(`${r[`${rel.name}_type`]}:${r[`${rel.name}_id`]}`) ?? null;
+      return () => {
+        for (const r of rows) {
+          const own = children.get(String(r[model.primaryKey]));
+          if (rel.type !== "hasOne" && own?.more) truncated.add(path + name);
+          r[name] = rel.type === "hasOne" ? (own?.rows[0] ?? null) : (own?.rows ?? []);
+        }
+      };
     }
-  }
+    const byType = new Map<string, any[]>();
+    for (const r of rows) {
+      const t = r[`${rel.name}_type`];
+      if (!t) continue;
+      if (!byType.has(t)) byType.set(t, []);
+      byType.get(t)!.push(r[`${rel.name}_id`]);
+    }
+    const found = new Map<string, any>();
+    for (const [type, ids] of byType) {
+      if (rel.morphTypes?.length && !rel.morphTypes.includes(type)) continue;
+      const target = getModel(type);
+      const { data: list } = await selectRows(ctx, target, { ...sub, where: subWhere({ [target.primaryKey]: { _in: ids } }) }, { unbounded: true, reads });
+      for (const x of list) found.set(`${type}:${x[target.primaryKey]}`, { __type: type, ...x });
+    }
+    return () => {
+      for (const r of rows) r[name] = found.get(`${r[`${rel.name}_type`]}:${r[`${rel.name}_id`]}`) ?? null;
+    };
+  }));
+  for (const put of fill) put();
 }
 
 function stripHelpers(rows: Record<string, any>[]) {

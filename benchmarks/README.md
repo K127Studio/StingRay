@@ -332,6 +332,17 @@ Sanity is not here: it is a hosted service, and [its terms](https://www.sanity.i
 
 Computer: Intel Core Ultra 9 185H, 32 GB, Windows 11, on mains power, in "Best performance" mode. In "Best power efficiency" the same calculation took almost twice as long, and less steadily: check that first.
 
+## Did a change make another question slower?
+
+`shapes.mjs` asks 31 forms of question to two or more versions of Stingray in turn, on the same records, and ends with an error when the last one is slower than the first or answers differently:
+
+```sh
+npm run build:server
+node benchmarks/shapes.mjs 0.4.0 .
+```
+
+`.` is the code here. With `BENCH_POSTGRES=postgres://…` it does the same on PostgreSQL. Run it before and after touching how records are looked for, and add the form you are making faster.
+
 ## Run it
 
 With Node 26 or later, from the root of the repository:

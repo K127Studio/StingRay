@@ -2,6 +2,13 @@
 
 Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
 
+## Unreleased
+
+### Changed
+
+- **How a page is looked for is decided in one place, from what the database holds.** With a filter through a relation, Stingray counts how many records it leads to and starts from them when they are few, or goes through the records in order when they are many. It now does so for every kind of relation, for `_or`, and for the total. With 100,000 records on SQLite: an author with 3 old posts from 250 ms to 1, a common tag ordered by a field without an index from 140 to 10, the total of a common tag from 36 to 10. The answers are the same.
+- On PostgreSQL the relations of a page, and its total, are asked together when connections are free, and queries asked often are prepared once for each connection.
+
 ## 0.4.0
 
 ### Added
