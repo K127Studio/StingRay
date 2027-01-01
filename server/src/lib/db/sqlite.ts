@@ -37,6 +37,8 @@ const SLOW_MS = 8;
 const SURELY_SLOW_MS = 40;
 /** In a smaller file nothing takes long enough to ask elsewhere before having seen it. */
 const LARGE_FILE = 16 * 1024 * 1024;
+/** Going through a table with fewer records than this is quick, whatever else the file holds. */
+const LARGE_TABLE = 5000;
 /** Quick answers in a row before a question comes back to the server, or before a slow one is forgotten. */
 const CALM = 20;
 /** Queries kept ready. */
@@ -119,7 +121,8 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
   /**
    * While SQLite looks, the whole server waits. What is known to take long is asked to a process beside it, which sees
    * everything written until then. Known from the last times, since the same question with other values is as a rule as
-   * slow; and the first time, in a large file, from the way SQLite would answer.
+   * slow; and the first time, in a large file, from the way SQLite would answer and the size of the
+   * tables.
    */
   const readers = openReaders(file, { limitMs: options.limitMs ?? 60_000 });
   interface Habit {
@@ -144,6 +147,17 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     known.set(sql, habit);
     return habit;
   }
+  /** Whether one of the tables it names may hold many records: the highest number given to one, which is found at once. */
+  function readsLargeTable(sql: string) {
+    for (const [, quoted, plain] of sql.matchAll(/\b(?:FROM|JOIN)\s+(?:"((?:[^"]|"")+)"|(\w+)(?!\s*\())/gi))
+      try {
+        const { last } = raw.prepare(`SELECT MAX(rowid) AS last FROM ${q(quoted?.replaceAll('""', '"') ?? plain)}`).get() as { last: number | null };
+        if (Number(last) > LARGE_TABLE) return true;
+      } catch {
+        // A name given inside the query, not a table.
+      }
+    return false;
+  }
   function formOf(sql: string): Habit {
     // Pages near each other are the same question, far ones are not.
     const key = sql.replace(/\b(LIMIT|OFFSET) (\d+)/g, (_, word, n) => `${word} ${n.length}`);
@@ -155,7 +169,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       // The first rows of an index in order are quick, however many there are.
       const first = /\bLIMIT \d+/.test(sql) && !/\bWHERE\b/.test(sql);
       const long = first ? /^SCAN (?!CONSTANT)(?!.*USING (COVERING )?INDEX)|TEMP B-TREE/ : /^SCAN (?!CONSTANT)|TEMP B-TREE/;
-      if (size > LARGE_FILE) habit.away = raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().some((step) => long.test(String(step.detail)));
+      if (size > LARGE_FILE) habit.away = raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().some((step) => long.test(String(step.detail))) && readsLargeTable(sql);
     } catch {
       // Not a query: asking it says why.
     }

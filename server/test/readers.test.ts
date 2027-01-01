@@ -78,3 +78,23 @@ test("a query asked before sees the structure as it is now", async () => {
 test("more queries than are kept ready", async () => {
   for (let round = 0; round < 2; round++) for (let i = 0; i < 400; i++) assert.equal((await db.getOne<{ n: number }>(`SELECT ${i} AS n`))!.n, i);
 });
+
+test("in a large file, only going through a large table is asked to another process", async () => {
+  const large = openSqlite(join(dir, "large.sqlite"));
+  try {
+    await large.exec("CREATE TABLE few (id INTEGER PRIMARY KEY, on_ INTEGER); CREATE TABLE many (id INTEGER PRIMARY KEY, data TEXT); INSERT INTO few (on_) VALUES (1)");
+    await large.exec("INSERT INTO many (data) WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10000) SELECT printf('%02000d', n) FROM c");
+    /** A process is started at once, or not at all. */
+    const away = async (sql: string) => {
+      const answer = large.getAll(sql);
+      const started = process.getActiveResourcesInfo().includes("ProcessWrap");
+      await answer;
+      return started;
+    };
+    assert.equal(await away("SELECT * FROM few WHERE on_ = 1"), false);
+    assert.equal(await away(`SELECT name FROM sqlite_master WHERE type = 'table'`), false);
+    assert.equal(await away(`SELECT id FROM "many" WHERE data = 'x'`), true);
+  } finally {
+    await large.close();
+  }
+});
