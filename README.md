@@ -104,7 +104,7 @@ POST /api/products/query
 { "where": { "tags": { "id": 3 } }, "count": true, "facets": ["color", "tags"] }
 ```
 
-`meta.facets` has the most frequent values first, at most 100 for each: `{ "color": [{ "value": "red", "count": 12 }], "tags": [{ "value": 3, "count": 40 }] }`. For a relation the value is the key of the related record. Counts follow the whole filter and the permissions of who asks, and leave out records without a value. JSON, text, rich text, media and component fields cannot be counted.
+`meta.facets` has the most frequent values first, at most 100 for each: `{ "color": [{ "value": "red", "count": 12 }], "tags": [{ "value": 3, "count": 40 }] }`. For a relation the value is the key of the related record. Counts follow the whole filter and the permissions of who asks, and leave out records without a value. JSON, text, rich text, media and component fields cannot be counted. While others write, records, total and facets may be a moment apart.
 
 ### Validation and conditional fields
 
