@@ -30,6 +30,7 @@ export interface Database {
   close(): Promise<void>;
 
   readonly sql: Dialect;
+  readonly rowSets?: RowSets;
   /** What a write refused, when the reason is a rule of the table; null for any other error. */
   violation(error: unknown): Violation | null;
 
@@ -86,6 +87,21 @@ export interface Database {
    * no use, or when the planner does it alone.
    */
   textCondition(index: TextIndex, text: string): Promise<{ where: (alias: string) => string; param: string } | null>;
+}
+
+/** Records as numbers, to keep in memory and cross there. Only where the database does not do it well alone. */
+export interface RowSets {
+  /** Of a table, in a query. */
+  id: string;
+  /**
+   * Changes whenever one of these tables is written, by anybody; null while something is being written. What was read
+   * after asking for it, and with the same one now, still holds.
+   */
+  version(tables: string[]): string | null;
+  /** `sql`: gives a column `id`. */
+  ids(sql: string, params: unknown[]): Promise<Uint32Array>;
+  /** `sql`: gives `value` and `id`, in order of value. Null with more than `most` values. */
+  groups(sql: string, params: unknown[], most: number): Promise<{ values: any[]; ends: Uint32Array; ids: Uint32Array } | null>;
 }
 
 /** Pieces of SQL that change from one database to the other. */

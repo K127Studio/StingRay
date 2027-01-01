@@ -95,6 +95,17 @@ POST /api/posts/query
 { "search": "manta ray", "limit": 10 }
 ```
 
+### Facets
+
+`facets` counts the records found by the values of a field, or of a `belongsTo` or `manyToMany` relation: what a shop shows beside its products.
+
+```json
+POST /api/products/query
+{ "where": { "tags": { "id": 3 } }, "count": true, "facets": ["color", "tags"] }
+```
+
+`meta.facets` has the most frequent values first, at most 100 for each: `{ "color": [{ "value": "red", "count": 12 }], "tags": [{ "value": 3, "count": 40 }] }`. For a relation the value is the key of the related record. Counts follow the whole filter and the permissions of who asks, and leave out records without a value. JSON, text, rich text, media and component fields cannot be counted.
+
 ### Validation and conditional fields
 
 A field's **Rules** set limits checked by the API on every write: `min` / `max` for numbers, `minLength` / `maxLength`, `format` (`email`, `url`, `slug`) and `pattern` (a regular expression the whole value must match) for text, with an optional custom error message.
@@ -145,7 +156,7 @@ A model with languages keeps the main one in the record and the others beside it
 
 ### Indexes
 
-With many records, a filter or a sort on a field without an index reads the whole table, and every other request waits. *Schema → model → a field → INDEX* makes one; *Indexes* makes those on several columns:
+With many records, a filter or a sort on a field without an index reads the whole table. *Schema → model → a field → INDEX* makes one; *Indexes* makes those on several columns:
 
 ```json
 {
@@ -167,7 +178,7 @@ Each index makes writes a little slower and the file a little bigger: index what
 
 ### Caching
 
-*Schema → model → Caching* keeps the answers to that model's queries in memory. The same question, from the same role, user or API key, is then answered without reading the database (`meta.cached` is `true`).
+*Schema → model → Caching* keeps the answers to that model's queries in memory. The same question, from the same role, user or API key, is then answered without reading the database (`meta.cached` is `true`). An answer is kept from the second time it is asked for, so questions nobody repeats, such as those of a bot, do not push out the useful ones. The same question asked by many at the same moment is answered once for all.
 
 **Cache TTL** is the longest an answer is kept, in seconds. It is not how old the data may get: a write drops at once every answer it changes, so a long time (`2592000`, 30 days) is fine for content that changes little. Dropped are the answers that read the written model in any way:
 
@@ -255,6 +266,8 @@ The choice made in the panel is in `data/database.json`, encrypted: it needs a l
 Database backups are SQLite files with both, so a backup of one can be restored in the other. Views and triggers you made yourself are not part of a move. SQL you write yourself (computed fields, extensions) has to suit the database in use: `date('now')` is SQLite, `CURRENT_DATE` works in both.
 
 SQLite keeps up to 64 MB of the database in memory, taken only as it reads. When the database is larger and the server has memory to spare, raise it with `STINGRAY_DB_CACHE_MB`.
+
+With SQLite, a question that takes long is asked to a process beside the server, so the other requests do not wait for it. Processes start when they are needed (at most 4) and stop after five minutes without work. A question that takes more than 60 seconds there is stopped, with HTTP 503: `STINGRAY_DB_TIMEOUT` changes the seconds, `0` takes the limit away. Filters that are heavy and asked again, on tables that are not being written, are also kept in memory as compressed sets of records, up to 64 MB: crossing several of them, counting and facets then take a few milliseconds.
 
 ## Extensions
 

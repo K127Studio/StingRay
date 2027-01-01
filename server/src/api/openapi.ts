@@ -72,6 +72,7 @@ const queryPayloadSchema = {
     cursor: { type: ["string", "null"], description: "Pass null to start cursor pagination; then the returned nextCursor. Not allowed on models whose mode is 'offset'" },
     count: { type: "boolean", description: "Request meta.total on models that count 'onRequest'" },
     locale: { type: "string" },
+    facets: { type: "array", items: { type: "string" }, description: "Fields, belongsTo and manyToMany relations to count by: meta.facets says how many of the records found have each value" },
     search: { type: "string", description: "Full-text search on models with search on: every word must appear, as a prefix. Without orderBy, best matches first." },
     richText: { type: "string", enum: ["json", "html"], description: "Rich text fields as JSON documents (default) or sanitized HTML" },
   },

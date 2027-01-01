@@ -1,4 +1,4 @@
-import { database, getAll, getOne, q } from "../lib/db/index.js";
+import { currentDatabase, database, getAll, getOne, q } from "../lib/db/index.js";
 import type { TextIndex } from "../lib/db/types.js";
 import { cache, hashPayload, tableTag } from "./cache.js";
 import { isTimeDependent, loadDependencies, tablesReadBy } from "./dependencies.js";
@@ -8,6 +8,7 @@ import { fieldOf, getModel, isNullable, physicalColumns, relationOf } from "./re
 import { effectivePagination } from "./pagination.js";
 import { NO_PLAN, plan, type Point, type Start } from "./planner.js";
 import { richTextToHtml } from "./richtext.js";
+import { noteAnswer, openSets, pageOf, type SetFilter } from "./sets.js";
 import { searchClause } from "./search.js";
 import { textIndexOf } from "./textindex.js";
 import { HttpError, type CountMode, type ModelDef, type PaginationMode, type RelationDef, type RequestContext } from "./types.js";
@@ -24,6 +25,8 @@ export interface QueryPayload {
   cursor?: string | null;
   /** Ask for meta.total when the model counts "onRequest". */
   count?: boolean;
+  /** Fields and relations to count by: how many of the records found have each value (meta.facets). */
+  facets?: string[];
   locale?: string;
   withDeleted?: boolean;
   onlyDeleted?: boolean;
@@ -33,10 +36,18 @@ export interface QueryPayload {
   richText?: "json" | "html";
 }
 
+export interface FacetValue {
+  /** Of the field, or the key of the related record. */
+  value: any;
+  count: number;
+}
+
 export interface QueryResult {
   data: Record<string, any>[];
   meta: {
     total?: number;
+    /** By name, as asked: the most frequent values first, at most 100. */
+    facets?: Record<string, FacetValue[]>;
     limit: number;
     offset?: number;
     nextCursor?: string | null;
@@ -416,6 +427,113 @@ async function applyTranslations(model: ModelDef, rows: Record<string, any>[], l
   }
 }
 
+/* ----------------------------------------------------------------- facets, and filters as sets */
+
+const FACET_VALUES = 100;
+const MOST_FACETS = 20;
+const FACET_TYPES = new Set(["string", "integer", "float", "boolean", "datetime", "date", "enum", "uuid"]);
+
+/** Where the values of a facet are: the column, and what is joined to have it. Checks that they may be read. */
+function facetSource(model: ModelDef, name: string, c: Compiler, grant: Grant) {
+  const rel = relationOf(model, name);
+  if (rel) {
+    if (rel.type === "belongsTo" && grant.hidden.includes(rel.foreignKey!)) throw new HttpError(403, `Field "${rel.foreignKey}" is not readable`);
+    if (rel.type !== "belongsTo" && rel.type !== "manyToMany") throw new HttpError(400, `Facet "${name}": only fields, belongsTo and manyToMany relations can be counted`);
+    const { from, where, key, column } = related(model, rel, {}, c);
+    // The last table joined is the related one: its key is the value.
+    return { value: `t${c.aliasCounter}.${q(getModel(rel.target!).primaryKey)}`, join: ` JOIN ${rel.type === "belongsTo" ? from : `(${from})`} ON ${key} = t0.${q(column)}`, where, distinct: rel.type === "manyToMany" };
+  }
+  const column = columnExpr(c.reads, model, "t0", name, grant);
+  if (name !== model.primaryKey && !FACET_TYPES.has(fieldOf(model, name)?.type ?? "integer")) throw new HttpError(400, `Facet "${name}": a field of this type cannot be counted`);
+  const isText = ["string", "enum", "uuid", "datetime", "date"].includes(fieldOf(model, name)?.type ?? "");
+  // Joined to nothing, a text is compared as it is, capitals included.
+  return { value: isText ? `(${column} || '')` : column, join: "", where: `${column} IS NOT NULL`, distinct: false };
+}
+
+/** Questions that took the database longer than this are worth keeping their filters in memory. */
+const HEAVY_MS = 3;
+const heavy = new Set<string>();
+
+/** The filter as conditions to cross. Each has its own SQL, made as for any other question. Null: it cannot be kept. */
+async function asSets(ctx: RequestContext, model: ModelDef, where: Where | undefined, id: string): Promise<SetFilter | null> {
+  const parts: SetFilter[] = [];
+  for (const [key, value] of Object.entries(where ?? {})) {
+    if (value === undefined) continue;
+    if ((key === "_and" || key === "_or") && value.length) {
+      const list: SetFilter[] = [];
+      for (const w of value) {
+        const part = await asSets(ctx, model, w, id);
+        if (!part) return null;
+        list.push(part);
+      }
+      parts.push(key === "_and" ? { and: list } : { or: list });
+      continue;
+    }
+    const only = { [key]: value };
+    const reads: Reads = { tables: new Set([model.table]), timed: false };
+    const { built, params } = await compiled(ctx, reads, (c) => compileWhere(model, only, "t0", c), startsOf(model, only)[0] ?? null);
+    if (reads.timed) return null;
+    parts.push(leaf(model, built, params, [...reads.tables], id));
+  }
+  return parts.length === 1 ? parts[0] : { and: parts.length ? parts : [leaf(model, "TRUE", [], [model.table], id)] };
+}
+const leaf = (model: ModelDef, sql: string, params: unknown[], tables: string[], id: string): SetFilter => ({ leaf: { sql: `SELECT t0.${id} AS id FROM ${q(model.table)} t0 WHERE ${sql}`, params, tables } });
+
+interface Crossing {
+  /** The filter of the request and of the role, and the other conditions as SQL. */
+  wheres: (Where | undefined)[];
+  conds: string[];
+  /** As in an ORDER BY. */
+  order: string;
+  skip: number;
+  take: number;
+  facets: string[];
+}
+
+/** The same answer as the database would give, from sets kept in memory. Null when they are not ready or not possible. */
+async function crossSets(ctx: RequestContext, model: ModelDef, grant: Grant, { wheres, conds, order, skip, take, facets }: Crossing) {
+  const id = currentDatabase().rowSets?.id;
+  if (!id || grant.timeScoped) return null;
+  await loadDependencies();
+  const parts: SetFilter[] = conds.map((sql) => leaf(model, sql, [], [model.table], id));
+  for (const where of wheres) {
+    const part = await asSets(ctx, model, where, id);
+    if (!part) return null;
+    parts.push(part);
+  }
+  const sources: { name: string; sql: string; params: unknown[]; tables: string[] }[] = [];
+  for (const name of facets) {
+    const reads: Reads = { tables: new Set([model.table]), timed: false };
+    const { built, params } = await compiled(ctx, reads, (c) => facetSource(model, name, c, grant));
+    if (reads.timed) return null;
+    sources.push({ name, params, tables: [...reads.tables], sql: `SELECT ${built.value} AS value, t0.${id} AS id FROM ${q(model.table)} t0${built.join} WHERE ${built.where} ORDER BY value` });
+  }
+  const filter: SetFilter = { and: parts };
+  const tables = new Set([model.table, ...sources.flatMap((s) => s.tables)]);
+  const visit = (f: SetFilter) => void ("leaf" in f ? f.leaf.tables.forEach((t) => tables.add(t)) : ("and" in f ? f.and : f.or).forEach(visit));
+  visit(filter);
+
+  const sets = await openSets([...tables]);
+  if (!sets) return null;
+  // From here on nothing waits: everything is of the same moment.
+  const found = sets.of(filter);
+  const places = sets.order(`SELECT t0.${id} AS id FROM ${q(model.table)} t0 ORDER BY ${order}`, model.table);
+  const values = sources.map((s) => sets.values(s.sql, s.params, s.tables));
+  if (sets.missing || !found || !places) return null;
+  const counted = Object.fromEntries(
+    sources.map(({ name }, i) => [
+      name,
+      values[i]!
+        .map(({ value, set }) => ({ value, count: found.shares(set) }))
+        .filter((v) => v.count > 0)
+        // The same number: as they come from the database, in order of value.
+        .sort((a, b) => b.count - a.count)
+        .slice(0, FACET_VALUES),
+    ]),
+  );
+  return { ids: pageOf(found, places, skip, take), total: found.size, facets: counted, id };
+}
+
 /* ----------------------------------------------------------------- core select */
 
 interface SelectOptions {
@@ -545,11 +663,33 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
 
   // Where to start from. Everything in the filter is checked first: nobody counts what they may not read.
   let page = await filtered(null);
+  if (payload.facets !== undefined && !(Array.isArray(payload.facets) && payload.facets.every((f) => typeof f === "string"))) throw new HttpError(400, "facets needs a list of names");
+  const facets = opts.unbounded || opts.perParent ? [] : [...new Set(payload.facets ?? [])];
+  if (facets.length > MOST_FACETS) throw new HttpError(400, `Too many facets: ${facets.length} (max ${MOST_FACETS})`);
+  const facetSql: { name: string; sql: string; params: unknown[] }[] = [];
+  for (const name of facets) {
+    const { built, params } = await compiled(ctx, reads, (c) => {
+      const list = [compileWhere(model, payload.where, alias, c, grant)];
+      if (grant.filter) list.push(compileWhere(model, grant.filter, alias, c));
+      const source = facetSource(model, name, c, grant);
+      return { source, where: [...list, source.where, ...conds] };
+    });
+    // The search comes last, like its parameter.
+    facetSql.push({
+      name,
+      params: [...params, ...searchParams],
+      sql: `SELECT ${built.source.value} AS value, COUNT(${built.source.distinct ? `DISTINCT t0.${q(model.primaryKey)}` : "*"}) AS n FROM ${q(model.table)} t0${built.source.join} WHERE ${built.where.join(" AND ")} GROUP BY ${built.source.value} ORDER BY n DESC, value LIMIT ${FACET_VALUES}`,
+    });
+  }
   const inOrder = page;
   // Not for the records of each parent: those are few already, and it would start again for every one.
   const starts = opts.unbounded || opts.perParent ? [] : [...startsOf(model, payload.where), ...startsOf(model, grant.filter)];
   const sortedBy = fieldOf(model, order[0][0])?.type === "virtual" ? null : order[0][0];
-  const chosen = starts.length ? await plan({ table: model.table, need: offset + limit + 1, order: sortedBy, total: wantCount, starts }, linksOf(ctx, model)) : NO_PLAN;
+  const shape = `${model.name} ${page.sql} ${orderSql} ${wantCount} ${facets} ${offset ? String(offset).length : 0}`;
+  const canCross = !opts.unbounded && !opts.perParent && !cursorSql && !rank && !searchParams.length && !payload.search && !order.some(([n]) => fieldOf(model, n)?.type === "virtual");
+  const crossed = canCross && heavy.has(shape) ? await crossSets(ctx, model, grant, { wheres: [payload.where, grant.filter], conds, order: orderSql, skip: offset, take: limit + 1, facets }) : null;
+  const from = performance.now();
+  const chosen = starts.length && !crossed ? await plan({ table: model.table, need: offset + limit + 1, order: sortedBy, total: wantCount, starts }, linksOf(ctx, model)) : NO_PLAN;
   if (chosen.page) {
     page = await filtered(chosen.page);
     orderSql = order.map(([n, d]) => database.sql.order(database.sql.sortLater(orderExpr(n)), d, isNullable(model, n))).join(", ");
@@ -581,11 +721,30 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
   }`;
   const all = chosen.total === chosen.page ? page : chosen.total ? await filtered(chosen.total) : inOrder;
   let total: number | undefined;
-  let rows: Record<string, any>[] = [];
-  await database.together<void>([
+  let rows: Record<string, any>[] | null = null;
+  const counts: Record<string, FacetValue[]> = {};
+  if (crossed) {
+    const { ids } = crossed;
+    // The filter again: a record changed a moment ago must not come out with values it does not ask for.
+    if (ids.length) rows = await getAll(`SELECT ${cols.join(", ")} FROM ${q(model.table)} ${alias} WHERE ${alias}.${crossed.id} IN (${ids.join(", ")}) AND ${page.sql} ORDER BY ${order.map(([n, d]) => database.sql.order(database.sql.sortLater(orderExpr(n)), d, isNullable(model, n))).join(", ")}`, page.params);
+    else rows = [];
+    if (rows.length !== ids.length) rows = null;
+    else {
+      noteAnswer();
+      if (wantCount) total = crossed.total;
+      Object.assign(counts, crossed.facets);
+    }
+  }
+  if (!rows) await database.together<void>([
     async () => void (rows = opts.perParent ? await rowsPerParent(opts.perParent) : await getAll(sql, [...page.params, ...pageParams, ...orderParams])),
     ...(wantCount ? [async () => void (total = (await getOne<{ n: number }>(`SELECT COUNT(*) AS n FROM ${q(model.table)} ${alias} WHERE ${all.sql}`, all.params))?.n ?? 0)] : []),
+    ...facetSql.map((f) => async () => void (counts[f.name] = (await getAll<{ value: any; n: number }>(f.sql, f.params)).map(({ value, n }) => ({ value, count: n })))),
   ]);
+  rows ??= [];
+  if (canCross && !crossed && performance.now() - from > HEAVY_MS) {
+    if (heavy.size >= 2000) heavy.clear();
+    heavy.add(shape);
+  }
   const hasMore = limit > 0 && rows.length > limit;
   if (hasMore) rows = rows.slice(0, limit);
   rows = rows.map((r) => decodeRow(model, { ...r }));
@@ -603,6 +762,8 @@ async function selectRows(ctx: RequestContext, model: ModelDef, payload: QueryPa
   if (helper.length && payload.select?.length) for (const r of rows) for (const h of helper) r.__strip_after_include ??= helper;
 
   const meta: QueryResult["meta"] = { total, limit, offset: useCursor ? undefined : offset, nextCursor: useCursor ? nextCursor : undefined, hasMore };
+  // As in the records: a yes or no is not 1 or 0. In the order asked.
+  if (facets.length) meta.facets = Object.fromEntries(facets.map((name) => [name, counts[name].map(({ value, count }) => ({ value: fieldOf(model, name)?.type === "boolean" ? value === 1 : value, count }))]));
   if (!opts.unbounded) {
     meta.pagination = { defaultLimit: pg.defaultLimit, maxLimit: pg.maxLimit, includeLimit: pg.includeLimit, mode: pg.mode, countTotal: pg.countTotal };
     if (requestedLimit !== undefined && requestedLimit > pg.maxLimit) meta.limitCapped = { requested: requestedLimit, applied: limit };
@@ -617,6 +778,7 @@ function subPayload(value: boolean | QueryPayload, parent: QueryPayload): QueryP
   sub.locale ??= parent.locale;
   sub.richText ??= parent.richText;
   delete sub.search;
+  delete sub.facets;
   return sub;
 }
 
@@ -753,10 +915,12 @@ export async function query(ctx: RequestContext, modelName: string, input: Query
   payload.locale ??= ctx.locale;
 
   let cacheKey: string | null = null;
+  let hash = "";
   const grant = authorize(ctx, model.name, "read");
   if (model.cache.enabled && !payload.withDeleted && !payload.onlyDeleted) {
     const identity = ctx.kind === "apiKey" ? `key:${ctx.apiKey?.id}` : grant.userScoped || ctx.kind === "user" ? `${ctx.role}:${ctx.user?.id ?? ""}` : ctx.role;
-    cacheKey = `q:${model.name}:${hashPayload({ payload, identity })}`;
+    hash = hashPayload({ model: model.name, payload, identity });
+    cacheKey = `q:${model.name}:${hash}`;
     const hit = cache.get(model.name, cacheKey) as QueryResult | undefined;
     if (hit) {
       const result = structuredClone(hit);
@@ -766,19 +930,28 @@ export async function query(ctx: RequestContext, modelName: string, input: Query
     }
   }
 
-  const since = cache.now();
-  const reads: Reads | null = cacheKey ? { tables: new Set(), timed: false } : null;
-  if (reads) await loadDependencies();
-  const result = await selectRows(ctx, model, payload, { reads });
-  const truncated = new Set<string>();
-  await loadIncludes(ctx, model, result.data, payload, truncated, reads);
-  if (truncated.size) result.meta.truncatedIncludes = [...truncated];
-  stripHelpers(result.data);
-
-  if (cacheKey && reads) {
+  const answer = async (reads: Reads | null) => {
+    const result = await selectRows(ctx, model, payload, { reads });
+    const truncated = new Set<string>();
+    await loadIncludes(ctx, model, result.data, payload, truncated, reads);
+    if (truncated.size) result.meta.truncatedIncludes = [...truncated];
+    stripHelpers(result.data);
+    return result;
+  };
+  let result: QueryResult;
+  if (!cacheKey) result = await answer(null);
+  else {
+    const key = cacheKey;
+    const keep = cache.isAskedAgain(hash);
+    const since = cache.now();
+    const { value, copy } = await cache.share(key, keep, async () => {
+      const reads: Reads = { tables: new Set(), timed: false };
+      await loadDependencies();
+      return { result: await answer(reads), timed: reads.timed, tables: [...reads.tables] };
+    });
+    result = value.result;
     const ttl = model.cache.ttl || 60;
-    // A copy: whoever asked may change the rows it gets.
-    cache.set(cacheKey, structuredClone(result), reads.timed ? Math.min(ttl, TIMED_TTL) : ttl, [...reads.tables].map(tableTag), since);
+    if (keep && copy) cache.set(key, copy.result, copy.timed ? Math.min(ttl, TIMED_TTL) : ttl, copy.tables.map(tableTag), since);
   }
   runAfter("afterQuery", { model, ctx, query: payload, result });
   return { ...result, meta: { ...result.meta, cached: false } };

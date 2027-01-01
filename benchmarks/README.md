@@ -334,7 +334,7 @@ Computer: Intel Core Ultra 9 185H, 32 GB, Windows 11, on mains power, in "Best p
 
 ## Did a change make another question slower?
 
-`shapes.mjs` asks 31 forms of question to two or more versions of Stingray in turn, on the same records, and ends with an error when the last one is slower than the first or answers differently:
+`shapes.mjs` asks 32 forms of question to two or more versions of Stingray in turn, on the same records, and ends with an error when the last one is slower than the first or answers differently:
 
 ```sh
 npm run build:server

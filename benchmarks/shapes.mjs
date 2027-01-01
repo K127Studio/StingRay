@@ -51,6 +51,7 @@ const FORMS = {
   "common tag, order without index": page((i) => ({ where: { tags: { id: tag(i) } }, orderBy: { views: "desc" } })),
   "without a tag": page((i) => ({ where: { _not: { tags: { id: tag(i) } } } })),
   "tag and category": page((i) => ({ where: { tags: { id: tag(i) }, category: category(i) } })),
+  "two tags and category, counted": page((i) => ({ where: { _and: [{ tags: { id: tag(i) } }, { tags: { id: tag(i + 1) } }], category: category(i) }, count: true })),
   "tag or category": page((i) => ({ where: { _or: [{ tags: { name: "Rare" } }, { category: category(i) }] } })),
   "one of two rare tags": page(() => ({ where: { _or: [{ tags: { name: "Rare" } }, { tags: { name: "Empty" } }] } })),
   "author of a post": ask("author", (i) => ({ where: { posts: { slug: `post-${some(i, POSTS)}` } }, limit: 25 })),

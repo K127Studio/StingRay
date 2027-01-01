@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getOne } from "../lib/db/index.js";
+import { Seen } from "./bloom.js";
 import { affectedTables } from "./dependencies.js";
 
 /** Recursively sorts object keys so that `{a:1,b:2}` and `{b:2,a:1}` hash the same. */
@@ -103,6 +104,16 @@ let writes = 0;
 let clearedAt = 0;
 const lastWrite = new Map<string, number>();
 
+/** Questions asked at least once: the answer to one that nobody asks again would only push out those that are of use. */
+const seen = new Seen();
+/** Answers being built, by key: the same question at the same moment waits for that one. */
+interface Building {
+  since: number;
+  shared: boolean;
+  answer: Promise<unknown>;
+}
+const building = new Map<string, Building>();
+
 /** The tag of the answers that read a table. */
 export const tableTag = (table: string) => `table:${table.toLowerCase()}`;
 
@@ -117,6 +128,33 @@ export const cache = {
       bump(model, "hits");
     }
     return value;
+  },
+  /** Whether the answer is worth keeping: from the second time it is asked for. `hash`: of the question. */
+  isAskedAgain: (hash: string) => seen.add(hash),
+  /**
+   * One answer for everybody who asks the same while it is being built, unless something was written since it was begun:
+   * who asks after a write has to see it. `copy`: made only when it is of use, for `keep` or for the others.
+   */
+  async share<T>(key: string, keep: boolean, build: () => Promise<T>): Promise<{ value: T; copy?: T }> {
+    const now = building.get(key);
+    if (now?.since === writes) {
+      now.shared = true;
+      const { copy } = (await now.answer) as { copy: T };
+      return { value: structuredClone(copy), copy };
+    }
+    const mine: Building = { since: writes, shared: keep, answer: Promise.resolve() };
+    building.set(key, mine);
+    const answer = (async () => {
+      try {
+        const value = await build();
+        return { value, copy: mine.shared ? structuredClone(value) : undefined };
+      } finally {
+        // In the same step as the copy: nobody can join once it is decided.
+        if (building.get(key) === mine) building.delete(key);
+      }
+    })();
+    mine.answer = answer;
+    return answer;
   },
   /** To take before reading what goes in an answer, and to give to `set`. */
   now: () => writes,

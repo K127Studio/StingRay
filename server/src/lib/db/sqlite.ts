@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Question } from "./reader.js";
+import type { Groups } from "./reader.js";
+import { NoReaders, openReaders } from "./readers.js";
 import { inTurn, q, toParam, type Column, type Database, type Structure, type TextIndex, type Violation } from "./types.js";
 
 /** SQLite, in a file of this server: the database Stingray uses when no other is set. */
@@ -18,6 +21,8 @@ export interface SqliteDatabase extends Database {
 
 interface Transaction {
   depth: number;
+  /** The tables it has written. */
+  wrote: Set<string>;
 }
 
 /** With more records than this, going through the table finds a page sooner than collecting and sorting them all. */
@@ -25,6 +30,13 @@ const COMMON = 5000;
 const TRIGRAM = ".tri";
 /** Rows read at a time when everything is copied. */
 const BATCH = 500;
+
+/** A question that takes longer than this many milliseconds is asked to another process from then on. */
+const SLOW_MS = 8;
+/** In a smaller file nothing takes long enough to ask elsewhere before having seen it. */
+const LARGE_FILE = 16 * 1024 * 1024;
+/** Quick answers in a row before a question comes back to the server. */
+const CALM = 20;
 
 function columnSql(c: Column): string {
   let sql = `${q(c.name)} ${c.type}`;
@@ -40,7 +52,7 @@ const createTable = (table: string, columns: Column[]) => `CREATE TABLE ${q(tabl
 /** What ALTER TABLE can add. */
 const isAddable = (c: Column) => !c.key && !c.unique && !(c.required && !c.default) && !(c.references && c.default);
 
-export function openSqlite(path: string, options: { cacheMb?: number; readOnly?: boolean } = {}): SqliteDatabase {
+export function openSqlite(path: string, options: { cacheMb?: number; readOnly?: boolean; limitMs?: number } = {}): SqliteDatabase {
   const file = resolve(path);
   if (!options.readOnly) mkdirSync(dirname(file), { recursive: true });
   const raw = new DatabaseSync(file, { readOnly: !!options.readOnly });
@@ -60,42 +72,137 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
   const isBusy = () => open !== null && inside.getStore() !== open;
   /** Always in a `while`: several wake together, and only the first finds the connection free. */
   const turn = () => new Promise<void>((next) => waiting.push(next));
+  /** Writes to each table, by its name in lower case, and those that may have touched any. */
+  const writes = new Map<string, number>();
+  let anyWrites = 0;
+  const count = (table: string) => void (table ? writes.set(table, (writes.get(table) ?? 0) + 1) : anyWrites++);
+  /** After a statement that is not a question. */
+  function wrote(sql: string) {
+    const table = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:"((?:[^"]|"")+)"|(\w+))(?!\s*\.)/i.exec(sql);
+    const name = (table?.[1]?.replaceAll('""', '"') ?? table?.[2] ?? "").toLowerCase();
+    count(name);
+    // Nobody else sees it before the end, so it counts again then.
+    open?.wrote.add(name);
+  }
   const finish = () => {
+    for (const table of open?.wrote ?? []) count(table);
     open = null;
     const next = waiting;
     waiting = [];
     for (const wake of next) wake();
   };
 
-  async function getAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+  /* ---------- slow questions, in another process */
+
+  /**
+   * While SQLite looks, the whole server waits. What is known to take long is asked to a process beside it, which sees
+   * everything written until then. Known from the last times, since the same question with other values is as a rule as
+   * slow; and the first time, in a large file, from the way SQLite would answer.
+   */
+  const readers = openReaders(file, { limitMs: options.limitMs ?? 60_000 });
+  interface Habit {
+    away: boolean;
+    /** Quick answers in a row, and how many it takes: more each time it turns out slow again. */
+    calm: number;
+    needed: number;
+  }
+  const habits = new Map<string, Habit>();
+
+  function habitOf(sql: string): Habit {
+    // Pages near each other are the same question, far ones are not.
+    const key = sql.replace(/\b(LIMIT|OFFSET) (\d+)/g, (_, word, n) => `${word} ${n.length}`);
+    let habit = habits.get(key);
+    if (habit) return habit;
+    habit = { away: false, calm: 0, needed: CALM };
+    try {
+      const { size } = raw.prepare(`SELECT page_count * page_size AS size FROM pragma_page_count, pragma_page_size`).get() as { size: number };
+      if (size > LARGE_FILE) habit.away = raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().some((step) => /^SCAN (?!CONSTANT)|TEMP B-TREE/.test(String(step.detail)));
+    } catch {
+      // Not a query: asking it says why.
+    }
+    if (habits.size >= 2000) habits.clear();
+    habits.set(key, habit);
+    return habit;
+  }
+  function took(habit: Habit, ms: number) {
+    if (ms > SLOW_MS) {
+      if (!habit.away && habit.needed < 5000) habit.needed *= 4;
+      habit.away = true;
+      habit.calm = 0;
+    } else if (habit.away && ++habit.calm >= habit.needed) {
+      habit.away = false;
+      habit.calm = 0;
+    }
+  }
+
+  async function read<T>(question: Question, here: () => T): Promise<T> {
+    // Its own transaction sees what it has written, nobody else does.
+    const mine = open !== null && inside.getStore() === open;
+    if (mine || options.readOnly || !/^\s*SELECT\b/i.test(question.sql)) {
+      while (isBusy()) await turn();
+      const value = here();
+      if (!/^\s*(SELECT|PRAGMA|EXPLAIN)\b/i.test(question.sql)) wrote(question.sql);
+      return value;
+    }
+    const habit = habitOf(question.sql);
+    if (habit.away)
+      try {
+        const { value, ms } = await readers.ask<T>(question);
+        took(habit, ms);
+        return value;
+      } catch (error) {
+        if (!(error instanceof NoReaders)) throw error;
+      }
     while (isBusy()) await turn();
-    return raw.prepare(sql).all(...params.map(toParam)) as T[];
+    const from = performance.now();
+    const value = here();
+    took(habit, performance.now() - from);
+    return value;
+  }
+
+  async function getAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+    const values = params.map(toParam);
+    return read({ op: "all", sql, params: values }, () => raw.prepare(sql).all(...values) as T[]);
   }
   async function getOne<T>(sql: string, params: unknown[] = []): Promise<T | undefined> {
-    while (isBusy()) await turn();
-    return raw.prepare(sql).get(...params.map(toParam)) as T | undefined;
+    const values = params.map(toParam);
+    return read({ op: "get", sql, params: values }, () => raw.prepare(sql).get(...values) as T | undefined);
   }
   async function run(sql: string, params: unknown[] = []) {
     while (isBusy()) await turn();
-    return { changes: Number(raw.prepare(sql).run(...params.map(toParam)).changes) };
+    const { changes } = raw.prepare(sql).run(...params.map(toParam));
+    wrote(sql);
+    return { changes: Number(changes) };
   }
   async function insert(sql: string, params: unknown[] = []) {
     while (isBusy()) await turn();
-    return Number(raw.prepare(sql).run(...params.map(toParam)).lastInsertRowid);
+    const { lastInsertRowid } = raw.prepare(sql).run(...params.map(toParam));
+    wrote(sql);
+    return Number(lastInsertRowid);
   }
   async function getEach<T>(sql: string, sets: unknown[][]): Promise<T[][]> {
-    while (isBusy()) await turn();
-    const statement = raw.prepare(sql);
-    return sets.map((params) => statement.all(...params.map(toParam)) as T[]);
+    const values = sets.map((params) => params.map(toParam));
+    return read({ op: "each", sql, sets: values }, () => {
+      const statement = raw.prepare(sql);
+      return values.map((params) => statement.all(...params) as T[]);
+    });
   }
   async function runEach(sql: string, sets: unknown[][]) {
     while (isBusy()) await turn();
     const statement = raw.prepare(sql);
-    for (const params of sets) statement.run(...params.map(toParam));
+    try {
+      for (const params of sets) statement.run(...params.map(toParam));
+    } finally {
+      wrote(sql);
+    }
   }
   async function exec(sql: string) {
     while (isBusy()) await turn();
-    raw.exec(sql);
+    try {
+      raw.exec(sql);
+    } finally {
+      wrote("");
+    }
   }
 
   async function transaction<T>(fn: () => T | Promise<T>, { rebuild = false } = {}): Promise<T> {
@@ -123,7 +230,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       if (rebuild) raw.exec("PRAGMA foreign_keys = ON");
       throw error;
     }
-    const mine: Transaction = (open = { depth: 0 });
+    const mine: Transaction = (open = { depth: 0, wrote: new Set() });
     try {
       const result = await inside.run(mine, async () => fn());
       if (rebuild) {
@@ -324,6 +431,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     transaction,
     async close() {
       while (isBusy()) await turn();
+      await readers.close();
       if (!options.readOnly) raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       raw.close();
     },
@@ -350,6 +458,20 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       keysFirst: true,
       name: (name) => name,
     },
+
+    rowSets: options.readOnly
+      ? undefined
+      : {
+          id: "_rowid_",
+          version(tables) {
+            if (open) return null;
+            // Changes when another program has written to the file.
+            const { data_version } = raw.prepare("PRAGMA data_version").get() as { data_version: number };
+            return [data_version, anyWrites, ...tables.map((t) => writes.get(t) ?? 0)].join(" ");
+          },
+          ids: async (sql, params) => (await readers.ask<Uint32Array>({ op: "ids", sql, params: params.map(toParam) })).value,
+          groups: async (sql, params, most) => (await readers.ask<Groups>({ op: "groups", sql, params: params.map(toParam), most })).value,
+        },
 
     violation(error): Violation | null {
       const message = (error as Error)?.message ?? "";
@@ -392,6 +514,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     async restoreFrom(path, keep) {
       while (isBusy()) await turn();
       copyFrom(path, keep);
+      wrote("");
       ready.clear();
     },
     async snapshot(fn) {

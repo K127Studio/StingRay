@@ -41,9 +41,10 @@ const sql = (statement: string, model?: string) => ok("POST", "/custom/sql", { s
 const saveModel = (name: string, fields: any[], relations: any[] = [], extra = {}) =>
   ok("PUT", `/system/models/${name}`, { model: { name, fields, relations, cache: { enabled: true, ttl: MONTH }, ...extra } });
 
-/** Asks twice, so the answer is in the cache. Returns a function that asks again. */
+/** An answer is kept from the second time it is asked for: the third finds it. Returns a function that asks again. */
 async function cached(model: string, payload: object, auth = token) {
   const ask = () => ok("POST", `/api/${model}/query`, payload, auth);
+  await ask();
   await ask();
   assert.equal((await ask()).meta.cached, true, "the answer is in the cache");
   return ask;
@@ -263,6 +264,7 @@ test("answers that depend on the time last a minute at most", async () => {
 
 test("code that changes the rows it got from a query does not change the cached answer", async () => {
   const id = await add("author", { name: "quiet" });
+  await ok("POST", "/custom/change");
   await ok("POST", "/custom/change");
   const again = await ok("POST", "/custom/change");
   assert.equal(again.data.find((a: any) => a.id === id).name, "quiet");
