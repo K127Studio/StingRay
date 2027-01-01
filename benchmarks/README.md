@@ -1,6 +1,6 @@
 # Stingray, Directus, Payload and Strapi on the same computer
 
-Two series: on SQLite, each system with its own file, and [on PostgreSQL](#on-postgresql), all four on the same server.
+Three series: on SQLite, each system with its own file; [on PostgreSQL](#on-postgresql), all four on the same server; and the latest, [Stingray 0.5.0 on both](#stingray-050-on-both-databases), with 10,000 records only.
 
 On SQLite, from 10,000 to 10 million records. Measured on 30 December 2026 by the author of Stingray: run it yourself before trusting it (see [Run it](#run-it)). Raw numbers, every round included: [results/](results/). As a report with charts: [English](stingray-benchmark-2026-extended-en.pdf), [Italian](stingray-benchmark-2026-extended.pdf).
 
@@ -314,6 +314,87 @@ Before quoting a number:
 - **The same indexes for all four**, with a text index (`pg_trgm`) on the title.
 - **PostgreSQL is on the same computer.** On another machine each trip costs more. Settings: `shared_buffers` 1 GB, `effective_cache_size` 8 GB, `random_page_cost` 1.1; every write is confirmed on disk.
 
+## Stingray 0.5.0 on both databases
+
+Measured on 1 January 2027 with 10,000 records only, all four again on SQLite and on PostgreSQL 18.7. As a report with charts and every table: [English](stingray-benchmark-2027-10000-en.pdf), [Italian](stingray-benchmark-2027-10000.pdf). Raw numbers: [SQLite](results/sqlite-0.5.0-10000.json), [PostgreSQL](results/postgres-0.5.0-10000.json).
+
+Stingray is first in every test on both, with 16 requests at a time and with one.
+
+Requests per second on SQLite, 16 at a time (higher is better):
+
+| | Stingray 0.5.0 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 2,377 | 264 | 261 | 313 |
+| One record by slug | 1,740 | 281 | 299 | 295 |
+| Latest 25 | 1,760 | 251 | 247 | 256 |
+| Latest 25 of a category | 1,629 | 242 | 243 | 252 |
+| 25 with author and tags | 793 | 118 | 83 | 164 |
+| Latest 25 with a tag | 1,039 | 186 | 165 | 168 |
+| 10 authors, 5 posts each | 1,174 | 102 | 165 | – |
+| Text in the title | 1,247 | 13 | 13 | 98 |
+| Create | 500 | 93 | 109 | 95 |
+| Update | 665 | 107 | 46 | 115 |
+
+Requests per second on PostgreSQL, 16 at a time (higher is better):
+
+| | Stingray 0.5.0 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 1,782 | 354 | 378 | 399 |
+| One record by slug | 1,543 | 338 | 365 | 346 |
+| Latest 25 | 1,537 | 334 | 347 | 304 |
+| Latest 25 of a category | 1,508 | 342 | 338 | 277 |
+| 25 with author and tags | 822 | 172 | 160 | 189 |
+| Latest 25 with a tag | 1,311 | 288 | 257 | 241 |
+| 10 authors, 5 posts each | 877 | 221 | 181 | – |
+| Text in the title | 1,623 | 334 | 404 | 299 |
+| Create | 751 | 217 | 266 | 207 |
+| Update | 775 | 208 | 161 | 222 |
+
+Milliseconds on SQLite, one request at a time, median (lower is better):
+
+| | Stingray 0.5.0 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 0.52 | 3.72 | 3.61 | 2.92 |
+| One record by slug | 0.71 | 3.28 | 3.21 | 3.31 |
+| Latest 25 | 0.71 | 3.92 | 3.36 | 3.47 |
+| Latest 25 of a category | 0.72 | 4.10 | 3.70 | 3.76 |
+| 25 with author and tags | 1.29 | 7.48 | 12 | 5.68 |
+| Latest 25 with a tag | 1.05 | 5.25 | 5.45 | 5.31 |
+| 10 authors, 5 posts each | 0.90 | 9.49 | 5.34 | – |
+| Text in the title | 0.86 | 71 | 74 | 9.64 |
+| Create | 1.86 | 10 | 9.84 | 10 |
+| Update | 1.53 | 9.96 | 21 | 8.83 |
+
+Milliseconds on PostgreSQL, one request at a time, median (lower is better):
+
+| | Stingray 0.5.0 | Directus 12.8.0 | Payload 3.97.0 | Strapi 5.68.0 |
+| --- | ---: | ---: | ---: | ---: |
+| One record by id | 0.97 | 3.01 | 3.24 | 3.30 |
+| One record by slug | 1.07 | 3.14 | 3.49 | 3.42 |
+| Latest 25 | 1.02 | 3.06 | 3.29 | 3.99 |
+| Latest 25 of a category | 1.21 | 3.23 | 3.21 | 4.09 |
+| 25 with author and tags | 2.67 | 6.31 | 9.34 | 6.96 |
+| Latest 25 with a tag | 1.66 | 4.29 | 4.99 | 5.64 |
+| 10 authors, 5 posts each | 3.55 | 5.14 | 10 | – |
+| Text in the title | 1.12 | 3.36 | 2.72 | 4.10 |
+| Create | 3.28 | 5.79 | 4.84 | 6.71 |
+| Update | 3.38 | 5.77 | 9.16 | 6.26 |
+
+| | Stingray | Directus | Payload | Strapi |
+| --- | ---: | ---: | ---: | ---: |
+| Start on SQLite (ms) | 697 | 5,917 | 1,291 | 4,065 |
+| Start on PostgreSQL (ms) | 1,341 | 6,989 | 1,499 | 4,691 |
+| Memory on SQLite, idle / after the load (MB) | 86 / 326 | 266 / 318 | 117 / 246 | 223 / 395 |
+| Memory on PostgreSQL, idle / after the load (MB) | 87 / 159 | 266 / 287 | 113 / 196 | 223 / 243 |
+
+Before quoting a number:
+
+- **Not to be compared with the other series:** the computer was slowing its processor down. By the check described below, 145 of the 234 measures were still taken with it more than 25% below its best pace after three tries. What counts is how the four compare.
+- **SQLite and PostgreSQL were measured one after the other**, not in turn: small differences between the two may come from the computer.
+- **Stingray was corrected along the way:** two complete series, with Stingray already first everywhere, showed that it used more memory on SQLite than 0.4.0. It was fixed before the release and all four were measured again; on PostgreSQL once only, since the last correction concerns SQLite alone. The others were not given the same chance.
+- **After the load on SQLite, Payload and Directus hold less memory** than Stingray.
+- With 10,000 records hardly anything is slow, so what 0.5.0 brings for slow questions and combined filters does not show here: see [the shapes](#did-a-change-make-another-question-slower).
+
 ## How it is made fair
 
 - **The same data:** 100 authors, 200 tags, posts with about 1 KB of text, one author and three tags each. No chance involved: every run makes the same records.
@@ -367,6 +448,7 @@ node benchmarks/run.mjs seed 1000000
 node benchmarks/run.mjs check
 RESULT=postgres-1000000 node benchmarks/run.mjs measure 3
 node benchmarks/report-postgres.mjs en
+node benchmarks/report-10000.mjs en     # the one on both databases, from results/{sqlite,postgres}-0.5.0-10000.json
 ```
 
 An interrupted `measure` goes on from the rounds already done. `ONLY=stingray,strapi` picks the systems, `TESTS=byId,contains` the questions, `RESULT=name` names the file. Each system is described in one file of [systems/](systems/): corrections that make one of them faster are welcome.
