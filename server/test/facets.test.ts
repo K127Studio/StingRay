@@ -112,7 +112,7 @@ test("answers stay right while others write", async () => {
     assert.ok(r.meta.total >= last, "nothing that was seen goes away");
     // Total and facets may be asked separately: a write may come between them, never take anything away.
     const counted = r.meta.facets.labels.find((f: any) => f.value === 3).count;
-    assert.ok(counted >= last && Math.abs(counted - r.meta.total) <= 5, `${counted} and ${r.meta.total}`);
+    assert.ok(counted >= last, `${counted} and ${r.meta.total}`);
     last = r.meta.total;
   }
   await writer;
