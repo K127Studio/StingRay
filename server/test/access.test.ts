@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { freePort } from "./harness.js";
-import { dropDatabase, newDatabase, openDatabase } from "./db.js";
+import { dropDatabase, newDatabase, onD1, openDatabase } from "./db.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "stingray-access-"));
@@ -242,6 +242,8 @@ test("storage and OAuth secrets: encrypted, not sent back, old clear ones sealed
   assert.ok(!r.text.includes("clear-secret"));
   assert.ok(r.text.includes("enc:v1"));
 
+  // Nothing but the server writes to D1.
+  if (onD1) return;
   // As an older version left it: in clear.
   await stop();
   r = await raw();

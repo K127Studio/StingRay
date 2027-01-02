@@ -17,12 +17,31 @@ export interface SqliteDatabase extends Database {
   backupTo(file: string): Promise<void>;
   /** Another file in place of what there is, except the tables in `keep`. All of it or nothing. */
   restoreFrom(file: string, keep: Set<string>): Promise<void>;
+  readonly mirror?: Mirror;
+}
+
+/** Another place that gets every change before it is committed here: see d1.ts. What it refuses is undone. */
+export interface Mirror {
+  begin(): Recording;
+  /** After everything was replaced. */
+  replaceAll(): Promise<void>;
+}
+export interface Recording {
+  /** Runs a statement. */
+  statement<T>(sql: string, work: () => T): T;
+  /** At the start of a part that can fail alone, and when it did. */
+  mark(): number;
+  undone(mark: number): void;
+  /** `wrote`: the tables named by the statements, in lower case; "" for any. */
+  commit(wrote: Set<string>): Promise<void>;
+  end(): void;
 }
 
 interface Transaction {
   depth: number;
   /** The tables it has written. */
   wrote: Set<string>;
+  recording?: Recording;
 }
 
 /** With more records than this, going through the table finds a page sooner than collecting and sorting them all. */
@@ -58,13 +77,14 @@ const createTable = (table: string, columns: Column[]) => `CREATE TABLE ${q(tabl
 /** What ALTER TABLE can add. */
 const isAddable = (c: Column) => !c.key && !c.unique && !(c.required && !c.default) && !(c.references && c.default);
 
-export function openSqlite(path: string, options: { cacheMb?: number; readOnly?: boolean; limitMs?: number } = {}): SqliteDatabase {
+export function openSqlite(path: string, options: { cacheMb?: number; readOnly?: boolean; limitMs?: number; mirror?: (raw: DatabaseSync) => Mirror } = {}): SqliteDatabase {
   const file = resolve(path);
   if (!options.readOnly) mkdirSync(dirname(file), { recursive: true });
   const raw = new DatabaseSync(file, { readOnly: !!options.readOnly });
   raw.exec(`${options.readOnly ? "" : "PRAGMA journal_mode = WAL; "}PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;`);
   // Negative: kilobytes instead of pages.
   raw.exec(`PRAGMA cache_size = -${(options.cacheMb ?? 64) * 1024}`);
+  const mirror = options.mirror?.(raw);
 
   /** Queries ready to be asked again: getting one ready takes longer than many of the answers. Those used last. */
   const prepared = new Map<string, ReturnType<typeof raw.prepare>>();
@@ -115,6 +135,10 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     waiting = [];
     for (const wake of next) wake();
   };
+
+  /** With a mirror every write is part of a transaction, which is what it gets. VACUUM and PRAGMA are not writes. */
+  const isAlone = (sql: string) => mirror !== undefined && inside.getStore() !== open && !/^\s*(PRAGMA|VACUUM)\b/i.test(sql);
+  const recorded = <T>(sql: string, work: () => T): T => (open?.recording && inside.getStore() === open ? open.recording.statement(sql, work) : work());
 
   /* ---------- slow questions, in another process */
 
@@ -199,8 +223,9 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     // Its own transaction sees what it has written, nobody else does.
     const mine = open !== null && inside.getStore() === open;
     if (mine || options.readOnly || !/^\s*SELECT\b/i.test(question.sql)) {
+      if (!/^\s*(SELECT|EXPLAIN)\b/i.test(question.sql) && isAlone(question.sql)) return transaction(() => read(question, here));
       while (isBusy()) await turn();
-      const value = here();
+      const value = recorded(question.sql, here);
       if (!/^\s*(SELECT|PRAGMA|EXPLAIN)\b/i.test(question.sql)) wrote(question.sql);
       return value;
     }
@@ -228,13 +253,15 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     const values = params.map(toParam);
     return read({ op: "get", sql, params: values }, () => statement(sql).get(...values) as T | undefined);
   }
-  async function run(sql: string, params: unknown[] = []) {
+  async function run(sql: string, params: unknown[] = []): Promise<{ changes: number }> {
+    if (isAlone(sql)) return transaction(() => run(sql, params));
     while (isBusy()) await turn();
-    const { changes } = statement(sql).run(...params.map(toParam));
+    const { changes } = recorded(sql, () => statement(sql).run(...params.map(toParam)));
     wrote(sql);
     return { changes: Number(changes) };
   }
-  async function insert(sql: string, params: unknown[] = []) {
+  async function insert(sql: string, params: unknown[] = []): Promise<number> {
+    if (isAlone(sql)) return transaction(() => insert(sql, params));
     while (isBusy()) await turn();
     const { lastInsertRowid } = statement(sql).run(...params.map(toParam));
     wrote(sql);
@@ -247,7 +274,8 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       return values.map((params) => one.all(...params) as T[]);
     });
   }
-  async function runEach(sql: string, sets: unknown[][]) {
+  async function runEach(sql: string, sets: unknown[][]): Promise<void> {
+    if (isAlone(sql)) return transaction(() => runEach(sql, sets));
     while (isBusy()) await turn();
     const one = statement(sql);
     try {
@@ -256,11 +284,12 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
       wrote(sql);
     }
   }
-  async function exec(sql: string) {
+  async function exec(sql: string): Promise<void> {
+    if (isAlone(sql)) return transaction(() => exec(sql));
     while (isBusy()) await turn();
     prepared.clear();
     try {
-      raw.exec(sql);
+      recorded(sql, () => raw.exec(sql));
     } finally {
       wrote("");
     }
@@ -271,12 +300,14 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     if (outer && outer === open) {
       const name = `sp_${outer.depth++}`;
       raw.exec(`SAVEPOINT ${name}`);
+      const mark = outer.recording?.mark();
       try {
         const result = await fn();
         raw.exec(`RELEASE ${name}`);
         return result;
       } catch (error) {
         raw.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+        if (mark !== undefined) outer.recording!.undone(mark);
         throw error;
       } finally {
         outer.depth--;
@@ -293,17 +324,20 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     }
     const mine: Transaction = (open = { depth: 0, wrote: new Set() });
     try {
+      mine.recording = mirror?.begin();
       const result = await inside.run(mine, async () => fn());
       if (rebuild) {
         const broken = raw.prepare("PRAGMA foreign_key_check").all();
         if (broken.length) throw Object.assign(new Error("The change would break foreign keys"), { broken: broken.slice(0, 10) });
       }
+      await mine.recording?.commit(mine.wrote);
       raw.exec("COMMIT");
       return result;
     } catch (error) {
       if (raw.isTransaction) raw.exec("ROLLBACK");
       throw error;
     } finally {
+      mine.recording?.end();
       if (rebuild) raw.exec("PRAGMA foreign_keys = ON");
       finish();
     }
@@ -414,13 +448,13 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
   }
 
   const buildTrigrams = (ix: TextIndex, triggers: Map<string, string>) =>
-    transaction(() => {
+    transaction(async () => {
       const index = trigramName(ix);
-      for (const name of triggers.keys()) raw.exec(`DROP TRIGGER IF EXISTS ${q(name)}`);
-      raw.exec(`DROP TABLE IF EXISTS ${q(index)}`);
-      raw.exec(`CREATE VIRTUAL TABLE ${q(index)} USING fts5(t, content = '', contentless_delete = 1, tokenize = 'trigram')`);
-      raw.exec(`INSERT INTO ${q(index)} (rowid, t) SELECT ${rowidOf(ix)}, ${q(ix.column)} FROM ${q(ix.table)}`);
-      for (const sql of triggers.values()) raw.exec(sql);
+      for (const name of triggers.keys()) await exec(`DROP TRIGGER IF EXISTS ${q(name)}`);
+      await exec(`DROP TABLE IF EXISTS ${q(index)}`);
+      await exec(`CREATE VIRTUAL TABLE ${q(index)} USING fts5(t, content = '', contentless_delete = 1, tokenize = 'trigram')`);
+      await exec(`INSERT INTO ${q(index)} (rowid, t) SELECT ${rowidOf(ix)}, ${q(ix.column)} FROM ${q(ix.table)}`);
+      for (const sql of triggers.values()) await exec(sql);
     });
 
   /**
@@ -482,6 +516,7 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     kind: "sqlite",
     file,
     raw,
+    mirror,
     getAll,
     getOne,
     run,
@@ -576,8 +611,14 @@ export function openSqlite(path: string, options: { cacheMb?: number; readOnly?:
     backupTo: (path) => exec(`VACUUM INTO ${fileName(path)}`),
     async restoreFrom(path, keep) {
       while (isBusy()) await turn();
-      copyFrom(path, keep);
-      wrote("");
+      // Nobody else until the mirror has it too.
+      open = { depth: 0, wrote: new Set([""]) };
+      try {
+        copyFrom(path, keep);
+        await mirror?.replaceAll();
+      } finally {
+        finish();
+      }
       ready.clear();
     },
     async snapshot(fn) {

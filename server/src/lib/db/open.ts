@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type { PoolConfig } from "pg";
 import { config } from "../../config.js";
 import { decryptSecret, encryptSecret } from "../../core/secret.js";
+import { d1Over, openD1 } from "./d1.js";
 import { openPostgres } from "./postgres.js";
 import { openSqlite } from "./sqlite.js";
 import type { Database } from "./types.js";
@@ -10,12 +11,14 @@ import type { Database } from "./types.js";
 /**
  * Which database this server works with, in this order:
  *   1. STINGRAY_DB=postgres://user:password@host:5432/name?schema=cms
+ *      STINGRAY_DB=d1+http://d1.stingray, for a Cloudflare D1 (see d1.ts)
  *   2. the one chosen in Settings, in data/database.json: inside a database it could not be found
  *   3. the SQLite file of STINGRAY_DB, or data/stingray.db
  */
 export type PostgresSettings = PoolConfig & { schema?: string };
 
-const isAddress = (value: string) => /^postgres(ql)?:\/\//.test(value);
+const isD1 = /^d1\+(https?:\/\/.+)$/.exec(config.dbPath);
+const isAddress = (value: string) => /^postgres(ql)?:\/\//.test(value) || isD1 !== null;
 /** Set from outside: the panel cannot change it. */
 export const fixedByEnvironment = isAddress(config.dbPath);
 
@@ -44,6 +47,22 @@ function fromAddress(address: string): PostgresSettings {
 export const openLocal = () => openSqlite(config.dbPath, { cacheMb: config.dbCacheMb, limitMs: config.dbTimeoutMs });
 
 export async function openConfigured(): Promise<Database> {
+  if (isD1) {
+    try {
+      return await openD1({
+        client: d1Over(isD1[1], process.env.STINGRAY_D1_TOKEN || undefined),
+        file: resolve(config.dataDir, "d1-copy.db"),
+        cacheMb: config.dbCacheMb,
+        limitMs: config.dbTimeoutMs,
+        lost(error) {
+          console.error(`[stingray] stopping, the next start reads D1 again: ${error.message}`);
+          setTimeout(() => process.exit(1), 200);
+        },
+      });
+    } catch (error) {
+      throw new Error(`D1 of STINGRAY_DB: ${(error as Error).message}`);
+    }
+  }
   if (fixedByEnvironment) {
     try {
       return await openPostgres(fromAddress(config.dbPath));

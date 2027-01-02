@@ -2,6 +2,12 @@
 
 Changes to the `stingray-cms` package. Update a project with `npm update stingray-cms`, then restart it: the database brings itself up to date.
 
+## 0.5.1
+
+### Added
+
+- **Cloudflare D1** (experimental), for a Stingray in a Cloudflare Container: `STINGRAY_DB=d1+http://…`. `stingray-cms/cloudflare` has what the Worker beside it needs to lend it D1 and R2, without access keys. See *Cloudflare D1* in the README.
+
 ## 0.5.0
 
 0.4.0 was not published on npm: its changes, below, come with this version.
