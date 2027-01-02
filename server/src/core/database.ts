@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { config } from "../config.js";
 import { database } from "../lib/db/index.js";
 import type { PostgresSettings } from "../lib/db/open.js";
+import type { SqliteDatabase } from "../lib/db/sqlite.js";
 import { openSecret, sealSecret } from "./settingsecrets.js";
 import { getSetting, setSetting } from "./system.js";
 import { HttpError } from "./types.js";
@@ -127,7 +128,8 @@ export async function activeDatabase() {
     ))!;
     return { ...about, ...row };
   }
-  const file = resolve(config.dbPath);
+  // On D1 the file is the copy the server works on, as large as what is there.
+  const { file, mirror } = database as unknown as SqliteDatabase;
   let size = 0;
   for (const f of [file, `${file}-wal`]) {
     try {
@@ -138,7 +140,7 @@ export async function activeDatabase() {
   }
   return {
     ...about,
-    place: file,
+    place: mirror ? config.dbPath : file,
     size,
   };
 }

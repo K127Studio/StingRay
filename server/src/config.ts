@@ -28,10 +28,10 @@ const database = env.STINGRAY_DB ?? "data/stingray.db";
 export const config = {
   port: Number(env.STINGRAY_PORT ?? 4000),
   env: env.STINGRAY_ENV ?? "development",
-  /** A SQLite file, or the address of a PostgreSQL (postgres://…). */
+  /** A SQLite file, or the address of a PostgreSQL (postgres://…) or of a Cloudflare D1 (d1+http://…). */
   dbPath: database,
   /** Backups and what else the server keeps beside its database. */
-  dataDir: env.STINGRAY_DATA_DIR ?? (/^postgres(ql)?:\/\//.test(database) ? "data" : dirname(database)),
+  dataDir: env.STINGRAY_DATA_DIR ?? (/^(postgres(ql)?|d1\+https?):\/\//.test(database) ? "data" : dirname(database)),
   /** Memory (MB) SQLite may keep the database in, taken only as it reads. Its own default is 2: a search over a few thousand records would read the disk again every time. */
   dbCacheMb: cacheMb(env.STINGRAY_DB_CACHE_MB),
   /** A slow query of SQLite is stopped after this long (ms); 0 = never. */

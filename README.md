@@ -269,6 +269,40 @@ SQLite keeps up to 64 MB of the database in memory, taken only as it reads. When
 
 With SQLite, a question that takes long is asked to a process beside the server, so the other requests do not wait for it. Processes start when they are needed (at most 4) and stop after five minutes without work. A question that takes more than 60 seconds there is stopped, with HTTP 503: `STINGRAY_DB_TIMEOUT` changes the seconds, `0` takes the limit away. Filters that are heavy and asked again, on tables that are not being written, are also kept in memory as compressed sets of records, up to 64 MB: crossing several of them, counting and facets then take a few milliseconds.
 
+### Cloudflare D1
+
+Experimental. For a Stingray in a [Cloudflare Container](https://developers.cloudflare.com/containers/), whose disk is empty at every start. The container asks the Worker in front of it, which has the bindings:
+
+```ts
+import { Container, ContainerProxy, getContainer } from "@cloudflare/containers";
+import { d1Handler, r2Handler } from "stingray-cms/cloudflare";
+
+export { ContainerProxy };
+export class Stingray extends Container<Env> {
+  defaultPort = 4000;
+  envVars = { STINGRAY_DB: "d1+http://d1.stingray", JWT_SECRET: this.env.JWT_SECRET };
+}
+Stingray.outboundByHost = {
+  "d1.stingray": (request, env) => d1Handler(env.DB)(request),
+  "r2.stingray": (request, env) => r2Handler({ media: env.MEDIA })(request),
+};
+export default { fetch: (request, env) => getContainer(env.STINGRAY, "main").fetch(request) };
+```
+
+For R2, in *Settings → Storage*: endpoint `http://r2.stingray`, bucket `media`, and any text as the two keys.
+
+D1 takes lists of statements, all or nothing, but has no transactions that read and then write, as Stingray does. So the server works on a SQLite copy beside it, made from D1 at every start, and each transaction is written to D1 before it counts here. What follows:
+
+- **Reads do not go to D1**: they are as fast as with a local file. Every write waits for D1, and meanwhile so do the other requests.
+- **One server at a time.** A second one on the same D1 takes the place of the first, which refuses to write and stops.
+- **Only Stingray writes to D1.** Others may read it; what they change is not seen until the next start. Tables there have columns and primary keys; indexes, triggers and foreign keys work in the copy, and `_stingray_schema` keeps how to make them.
+- **The start reads everything**, which takes longer and costs more as data grows: a few seconds for some tens of MB. It has to fit on the disk of the container.
+- The limits of D1: 10 GB in all, 2 MB for a record, whole numbers up to 2^53, 100 columns.
+
+On a server outside Cloudflare, put `d1Handler(env.DB, { token })` behind a Worker of yours, and the same token in `STINGRAY_D1_TOKEN`.
+
+To bring a project here, make a database backup and restore it in the new one.
+
 ## Extensions
 
 Extensions are TypeScript files that Node runs directly, without a build step. Import types with `import type`, and import helpers from `stingray-cms`:

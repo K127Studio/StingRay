@@ -1,6 +1,6 @@
 # Going online
 
-One server, one process, and a SQLite file or a [PostgreSQL](../README.md#sqlite-or-postgresql). Run a single instance with either: cache, rate limits and timers live in its memory. A SQLite file must sit on a local disk (not NFS or SMB).
+One server, one process, and a SQLite file or a [PostgreSQL](../README.md#sqlite-or-postgresql). Run a single instance with either: cache, rate limits and timers live in its memory. A SQLite file must sit on a local disk (not NFS or SMB). In a Cloudflare Container, a [D1](../README.md#cloudflare-d1).
 
 ## Settings
 

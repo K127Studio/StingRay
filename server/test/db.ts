@@ -6,13 +6,21 @@ import type { Database } from "../src/lib/db/types.js";
 
 /**
  * The database of the servers under test: a SQLite file each or, with STINGRAY_TEST_POSTGRES=postgres://…, a schema each
- * of that PostgreSQL. The same tests run on both.
+ * of that PostgreSQL, or with STINGRAY_TEST_D1=http://… (scripts/d1-local.mjs) a D1 each. The same tests run on all.
  */
 const server = process.env.STINGRAY_TEST_POSTGRES;
 export const onPostgres = !!server;
+const d1 = process.env.STINGRAY_TEST_D1;
+export const onD1 = !!d1;
+const folders = new Map<string, string>();
 
 /** The address of a new empty one, for STINGRAY_DB. */
 export function newDatabase(dir: string) {
+  if (d1) {
+    const address = `d1+${d1}/${randomBytes(8).toString("hex")}`;
+    folders.set(address, dir);
+    return address;
+  }
   if (!server) return join(dir, "db.sqlite");
   const url = new URL(server);
   url.searchParams.set("schema", `test_${randomBytes(6).toString("hex")}`);
@@ -21,6 +29,8 @@ export function newDatabase(dir: string) {
 
 /** To look inside, or write from outside, while the server runs. */
 export async function openDatabase(address: string): Promise<Database> {
+  // The copy the server works on: what is written here from outside does not reach D1, but the server sees it.
+  if (/^d1\+/.test(address)) return openSqlite(join(folders.get(address)!, "d1-copy.db"));
   if (!/^postgres/.test(address)) return openSqlite(address);
   const url = new URL(address);
   const schema = url.searchParams.get("schema")!;
