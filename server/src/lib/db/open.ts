@@ -41,7 +41,7 @@ function fromAddress(address: string): PostgresSettings {
   return { connectionString: url.href, schema };
 }
 
-export const openLocal = () => openSqlite(config.dbPath, { cacheMb: config.dbCacheMb });
+export const openLocal = () => openSqlite(config.dbPath, { cacheMb: config.dbCacheMb, limitMs: config.dbTimeoutMs });
 
 export async function openConfigured(): Promise<Database> {
   if (fixedByEnvironment) {

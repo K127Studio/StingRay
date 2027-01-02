@@ -16,6 +16,8 @@ export interface Database {
   insert(sql: string, params?: unknown[], key?: string): Promise<number>;
   /** The same query with several sets of values, in order. */
   getEach<T = Record<string, any>>(sql: string, sets: unknown[][]): Promise<T[][]>;
+  /** Questions that do not need each other's answers: together when the database can, one after the other when it cannot. */
+  together<T>(jobs: (() => Promise<T>)[]): Promise<T[]>;
   /** The same write with several sets of values. */
   runEach(sql: string, sets: unknown[][]): Promise<void>;
   /** Statements without values, separated by semicolons: tables, indexes, triggers. */
@@ -28,6 +30,9 @@ export interface Database {
   close(): Promise<void>;
 
   readonly sql: Dialect;
+  readonly rowSets?: RowSets;
+  /** Milliseconds the database itself took for this query the last time, the wait for its turn left out; 0 when nobody knows. */
+  lastTook?(sql: string): number;
   /** What a write refused, when the reason is a rule of the table; null for any other error. */
   violation(error: unknown): Violation | null;
 
@@ -49,6 +54,8 @@ export interface Database {
   alterTable(table: string, before: Column[], after: Column[]): Promise<{ statements: string[]; rebuild: boolean }>;
   /** Whether an index starts with the column. `whole`: only those on every row of the table. */
   startsIndex(table: string, column: string, whole?: boolean): Promise<boolean>;
+  /** About how many rows, without counting them; null when nobody knows. */
+  rowCount(table: string): Promise<number | null>;
   /** Changes when the structure does; what was read with the same one still holds. */
   structureVersion(): Promise<number>;
   structure(): Promise<Structure>;
@@ -84,6 +91,21 @@ export interface Database {
   textCondition(index: TextIndex, text: string): Promise<{ where: (alias: string) => string; param: string } | null>;
 }
 
+/** Records as numbers, to keep in memory and cross there. Only where the database does not do it well alone. */
+export interface RowSets {
+  /** Of a table, in a query. */
+  id: string;
+  /**
+   * Changes whenever one of these tables is written, by anybody; null while something is being written. What was read
+   * after asking for it, and with the same one now, still holds.
+   */
+  version(tables: string[]): string | null;
+  /** `sql`: gives a column `id`. */
+  ids(sql: string, params: unknown[]): Promise<Uint32Array>;
+  /** `sql`: gives `value` and `id`, in order of value. Null with more than `most` values. */
+  groups(sql: string, params: unknown[], most: number): Promise<{ values: any[]; ends: Uint32Array; ids: Uint32Array } | null>;
+}
+
 /** Pieces of SQL that change from one database to the other. */
 export interface Dialect {
   /** The CREATE TABLE (or column) of Stingray, written for SQLite, with the types of this database. */
@@ -96,6 +118,12 @@ export interface Dialect {
   jsonHas(column: string): string;
   /** A condition that is true for almost every row: asks not to use an index for it. */
   common(column: string): string;
+  /** The same value in an ORDER BY, but never read from an index in that order: the rows are found first, then sorted. */
+  sortLater(expression: string): string;
+  /** `column` is one of what the query finds, which is little: the query first, then its rows. */
+  among(column: string, query: string): string;
+  /** Collecting and sorting a record that a link leads to costs this many times looking at the next one in order. Measured: benchmarks/shapes.mjs. */
+  linkCost: number;
   /** Joins `right` starting from the rows of `left`, which are few. */
   joinFrom(left: string, right: string, on: string): string;
   /** One item of an ORDER BY: rows without a value come first going up, last going down. */
@@ -112,6 +140,13 @@ export interface Dialect {
   keysFirst: boolean;
   /** A name as the database keeps it, to compare with the names it lists. */
   name(name: string): string;
+}
+
+/** For `together`, with one connection. */
+export async function inTurn<T>(jobs: (() => Promise<T>)[]): Promise<T[]> {
+  const out: T[] = [];
+  for (const job of jobs) out.push(await job());
+  return out;
 }
 
 /** A column of a table made by Stingray. */

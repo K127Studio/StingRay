@@ -94,6 +94,8 @@ export interface QueryPayload<T> {
   cursor?: string | null;
   /** Request meta.total on models that count "onRequest". */
   count?: boolean;
+  /** Fields, belongsTo and manyToMany relations to count by: see meta.facets. */
+  facets?: string[];
   locale?: string;
   /** Full-text search (models with search on): every word must appear, as a prefix. */
   search?: string;
@@ -104,6 +106,8 @@ export interface QueryResult<T> {
   data: T[];
   meta: {
     total?: number;
+    /** How many of the records found have each value, the most frequent first. */
+    facets?: Record<string, { value: any; count: number }[]>;
     limit: number;
     offset?: number;
     nextCursor?: string | null;

@@ -61,6 +61,28 @@ export async function affectedTables(table: string, deleted: boolean): Promise<S
   return new Set(seen.keys());
 }
 
+/** Table or view → every table whose writes can change what it shows. */
+let writers: { graph: Graph; of: Map<string, string[]> } | null = null;
+export async function writersOf(table: string): Promise<string[]> {
+  const current = await loadDependencies();
+  if (writers?.graph !== current) writers = { graph: current, of: new Map() };
+  const name = table.toLowerCase();
+  let list = writers.of.get(name);
+  if (!list) {
+    const shown = new Set<string>();
+    const visit = (t: string) => {
+      if (shown.has(t)) return;
+      shown.add(t);
+      current.views.get(t)?.forEach(visit);
+    };
+    visit(name);
+    const found = new Set(shown);
+    for (const other of current.names) for (const t of await affectedTables(other, true)) if (shown.has(t)) found.add(other);
+    writers.of.set(name, (list = [...found]));
+  }
+  return list;
+}
+
 /** The tables that the subqueries of a computed field read, through views too. After loadDependencies(). */
 export function tablesReadBy(expression: string): Set<string> {
   const out = new Set<string>();

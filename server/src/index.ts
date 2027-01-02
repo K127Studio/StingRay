@@ -70,6 +70,7 @@ const app = new Hono<AppEnv>({
 
 app.onError((error, c) => {
   if (error instanceof HttpError) return c.json({ error: error.message, details: error.details }, error.status as any);
+  if ((error as { code?: string }).code === "QUERY_TIMEOUT") return c.json({ error: error.message }, 503);
   console.error("[stingray]", error);
   return c.json({ error: config.isProduction ? "Internal error" : (error as Error).message }, 500);
 });

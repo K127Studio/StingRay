@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { createApiKey, hashPassword } from "../core/auth.js";
 import { cache } from "../core/cache.js";
+import { setStats } from "../core/sets.js";
 import { getAll, getOne, q, run, now, insert, database } from "../lib/db/index.js";
 import { newWebhookSecret, redeliver, sendTestEvent } from "../core/events.js";
 import { listHooks } from "../core/hooks.js";
@@ -580,7 +581,7 @@ export const systemRoutes = new Hono<AppEnv>()
     await setSetting(key, await body(c));
     return c.json({ ok: true });
   })
-  .get("/cache", (c) => c.json(cache.stats()))
+  .get("/cache", (c) => c.json({ ...cache.stats(), filters: setStats() }))
   .post("/cache/clear", (c) => {
     cache.clear();
     cache.resetStats();

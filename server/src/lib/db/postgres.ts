@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { ClientBase, Pool, PoolClient, PoolConfig, QueryResult } from "pg";
-import { q, toParam, type Column, type Database, type Structure, type TextIndex, type Violation } from "./types.js";
+import { inTurn, q, toParam, type Column, type Database, type Structure, type TextIndex, type Violation } from "./types.js";
 
 /**
  * PostgreSQL, on a server. Data is stored as in SQLite (dates and JSON as text, true and false as 1 and 0, text ordered
@@ -139,8 +139,9 @@ export async function openPostgres(settings: PoolConfig & { schema?: string }): 
   /**
    * One process for each query. PostgreSQL would divide some among several, and by the time the others have started a
    * page of records is already found: they read thousands of rows for nothing.
+   * A prepared query is planned for the values of each time: the way that suits a common tag is wrong for a rare one.
    */
-  const connected = async (client: ClientBase) => void (await client.query(`SET search_path TO ${q(schema)}; SET max_parallel_workers_per_gather TO 0`));
+  const connected = async (client: ClientBase) => void (await client.query(`SET search_path TO ${q(schema)}; SET max_parallel_workers_per_gather TO 0; SET plan_cache_mode TO force_custom_plan`));
   const pool: Pool = new pg.Pool({ max: 10, ...options, types, onConnect: connected });
   // An idle connection that the server closes is replaced by itself: without this, it would stop Stingray.
   pool.on("error", (error) => console.warn("[stingray] PostgreSQL connection lost:", error.message));
@@ -178,9 +179,65 @@ export async function openPostgres(settings: PoolConfig & { schema?: string }): 
 
   /** Goes up when a statement of this server may have changed the structure. */
   let structureCount = 0;
+
+  /**
+   * A query asked again and again gets a name: the server reads it once for each connection. Not inside a transaction,
+   * where the one that fails cannot be asked again.
+   */
+  const names = new Map<string, string>();
+  /** How many times those without a name were asked. */
+  const asked = new Map<string, number>();
+  const NAMED_MAX = 500;
+  /** Part of the names: after a change of the tables the old ones may no longer hold. */
+  let generation = 0;
+  let naming = true;
+  const newNames = () => {
+    generation++;
+    names.clear();
+    asked.clear();
+  };
+  function nameOf(sql: string): string | undefined {
+    if (!naming) return undefined;
+    const known = names.get(sql);
+    if (known || names.size >= NAMED_MAX) return known;
+    const times = (asked.get(sql) ?? 0) + 1;
+    if (times < 3) {
+      // Many are never asked again, such as those with lists of different lengths.
+      if (asked.size >= 2000) asked.clear();
+      asked.set(sql, times);
+      return undefined;
+    }
+    asked.delete(sql);
+    const name = `sr${generation}_${createHash("sha256").update(sql).digest("base64url").slice(0, 32)}`;
+    names.set(sql, name);
+    return name;
+  }
+
+  /** `sql`: as PostgreSQL writes it. */
+  async function send(sql: string, values: unknown[]): Promise<QueryResult> {
+    const t = mine();
+    if (!t) {
+      const name = nameOf(sql);
+      if (name)
+        try {
+          return await pool.query({ name, text: sql, values });
+        } catch (error) {
+          const { code, routine } = error as { code?: string; routine?: string };
+          // Another server changed the tables.
+          if (code === "0A000" && routine === "RevalidateCachedQuery") newNames();
+          // A pooler in between gives the next query another connection, which does not know the name.
+          else if (code === "26000" || code === "42P05") naming = false;
+          else throw error;
+        }
+    }
+    return (t?.client ?? pool).query(sql, values);
+  }
   const query = (sql: string, params: unknown[] = []): Promise<QueryResult> => {
-    if (/^\s*(CREATE|ALTER|DROP)\b/i.test(sql)) structureCount++;
-    return (mine()?.client ?? pool).query(text(sql), params.map(param));
+    if (/^\s*(CREATE|ALTER|DROP)\b/i.test(sql)) {
+      structureCount++;
+      newNames();
+    }
+    return send(text(sql), params.map(param));
   };
   const getAll = async <T>(sql: string, params?: unknown[]) => (await query(sql, params)).rows as T[];
   const getOne = async <T>(sql: string, params?: unknown[]) => (await query(sql, params)).rows[0] as T | undefined;
@@ -209,13 +266,14 @@ export async function openPostgres(settings: PoolConfig & { schema?: string }): 
     let n = 0;
     const one = translate(sql, false).replace(PIECES, (piece) => (piece === "?" ? places[n++]! : piece));
     const names = lists.map((_, i) => `v${i + 1}`).join(", ");
-    const { rows } = await (mine()?.client ?? pool).query(`SELECT each_set.set_number, answer.* FROM UNNEST(${lists.join(", ")}) WITH ORDINALITY AS each_set(${names}, set_number) CROSS JOIN LATERAL (${one}) AS answer`, params);
+    const { rows } = await send(`SELECT each_set.set_number, answer.* FROM UNNEST(${lists.join(", ")}) WITH ORDINALITY AS each_set(${names}, set_number) CROSS JOIN LATERAL (${one}) AS answer`, params);
     for (const { set_number, ...row } of rows) out[set_number - 1].push(row as T);
     return out;
   }
 
   async function exec(sql: string) {
     structureCount++;
+    newNames();
     await (mine()?.client ?? pool).query(translate(sql, false));
     structureCount++;
   }
@@ -396,6 +454,17 @@ END $stingray$`;
     run: async (sql, params) => ({ changes: (await query(sql, params)).rowCount ?? 0 }),
     insert: async (sql, params, key = "id") => Number((await query(`${sql} RETURNING ${q(key)}`, params)).rows[0][shortName(key)]),
     getEach,
+    async together(jobs) {
+      // A transaction has one connection, and with many requests at a time the others need them more.
+      const free = pool.idleCount + pool.options.max - pool.totalCount - pool.waitingCount;
+      if (jobs.length < 2 || mine() || free < jobs.length) return inTurn(jobs);
+      // All of them end before an error goes up: none is left running alone.
+      const ends = await Promise.allSettled(jobs.map((job) => job()));
+      return ends.map((end) => {
+        if (end.status === "rejected") throw end.reason;
+        return end.value;
+      });
+    },
     async runEach(sql, sets) {
       for (const params of sets) await query(sql, params);
     },
@@ -412,6 +481,10 @@ END $stingray$`;
         return `EXISTS (SELECT 1 FROM JSONB_ARRAY_ELEMENTS_TEXT(CASE WHEN JSONB_TYPEOF(${list}) = 'array' THEN ${list} ELSE '[]' END) item WHERE CASE item WHEN 'true' THEN '1' WHEN 'false' THEN '0' ELSE item END = CAST(? AS TEXT))`;
       },
       common: (column) => column,
+      sortLater: (expression) => `COALESCE(${expression}, ${expression})`,
+      linkCost: 0.75,
+      // As a list: the query is read once, before the rows.
+      among: (column, query) => `${column} = ANY (ARRAY(${query}))`,
       joinFrom: (left, right, on) => `${left} JOIN ${right} ON ${on}`,
       order: (expression, direction, nullable) => `${expression} ${direction.toUpperCase()}${nullable ? (direction === "asc" ? " NULLS FIRST" : " NULLS LAST") : ""}`,
       indexColumns: (list, key) => [...list.map((c) => `${q(c.name)}${c.nullable ? " NULLS FIRST" : ""}`), ...(key ? [q(key.name)] : [])].join(", "),
@@ -473,6 +546,11 @@ END $stingray$`;
         )
       ).map((c) => c.name),
     indexes: async (table) => (await getAll<{ name: string }>(`SELECT indexname AS name FROM pg_indexes WHERE schemaname = current_schema() AND tablename = ?`, [shortName(table)])).map((i) => i.name),
+    // From the last ANALYZE.
+    rowCount: async (table) => {
+      const n = (await getOne<{ n: number }>(`SELECT reltuples AS n FROM pg_class WHERE oid = ${TABLE} AND relkind IN ('r', 'p')`, [shortName(table)]))?.n ?? -1;
+      return n < 0 ? null : n;
+    },
     startsIndex: async (table, column, whole = false) =>
       !!(await getOne(
         `SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] JOIN pg_class x ON x.oid = i.indexrelid JOIN pg_am m ON m.oid = x.relam

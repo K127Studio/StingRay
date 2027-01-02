@@ -34,6 +34,8 @@ export const config = {
   dataDir: env.STINGRAY_DATA_DIR ?? (/^postgres(ql)?:\/\//.test(database) ? "data" : dirname(database)),
   /** Memory (MB) SQLite may keep the database in, taken only as it reads. Its own default is 2: a search over a few thousand records would read the disk again every time. */
   dbCacheMb: cacheMb(env.STINGRAY_DB_CACHE_MB),
+  /** A slow query of SQLite is stopped after this long (ms); 0 = never. */
+  dbTimeoutMs: Math.max(0, Number(env.STINGRAY_DB_TIMEOUT ?? 60) || 0) * 1000,
   mediaDir: env.STINGRAY_MEDIA_DIR ?? "data/media",
   migrationsDir: env.STINGRAY_MIGRATIONS_DIR ?? "migrations",
   /** Apps installed from the online catalog. */
